@@ -1,0 +1,6 @@
+{
+  "key.category.luancher.scripts": "Luancher: Lua scripts",
+  "key.luancher.console": "Lua console",
+  "key.luancher.panel": "Scripts panel",
+  "key.luancher.stop_all": "Reset (end all code, undo game changes)"
+}

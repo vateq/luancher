@@ -1,0 +1,113 @@
+package dev.luancher.mod;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
+
+/**
+ * CursorService.Unlock(): an invisible screen that frees the mouse so Lua UI can be clicked. The player can
+ * still walk (movement keys are passed through), like an unlocked cursor in Roblox. Escape locks it again.
+ */
+public final class LuaUiScreen extends Screen {
+    final LuaScript owner;
+
+    private LuaUiScreen(LuaScript owner) {
+        super(Component.literal("Lua UI"));
+        this.owner = owner;
+    }
+
+    static void open(LuaScript owner) {
+        Minecraft mc = Minecraft.getInstance();
+        // In the main menu or with another menu open the cursor is already free: nothing to do.
+        if (mc.player == null || mc.gui.screen() != null) return;
+        mc.gui.setScreen(new LuaUiScreen(owner));
+    }
+
+    static void close() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.gui.screen() instanceof LuaUiScreen) mc.gui.setScreen(null);
+    }
+
+    @Override
+    public boolean isPauseScreen() { return false; }
+
+    @Override
+    public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+        // Nothing: the game and the Lua UI (drawn by the HUD) stay fully visible.
+    }
+
+    @Override
+    public void tick() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) { onClose(); return; }
+        boolean typing = UiApi.hasFocusedTextBox();
+        KeyMapping[] keys = {mc.options.keyUp, mc.options.keyDown, mc.options.keyLeft, mc.options.keyRight,
+            mc.options.keyJump, mc.options.keyShift, mc.options.keySprint};
+        for (KeyMapping k : keys) {
+            InputConstants.Key key = InputConstants.getKey(k.saveString());
+            boolean down = !typing && key != null && key.getType() == InputConstants.Type.KEYBOARD && InputConstants.isKeyDown(key.getValue());
+            k.setDown(down);
+        }
+    }
+
+    private static double sx(double v) { return v / UiApi.factor(); }
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) {
+        UiApi.mouseDown(sx(e.x()), sx(e.y()), Ui.luaButton(e));
+        return true;
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent e) {
+        UiApi.mouseUp(sx(e.x()), sx(e.y()), Ui.luaButton(e));
+        return true;
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent e, double dx, double dy) {
+        UiApi.mouseDrag(sx(e.x()), sx(e.y()));
+        return true;
+    }
+
+    @Override
+    public boolean mouseScrolled(double mx, double my, double sxAmount, double syAmount) {
+        UiApi.scroll(sx(mx), sx(my), syAmount);
+        return true;
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent e) {
+        if (UiApi.hasFocusedTextBox()) return UiApi.key(e.key(), e.hasControlDown());
+        if (e.key() == InputConstants.KEY_ESCAPE) { onClose(); return true; }
+        // Luancher's own keys keep working while the cursor is free.
+        if (LuancherMod.openPanel.matches(e)) { ScriptsScreen.open(); return true; }
+        if (LuancherMod.openConsole.matches(e)) { minecraft.gui.setScreen(new ConsoleScreen(null)); return true; }
+        if (LuancherMod.stopAll.matches(e)) { ScriptManager.clear(); return true; }
+        return false;
+    }
+
+    @Override
+    public boolean charTyped(CharacterEvent e) {
+        if (e.isAllowedChatCharacter()) return UiApi.typed(e.codepointAsString());
+        return false;
+    }
+
+    @Override
+    public void removed() {
+        UiApi.forgetInput();
+        KeyMapping.releaseAll();
+        ScriptManager.broadcast("cursorlocked");
+    }
+
+    @Override
+    public void onClose() {
+        Minecraft.getInstance().gui.setScreen(null);
+    }
+}

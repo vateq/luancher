@@ -1,0 +1,193 @@
+{
+  "name": "luancher-lua",
+  "displayName": "Luancher Lua",
+  "description": "Write Luancher Lua scripts with completions, hovers with examples, signatures and API checks, see and run the instance's scripts from the side bar, and run code in Minecraft from VS Code.",
+  "version": "1.0.0",
+  "publisher": "luancher",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/vateq/luancher" },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Other"
+  ],
+  "icon": "icon.png",
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:lua",
+    "onStartupFinished",
+    "onView:luancherScripts"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "luancher.runFile",
+        "title": "Execute file in game",
+        "category": "Luancher",
+        "icon": "$(play)"
+      },
+      {
+        "command": "luancher.runSelection",
+        "title": "Run selection in game",
+        "category": "Luancher"
+      },
+      {
+        "command": "luancher.resetGame",
+        "title": "Reset (end all running code, undo its game changes)",
+        "category": "Luancher",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "luancher.showLog",
+        "title": "Show game Lua log",
+        "category": "Luancher"
+      },
+      {
+        "command": "luancher.pickInstance",
+        "title": "Choose instance",
+        "category": "Luancher"
+      },
+      {
+        "command": "luancher.openDocs",
+        "title": "Open API reference",
+        "category": "Luancher"
+      },
+      {
+        "command": "luancher.openGuide",
+        "title": "Open the Luancher guide",
+        "category": "Luancher"
+      },
+      {
+        "command": "luancher.refreshScripts",
+        "title": "Refresh",
+        "category": "Luancher",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "luancher.runScript",
+        "title": "Run in game",
+        "category": "Luancher",
+        "icon": "$(play)"
+      },
+      {
+        "command": "luancher.evalPrompt",
+        "title": "Run a line of Lua in game",
+        "category": "Luancher",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "luancher.newScript",
+        "title": "New script",
+        "category": "Luancher",
+        "icon": "$(new-file)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "luancher.runFile",
+        "key": "f5",
+        "when": "editorLangId == lua && !inDebugMode"
+      },
+      {
+        "command": "luancher.runSelection",
+        "key": "ctrl+enter",
+        "when": "editorLangId == lua && editorHasSelection"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "luancher.runFile",
+          "when": "editorLangId == lua",
+          "group": "navigation"
+        },
+        {
+          "command": "luancher.resetGame",
+          "when": "editorLangId == lua",
+          "group": "navigation"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "luancher.newScript",
+          "when": "view == luancherScripts",
+          "group": "navigation@1"
+        },
+        {
+          "command": "luancher.evalPrompt",
+          "when": "view == luancherScripts",
+          "group": "navigation@2"
+        },
+        {
+          "command": "luancher.resetGame",
+          "when": "view == luancherScripts",
+          "group": "navigation@3"
+        },
+        {
+          "command": "luancher.refreshScripts",
+          "when": "view == luancherScripts",
+          "group": "navigation@4"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "luancher.runScript",
+          "when": "view == luancherScripts && viewItem == luancherScript",
+          "group": "inline"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Luancher",
+      "properties": {
+        "luancher.instanceDir": {
+          "type": "string",
+          "default": "",
+          "description": "Instance folder to talk to (contains luancher-bridge.json while the game runs). Empty = the running instance found in %APPDATA%\\Luancher\\instances, or the instance that contains the open file."
+        },
+        "luancher.streamLog": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the game's Lua log in the \"Luancher\" output panel while the game runs."
+        },
+        "luancher.diagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Underline Services.X / Enum.X names that are not in the Luancher API."
+        }
+      }
+    },
+    "grammars": [
+      {
+        "injectTo": [
+          "source.lua"
+        ],
+        "scopeName": "luancher.injection",
+        "path": "./syntaxes/luancher.injection.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[lua]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "luancherScripts",
+          "name": "Luancher scripts",
+          "icon": "icon.png"
+        }
+      ]
+    },
+    "snippets": [
+      {
+        "language": "lua",
+        "path": "./snippets/luancher.json"
+      }
+    ]
+  }
+}

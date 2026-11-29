@@ -1,0 +1,748 @@
+package dev.luancher.mod;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Stream;
+
+/**
+ * Right Shift workspace: a file tree with folders on the left (click a file to open it, drag to move it),
+ * and the code editor in tabs on the right with run / reload / autostart for the open file.
+ * Windows created by the old Lua `gui` library are drawn on top. Open tabs survive closing the panel.
+ */
+public final class ScriptsScreen extends ScaledScreen {
+    private static final int SIDE_W = 172, ROW = 12, TAB_H = 14, BAR_H = 18, TITLE_H = 14, PAD = 6;
+
+    // Workspace state kept between openings of the panel.
+    private static final List<CodeEditor> TABS = new ArrayList<>();
+    private static int activeTab = -1;
+    private static final Set<String> EXPANDED = new HashSet<>();
+    private static String selected = "";
+
+    private final Screen parent;
+    private int treeScroll;
+    private final List<Node> nodes = new ArrayList<>();
+
+    // Name prompt (new file, new folder, rename).
+    private enum PromptKind { NEW_FILE, NEW_FOLDER, RENAME }
+    private PromptKind prompt;
+    private String promptText = "";
+    private String promptError = "";
+    private long confirmDeleteUntil;
+
+    // Dragging a tree entry onto a folder.
+    private Node dragNode;
+    private double dragStartX, dragStartY;
+    private boolean dragMoved;
+    private String flash = "";
+    private long flashUntil;
+
+    // Legacy gui.window support.
+    private ScriptGui.Window dragging;
+    private int dragDX, dragDY;
+    private ScriptGui.Widget activeSlider;
+    private ScriptGui.Widget focusedText;
+
+    private record Node(String path, String name, boolean folder, int depth) {}
+
+    private ScriptsScreen(Screen parent) {
+        super(Component.literal("Luancher: Lua scripts"));
+        this.parent = parent;
+    }
+
+    public static void open() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!(mc.gui.screen() instanceof ScriptsScreen)) mc.gui.setScreen(new ScriptsScreen(mc.gui.screen()));
+    }
+
+    /** Opens a file in a tab (or focuses its tab) and shows the workspace. */
+    static void openFile(String rel) {
+        for (int i = 0; i < TABS.size(); i++) if (TABS.get(i).fileName.equals(rel)) { activeTab = i; open(); return; }
+        TABS.add(new CodeEditor(rel));
+        activeTab = TABS.size() - 1;
+        selected = rel;
+        open();
+    }
+
+    @Override
+    protected boolean wantsTextInput() { return true; }
+
+    @Override
+    protected void onInit() {
+        ScriptManager.refresh();
+        rebuildTree();
+    }
+
+    @Override
+    public boolean isPauseScreen() { return false; }
+
+    @Override
+    protected void renderBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+        g.fill(0, 0, width, height, minecraft.level == null ? 0xFF0D1016 : 0x88000000);
+    }
+
+    private CodeEditor editor() { return activeTab >= 0 && activeTab < TABS.size() ? TABS.get(activeTab) : null; }
+
+    // ------------------------------------------------------------------ tree
+
+    private void rebuildTree() {
+        nodes.clear();
+        addChildren(ScriptManager.scriptsDir(), 0);
+    }
+
+    private void addChildren(Path dir, int depth) {
+        List<Path> kids = new ArrayList<>();
+        try (Stream<Path> s = Files.list(dir)) {
+            s.filter(p -> Files.isDirectory(p) || p.getFileName().toString().toLowerCase().endsWith(".lua")).forEach(kids::add);
+        } catch (IOException e) {
+            return;
+        }
+        kids.sort(Comparator.comparing((Path p) -> !Files.isDirectory(p)).thenComparing(p -> p.getFileName().toString().toLowerCase()));
+        for (Path p : kids) {
+            String rel = ScriptManager.relName(p);
+            boolean folder = Files.isDirectory(p);
+            nodes.add(new Node(rel, p.getFileName().toString(), folder, depth));
+            if (folder && EXPANDED.contains(rel) && depth < 8) addChildren(p, depth + 1);
+        }
+    }
+
+    private int treeTop() { return 46; }
+
+    private int treeBottom() { return height - 64; }
+
+    private int nodeY(int i) { return treeTop() + i * ROW - treeScroll; }
+
+    private Node nodeAt(double mx, double my) {
+        if (mx < 4 || mx >= SIDE_W - 4 || my < treeTop() || my >= treeBottom()) return null;
+        int i = (int) ((my - treeTop() + treeScroll) / ROW);
+        return i >= 0 && i < nodes.size() ? nodes.get(i) : null;
+    }
+
+    /** Folder a new file or folder goes into: the selected folder, or the selected file's folder. */
+    private String targetFolder() {
+        if (selected.isEmpty()) return "";
+        Path p = ScriptManager.scriptsDir().resolve(selected);
+        if (Files.isDirectory(p)) return selected;
+        int i = selected.lastIndexOf('/');
+        return i < 0 ? "" : selected.substring(0, i);
+    }
+
+    private static String join(String folder, String name) { return folder.isEmpty() ? name : folder + "/" + name; }
+
+    private static String parentOf(String rel) { int i = rel.lastIndexOf('/'); return i < 0 ? "" : rel.substring(0, i); }
+
+    private static String nameOf(String rel) { return rel.substring(rel.lastIndexOf('/') + 1); }
+
+    // ------------------------------------------------------------------ toolbar layout
+
+    private static final String[] TOOLS = {"+ File", "+ Folder", "Rename", "Delete"};
+
+    private int toolX(int i) { return 6 + i * ((SIDE_W - 12) / 4); }
+
+    private int toolW() { return (SIDE_W - 12) / 4 - 2; }
+
+    private int bottomY() { return height - 58; }
+
+    private int tabsY() { return 4; }
+
+    private int barY() { return tabsY() + TAB_H + 2; }
+
+    private int editorX() { return SIDE_W + 6; }
+
+    private int editorY() { return barY() + BAR_H + 4; }
+
+    private record Tab(int x, int w) {}
+
+    private List<Tab> tabLayout() {
+        List<Tab> out = new ArrayList<>();
+        int x = editorX();
+        int maxW = Math.max(60, (width - editorX() - 4) / Math.max(1, TABS.size()));
+        for (CodeEditor e : TABS) {
+            int w = Math.min(maxW, Math.min(130, Ui.width(font, nameOf(e.fileName)) + 26));
+            out.add(new Tab(x, w));
+            x += w + 2;
+        }
+        return out;
+    }
+
+    private record Bar(int run, int reload, int auto, int save, int close) {}
+
+    private Bar bar() {
+        int x = editorX();
+        return new Bar(x, x + 64, x + 128, x + 128, x + 180);
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    @Override
+    protected void render(GuiGraphicsExtractor g, int mx, int my, float delta) {
+        drawSidebar(g, mx, my);
+        drawEditorArea(g, mx, my);
+        for (ScriptGui.Window w : new ArrayList<>(ScriptGui.WINDOWS.values())) {
+            if (w.visible) drawWindow(g, w, mx, my);
+        }
+        if (dragNode != null && dragMoved) {
+            Ui.text(g, font, (dragNode.folder ? "▸ " : "") + dragNode.name, mx + 8, my + 4, Ui.ACCENT);
+        }
+        String tip = tooltipAt(mx, my);
+        if (tip != null) tooltip(g, tip, mx, my);
+    }
+
+    private void drawSidebar(GuiGraphicsExtractor g, int mx, int my) {
+        Ui.panel(g, 0, 0, SIDE_W, height, Ui.BG);
+        Ui.text(g, font, "Luancher", 8, 8, Ui.TEXT);
+        String count = ScriptManager.runningCount() + " running";
+        Ui.text(g, font, count, SIDE_W - 8 - Ui.width(font, count), 8, Ui.ACCENT);
+        for (int i = 0; i < TOOLS.length; i++) {
+            String label = i == 3 && System.currentTimeMillis() < confirmDeleteUntil ? "Sure?" : TOOLS[i];
+            Ui.button(g, font, toolX(i), 22, toolW(), 14, label, Ui.inside(mx, my, toolX(i), 22, toolW(), 14), i == 3 && System.currentTimeMillis() < confirmDeleteUntil ? Ui.DANGER : 0);
+        }
+        g.fill(1, 40, SIDE_W - 1, 41, Ui.BORDER);
+
+        if (prompt != null) {
+            int py = treeTop();
+            String title = switch (prompt) {
+                case NEW_FILE -> "File name in " + (targetFolder().isEmpty() ? "scripts" : targetFolder());
+                case NEW_FOLDER -> "Folder name in " + (targetFolder().isEmpty() ? "scripts" : targetFolder());
+                case RENAME -> "New name: " + nameOf(selected);
+            };
+            Ui.text(g, font, Ui.fit(font, title, SIDE_W - 12), 6, py, Ui.MUTED);
+            g.fill(6, py + 11, SIDE_W - 6, py + 25, 0xFF10131A);
+            g.outline(6, py + 11, SIDE_W - 12, 14, Ui.BLUE);
+            String shown = promptText + ((System.currentTimeMillis() / 500) % 2 == 0 ? "_" : "");
+            Ui.text(g, font, Ui.fit(font, shown, SIDE_W - 20), 9, py + 14, Ui.TEXT);
+            Ui.text(g, font, promptError.isEmpty() ? "Enter confirms, Esc cancels" : promptError, 6, py + 28, promptError.isEmpty() ? Ui.MUTED : Ui.DANGER);
+            return;
+        }
+
+        g.enableScissor(1, treeTop(), SIDE_W - 1, treeBottom());
+        if (nodes.isEmpty()) Ui.text(g, font, "No scripts yet. Click + File", 8, treeTop() + 2, Ui.MUTED);
+        Node hover = nodeAt(mx, my);
+        for (int i = 0; i < nodes.size(); i++) {
+            Node n = nodes.get(i);
+            int y = nodeY(i);
+            if (y + ROW < treeTop() || y > treeBottom()) continue;
+            boolean isSel = n.path.equals(selected);
+            boolean dropTarget = dragNode != null && dragMoved && n == hover && n.folder && n != dragNode;
+            if (isSel) g.fill(2, y, SIDE_W - 2, y + ROW, 0xFF24304A);
+            else if (n == hover) g.fill(2, y, SIDE_W - 2, y + ROW, 0x30FFFFFF);
+            if (dropTarget) g.outline(2, y, SIDE_W - 4, ROW, Ui.ACCENT);
+            int x = 6 + n.depth * 9;
+            if (n.folder) {
+                Ui.text(g, font, EXPANDED.contains(n.path) ? "▾" : "▸", x, y + 2, Ui.MUTED);
+                Ui.text(g, font, Ui.fit(font, n.name, SIDE_W - x - 16), x + 9, y + 2, 0xFFE6C07B);
+            } else {
+                LuaScript s = script(n.path);
+                int dot = s == null ? 0xFF555D70 : switch (s.status()) {
+                    case RUNNING -> Ui.ACCENT;
+                    case ERROR -> Ui.DANGER;
+                    default -> 0xFF555D70;
+                };
+                g.fill(x + 1, y + 4, x + 5, y + 8, dot);
+                String label = n.name;
+                long runs = ScriptManager.runningCount(n.path);
+                int right = runs > 0 ? 14 : 0;
+                Ui.text(g, font, Ui.fit(font, label, SIDE_W - x - 14 - right), x + 9, y + 2, isSel ? Ui.TEXT : 0xFFC8CDD8);
+                if (runs > 0) Ui.text(g, font, String.valueOf(runs), SIDE_W - 12, y + 2, Ui.ACCENT);
+            }
+        }
+        g.disableScissor();
+        if (dragNode != null && dragMoved && my >= treeTop() && my < treeBottom() && hover == null) {
+            g.outline(2, treeTop(), SIDE_W - 4, treeBottom() - treeTop(), Ui.ACCENT);
+        }
+
+        int by = bottomY();
+        int half = (SIDE_W - 16) / 2;
+        Ui.button(g, font, 6, by, half, 14, "Console (F9)", Ui.inside(mx, my, 6, by, half, 14), 0);
+        Ui.button(g, font, 10 + half, by, half, 14, "Folder", Ui.inside(mx, my, 10 + half, by, half, 14), 0);
+        Ui.button(g, font, 6, by + 18, half, 14, "Settings", Ui.inside(mx, my, 6, by + 18, half, 14), 0);
+        Ui.button(g, font, 10 + half, by + 18, half, 14, "Refresh", Ui.inside(mx, my, 10 + half, by + 18, half, 14), 0);
+        Ui.button(g, font, 6, by + 36, SIDE_W - 12, 14, "Reset (End)", Ui.inside(mx, my, 6, by + 36, SIDE_W - 12, 14), Ui.DANGER);
+    }
+
+    private void drawEditorArea(GuiGraphicsExtractor g, int mx, int my) {
+        CodeEditor ed = editor();
+        List<Tab> tabs = tabLayout();
+        for (int i = 0; i < TABS.size(); i++) {
+            CodeEditor e = TABS.get(i);
+            Tab t = tabs.get(i);
+            boolean active = i == activeTab;
+            g.fill(t.x, tabsY(), t.x + t.w, tabsY() + TAB_H, active ? 0xFF1E2535 : 0xFF141821);
+            if (active) g.fill(t.x, tabsY() + TAB_H - 2, t.x + t.w, tabsY() + TAB_H, Ui.ACCENT);
+            String label = nameOf(e.fileName) + (e.modified() ? " *" : "");
+            Ui.text(g, font, Ui.fit(font, label, t.w - 18), t.x + 4, tabsY() + 3, active ? Ui.TEXT : Ui.MUTED);
+            boolean hx = Ui.inside(mx, my, t.x + t.w - 11, tabsY() + 1, 10, 12);
+            Ui.text(g, font, "×", t.x + t.w - 9, tabsY() + 3, hx ? Ui.DANGER : Ui.MUTED);
+        }
+        if (ed == null) {
+            int cx = editorX() + 10, cy = height / 3;
+            Ui.text(g, font, "Click a file on the left to open it here.", cx, cy, Ui.TEXT);
+            Ui.text(g, font, "Drag a file onto a folder to move it.", cx, cy + 14, Ui.MUTED);
+            Ui.text(g, font, "Ctrl+S save · F5 save and run · Ctrl+W close tab · Ctrl+Tab next tab", cx, cy + 28, Ui.MUTED);
+            if (minecraft.level == null) Ui.text(g, font, "You are in the main menu: scripts run, but player functions need a world.", cx, cy + 48, Ui.WARN);
+            return;
+        }
+        Bar b = bar();
+        int y = barY();
+        long runs = ed.executions();
+        Ui.button(g, font, b.run, y, 60, BAR_H - 2, runs > 0 ? "▶ Run (" + runs + ")" : "▶ Run", Ui.inside(mx, my, b.run, y, 60, BAR_H - 2), Ui.ACCENT);
+        Ui.button(g, font, b.reload, y, 60, BAR_H - 2, "Reset", Ui.inside(mx, my, b.reload, y, 60, BAR_H - 2), Ui.DANGER);
+        Ui.button(g, font, b.save, y, 48, BAR_H - 2, "Save", Ui.inside(mx, my, b.save, y, 48, BAR_H - 2), 0);
+        String path = ed.fileName;
+        int px = b.close + 4;
+        if (System.currentTimeMillis() < flashUntil) Ui.text(g, font, Ui.fit(font, flash, width - px - 6), px, y + 4, Ui.WARN);
+        else Ui.text(g, font, Ui.fit(font, path, width - px - 6), px, y + 4, Ui.MUTED);
+        ed.setBounds(editorX(), editorY(), width - editorX() - 4, height - editorY() - 4);
+        ed.render(g, mx, my);
+    }
+
+    private String tooltipAt(int mx, int my) {
+        if (dragNode != null) return null;
+        for (int i = 0; i < TOOLS.length; i++) {
+            if (Ui.inside(mx, my, toolX(i), 22, toolW(), 14)) {
+                return switch (i) {
+                    case 0 -> "New script in the selected folder";
+                    case 1 -> "New folder in the selected folder";
+                    case 2 -> "Rename the selected file or folder";
+                    default -> "Delete the selected file or empty folder";
+                };
+            }
+        }
+        if (editor() != null && Ui.inside(mx, my, bar().run, barY(), 60, BAR_H - 2)) return "Save and run this code (F5). Each click is a new run";
+        if (editor() != null && Ui.inside(mx, my, bar().reload, barY(), 60, BAR_H - 2)) return "Reset: end all running code and undo what it changed in the game (End)";
+        return null;
+    }
+
+    private static LuaScript script(String rel) {
+        LuaScript last = null;
+        for (LuaScript s : ScriptManager.executions()) if (s.name.equals(rel)) last = s;
+        return last;
+    }
+
+    private void say(String msg) {
+        flash = msg;
+        flashUntil = System.currentTimeMillis() + 3500;
+    }
+
+    // ------------------------------------------------------------------ actions
+
+    private void startPrompt(PromptKind k) {
+        prompt = k;
+        promptError = "";
+        promptText = k == PromptKind.RENAME ? nameOf(selected) : (k == PromptKind.NEW_FILE ? "new_script.lua" : "new_folder");
+    }
+
+    private void confirmPrompt() {
+        String name = promptText.trim();
+        if (name.isEmpty() || name.contains("/") || name.contains("\\") || name.startsWith(".") || name.matches(".*[:*?\"<>|].*")) {
+            promptError = "Name not allowed";
+            return;
+        }
+        try {
+            switch (prompt) {
+                case NEW_FILE -> {
+                    if (!name.toLowerCase().endsWith(".lua")) name += ".lua";
+                    String rel = join(targetFolder(), name);
+                    Path p = ScriptManager.resolveSafe(rel);
+                    if (Files.exists(p)) { promptError = "A file with this name already exists"; return; }
+                    Files.createDirectories(p.getParent());
+                    Files.writeString(p, CodeEditor.template(name), java.nio.charset.StandardCharsets.UTF_8);
+                    if (!targetFolder().isEmpty()) EXPANDED.add(targetFolder());
+                    ScriptManager.refresh();
+                    prompt = null;
+                    rebuildTree();
+                    openFile(rel);
+                    return;
+                }
+                case NEW_FOLDER -> {
+                    String rel = join(targetFolder(), name);
+                    if (Files.exists(ScriptManager.resolveSafe(rel))) { promptError = "A folder with this name already exists"; return; }
+                    ScriptManager.createFolder(rel);
+                    if (!targetFolder().isEmpty()) EXPANDED.add(targetFolder());
+                    selected = rel;
+                }
+                case RENAME -> {
+                    if (selected.isEmpty()) { prompt = null; return; }
+                    boolean file = !Files.isDirectory(ScriptManager.resolveSafe(selected));
+                    if (file && !name.toLowerCase().endsWith(".lua")) name += ".lua";
+                    String to = join(parentOf(selected), name);
+                    moveEntry(selected, to);
+                }
+            }
+            prompt = null;
+            rebuildTree();
+        } catch (Exception e) {
+            promptError = Ui.fit(font, e.getMessage() == null ? e.toString() : e.getMessage(), SIDE_W - 12);
+        }
+    }
+
+    /** Moves a file or folder and keeps open tabs pointing at the new place. */
+    private void moveEntry(String from, String to) throws IOException {
+        for (CodeEditor e : TABS) if ((e.fileName.equals(from) || e.fileName.startsWith(from + "/")) && e.modified()) e.save();
+        ScriptManager.move(from, to);
+        for (CodeEditor e : TABS) {
+            if (e.fileName.equals(from)) e.fileName = to;
+            else if (e.fileName.startsWith(from + "/")) e.fileName = to + e.fileName.substring(from.length());
+        }
+        if (EXPANDED.remove(from)) EXPANDED.add(to);
+        selected = to;
+        say("Moved to " + (parentOf(to).isEmpty() ? "scripts" : parentOf(to)));
+    }
+
+    private void deleteSelected() {
+        if (selected.isEmpty()) return;
+        if (System.currentTimeMillis() > confirmDeleteUntil) { confirmDeleteUntil = System.currentTimeMillis() + 3000; return; }
+        confirmDeleteUntil = 0;
+        try {
+            ScriptManager.delete(selected);
+            for (int i = TABS.size() - 1; i >= 0; i--) if (TABS.get(i).fileName.equals(selected)) closeTab(i, true);
+            selected = "";
+            rebuildTree();
+        } catch (java.nio.file.DirectoryNotEmptyException e) {
+            say("The folder is not empty");
+        } catch (Exception e) {
+            say("Could not delete: " + e.getMessage());
+        }
+    }
+
+    private void closeTab(int i, boolean force) {
+        CodeEditor e = TABS.get(i);
+        if (e.modified() && !force) e.save();
+        TABS.remove(i);
+        if (activeTab >= TABS.size()) activeTab = TABS.size() - 1;
+        else if (i < activeTab) activeTab--;
+    }
+
+    // ------------------------------------------------------------------ input
+
+    @Override
+    protected boolean onMouseClicked(MouseButtonEvent e, boolean doubleClick) {
+        double mx = e.x(), my = e.y();
+        boolean left = Ui.isLeft(e);
+        ScriptGui.Window w = windowAt(mx, my);
+        if (w != null && left) {
+            focusedText = null;
+            ScriptGui.bringToFront(w);
+            if (my < w.y + TITLE_H) { dragging = w; dragDX = (int) mx - w.x; dragDY = (int) my - w.y; return true; }
+            clickWidget(w, mx, my);
+            return true;
+        }
+        focusedText = null;
+        if (!left) return true;
+        if (mx < SIDE_W) { clickSidebar(mx, my); return true; }
+        // Tabs
+        List<Tab> tabs = tabLayout();
+        for (int i = 0; i < tabs.size(); i++) {
+            Tab t = tabs.get(i);
+            if (Ui.inside(mx, my, t.x, tabsY(), t.w, TAB_H)) {
+                if (mx >= t.x + t.w - 11) closeTab(i, false); else { activeTab = i; selected = TABS.get(i).fileName; }
+                return true;
+            }
+        }
+        CodeEditor ed = editor();
+        if (ed == null) return true;
+        Bar b = bar();
+        int y = barY();
+        if (Ui.inside(mx, my, b.run, y, 60, BAR_H - 2)) { ed.run(); return true; }
+        if (Ui.inside(mx, my, b.reload, y, 60, BAR_H - 2)) { ScriptManager.reset(); say("Reset: code ended, game changes undone"); return true; }
+        if (Ui.inside(mx, my, b.save, y, 48, BAR_H - 2)) { ed.save(); return true; }
+        return ed.mouseClicked(e);
+    }
+
+    private void clickSidebar(double mx, double my) {
+        for (int i = 0; i < TOOLS.length; i++) {
+            if (!Ui.inside(mx, my, toolX(i), 22, toolW(), 14)) continue;
+            switch (i) {
+                case 0 -> startPrompt(PromptKind.NEW_FILE);
+                case 1 -> startPrompt(PromptKind.NEW_FOLDER);
+                case 2 -> { if (!selected.isEmpty()) startPrompt(PromptKind.RENAME); else say("Select a file or folder first"); }
+                default -> { if (!selected.isEmpty()) deleteSelected(); else say("Select a file or folder first"); }
+            }
+            return;
+        }
+        if (prompt != null) return;
+        int by = bottomY();
+        int half = (SIDE_W - 16) / 2;
+        if (Ui.inside(mx, my, 6, by, half, 14)) { minecraft.gui.setScreen(new ConsoleScreen(this)); return; }
+        if (Ui.inside(mx, my, 10 + half, by, half, 14)) { openFolder(); return; }
+        if (Ui.inside(mx, my, 6, by + 18, half, 14)) { minecraft.gui.setScreen(new SettingsScreen(this)); return; }
+        if (Ui.inside(mx, my, 10 + half, by + 18, half, 14)) { ScriptManager.refresh(); rebuildTree(); return; }
+        if (Ui.inside(mx, my, 6, by + 36, SIDE_W - 12, 14)) { ScriptManager.clear(); return; }
+        Node n = nodeAt(mx, my);
+        if (n != null) {
+            dragNode = n;
+            dragStartX = mx;
+            dragStartY = my;
+            dragMoved = false;
+        } else if (my >= treeTop() && my < treeBottom()) {
+            selected = "";
+        }
+    }
+
+    @Override
+    protected boolean onMouseDragged(MouseButtonEvent e, double dx, double dy) {
+        if (dragging != null) {
+            dragging.x = Math.max(0, Math.min(width - 40, (int) e.x() - dragDX));
+            dragging.y = Math.max(0, Math.min(height - TITLE_H, (int) e.y() - dragDY));
+            return true;
+        }
+        if (activeSlider != null) {
+            ScriptGui.Window w = activeSlider.window;
+            updateSlider(activeSlider, w.x + PAD, w.width - PAD * 2, e.x());
+            return true;
+        }
+        if (dragNode != null) {
+            if (Math.abs(e.x() - dragStartX) + Math.abs(e.y() - dragStartY) > 4) dragMoved = true;
+            return true;
+        }
+        CodeEditor ed = editor();
+        return ed != null && ed.mouseDragged(e);
+    }
+
+    @Override
+    protected boolean onMouseReleased(MouseButtonEvent e) {
+        dragging = null;
+        activeSlider = null;
+        if (dragNode != null) {
+            Node n = dragNode;
+            dragNode = null;
+            if (!dragMoved) {
+                // A click: folders open/close, files open in a tab.
+                selected = n.path;
+                if (n.folder) { if (!EXPANDED.remove(n.path)) EXPANDED.add(n.path); rebuildTree(); }
+                else openFile(n.path);
+                return true;
+            }
+            Node target = nodeAt(e.x(), e.y());
+            String folder;
+            if (target == null) {
+                if (e.x() >= SIDE_W || e.y() < treeTop() || e.y() >= treeBottom()) return true;
+                folder = "";
+            } else {
+                folder = target.folder ? target.path : parentOf(target.path);
+            }
+            if (folder.equals(parentOf(n.path))) return true;
+            try {
+                moveEntry(n.path, join(folder, n.name));
+                if (!folder.isEmpty()) EXPANDED.add(folder);
+            } catch (Exception ex) {
+                say("Could not move: " + ex.getMessage());
+            }
+            rebuildTree();
+            return true;
+        }
+        CodeEditor ed = editor();
+        return ed != null && ed.mouseReleased(e);
+    }
+
+    @Override
+    protected boolean onMouseScrolled(double mx, double my, double sx, double sy) {
+        if (mx < SIDE_W) {
+            int max = Math.max(0, nodes.size() * ROW - (treeBottom() - treeTop()));
+            treeScroll = (int) Math.max(0, Math.min(max, treeScroll - sy * 12));
+            return true;
+        }
+        CodeEditor ed = editor();
+        return ed != null && ed.mouseScrolled(mx, my, sy);
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent e) {
+        int key = e.key();
+        if (prompt != null) {
+            switch (key) {
+                case InputConstants.KEY_ESCAPE -> prompt = null;
+                case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> confirmPrompt();
+                case InputConstants.KEY_BACKSPACE -> { if (!promptText.isEmpty()) promptText = promptText.substring(0, promptText.length() - 1); }
+                default -> { }
+            }
+            return true;
+        }
+        if (focusedText != null) {
+            if (key == InputConstants.KEY_ESCAPE) { focusedText = null; return true; }
+            if (key == InputConstants.KEY_BACKSPACE) {
+                if (!focusedText.input.isEmpty()) focusedText.input = focusedText.input.substring(0, focusedText.input.offsetByCodePoints(focusedText.input.length(), -1));
+                return true;
+            }
+            if (key == InputConstants.KEY_RETURN) {
+                focusedText.window.owner.queue("gui", (double) focusedText.id, focusedText.input);
+                focusedText = null;
+            }
+            return true;
+        }
+        boolean ctrl = e.hasControlDown();
+        if (ctrl && key == InputConstants.KEY_W && activeTab >= 0) { closeTab(activeTab, false); return true; }
+        if (ctrl && key == InputConstants.KEY_TAB && !TABS.isEmpty()) {
+            activeTab = (activeTab + (e.hasShiftDown() ? TABS.size() - 1 : 1)) % TABS.size();
+            return true;
+        }
+        if (key == InputConstants.KEY_ESCAPE) { onClose(); return true; }
+        CodeEditor ed = editor();
+        if (ed != null) {
+            if (ed.keyPressed(e)) return true;
+        } else {
+            if (key == InputConstants.KEY_END) { ScriptManager.clear(); return true; }
+            if (LuancherMod.openPanel.matches(e)) { onClose(); return true; }
+        }
+        if (LuancherMod.openConsole.matches(e)) { minecraft.gui.setScreen(new ConsoleScreen(this)); return true; }
+        return true;
+    }
+
+    @Override
+    public boolean charTyped(CharacterEvent e) {
+        if (!e.isAllowedChatCharacter()) return false;
+        if (prompt != null) {
+            if (promptText.length() < 64) promptText += e.codepointAsString();
+            promptError = "";
+            return true;
+        }
+        if (focusedText != null) {
+            if (focusedText.input.length() < 256) focusedText.input += e.codepointAsString();
+            return true;
+        }
+        CodeEditor ed = editor();
+        return ed != null && ed.charTyped(e);
+    }
+
+    private static void openFolder() {
+        try {
+            new ProcessBuilder("explorer.exe", ScriptManager.scriptsDir().toAbsolutePath().toString()).start();
+        } catch (Exception ex) {
+            LuaLog.warn("Luancher", "Could not open the folder: " + ScriptManager.scriptsDir());
+        }
+    }
+
+    @Override
+    public void onClose() {
+        for (CodeEditor ed : TABS) if (ed.modified()) ed.save();
+        minecraft.gui.setScreen(parent instanceof ConsoleScreen || parent instanceof SettingsScreen ? null : parent);
+    }
+
+    // ------------------------------------------------------------------ self-test helpers
+
+    /** Center of a tree entry in this screen's coordinates (self-test). */
+    double[] testNodeCenter(String rel) {
+        for (int i = 0; i < nodes.size(); i++) if (nodes.get(i).path.equals(rel)) return new double[]{40, nodeY(i) + ROW / 2.0};
+        return null;
+    }
+
+    /** Center of the run button of the active tab (self-test). */
+    double[] testRunCenter() { return editor() == null ? null : new double[]{bar().run + 30, barY() + 8}; }
+
+    CodeEditor testEditor() { return editor(); }
+
+    // ------------------------------------------------------------------ legacy gui.window windows
+
+    private int windowHeight(ScriptGui.Window w) {
+        int h = TITLE_H + PAD;
+        for (ScriptGui.Widget wd : w.widgets) if (wd.visible) h += widgetHeight(wd) + 4;
+        return h + PAD - 4;
+    }
+
+    private static int widgetHeight(ScriptGui.Widget w) {
+        return switch (w.kind) {
+            case LABEL -> 10;
+            case SEPARATOR -> 3;
+            case SLIDER -> 22;
+            default -> 16;
+        };
+    }
+
+    private void drawWindow(GuiGraphicsExtractor g, ScriptGui.Window w, int mx, int my) {
+        int h = windowHeight(w);
+        Ui.panel(g, w.x, w.y, w.width, h, Ui.PANEL);
+        g.fill(w.x + 1, w.y + 1, w.x + w.width - 1, w.y + TITLE_H, Ui.PANEL_2);
+        Ui.text(g, font, Ui.fit(font, w.title, w.width - 16), w.x + 5, w.y + 3, Ui.TEXT);
+        int y = w.y + TITLE_H + PAD;
+        int x = w.x + PAD;
+        int cw = w.width - PAD * 2;
+        for (ScriptGui.Widget wd : w.widgets) {
+            if (!wd.visible) continue;
+            boolean hover = Ui.inside(mx, my, x, y, cw, widgetHeight(wd));
+            switch (wd.kind) {
+                case LABEL -> Ui.text(g, font, Ui.fit(font, wd.text, cw), x, y + 1, Ui.TEXT);
+                case SEPARATOR -> g.fill(x, y + 1, x + cw, y + 2, Ui.BORDER);
+                case BUTTON -> Ui.button(g, font, x, y, cw, 16, wd.text, hover, 0);
+                case TOGGLE -> {
+                    if (hover) g.fill(x - 2, y, x + cw + 2, y + 16, 0x20FFFFFF);
+                    Ui.text(g, font, Ui.fit(font, wd.text, cw - 26), x, y + 4, Ui.TEXT);
+                    Ui.toggle(g, x + cw - 18, y + 3, wd.checked);
+                }
+                case SLIDER -> {
+                    String val = wd.value == Math.rint(wd.value) ? String.valueOf((long) wd.value) : String.format(java.util.Locale.ROOT, "%.2f", wd.value);
+                    Ui.text(g, font, Ui.fit(font, wd.text, cw - Ui.width(font, val) - 6), x, y, Ui.TEXT);
+                    Ui.text(g, font, val, x + cw - Ui.width(font, val), y, Ui.ACCENT);
+                    int ty = y + 14;
+                    g.fill(x, ty, x + cw, ty + 4, 0xFF3A4256);
+                    double t = wd.max > wd.min ? (wd.value - wd.min) / (wd.max - wd.min) : 0;
+                    int fx = x + (int) Math.round(t * cw);
+                    g.fill(x, ty, fx, ty + 4, Ui.ACCENT_DARK);
+                    g.fill(fx - 2, ty - 3, fx + 2, ty + 7, hover || activeSlider == wd ? 0xFFFFFFFF : Ui.ACCENT);
+                }
+                case TEXTBOX -> {
+                    boolean focused = focusedText == wd;
+                    g.fill(x, y, x + cw, y + 16, 0xFF10131A);
+                    g.outline(x, y, cw, 16, focused ? Ui.BLUE : Ui.BORDER);
+                    String shown = wd.input.isEmpty() && !focused ? wd.text : wd.input;
+                    Ui.text(g, font, Ui.fit(font, shown, cw - 8), x + 4, y + 4, wd.input.isEmpty() && !focused ? Ui.MUTED : Ui.TEXT);
+                }
+            }
+            y += widgetHeight(wd) + 4;
+        }
+    }
+
+    private ScriptGui.Window windowAt(double mx, double my) {
+        List<ScriptGui.Window> list = new ArrayList<>(ScriptGui.WINDOWS.values());
+        for (int i = list.size() - 1; i >= 0; i--) {
+            ScriptGui.Window w = list.get(i);
+            if (w.visible && Ui.inside(mx, my, w.x, w.y, w.width, windowHeight(w))) return w;
+        }
+        return null;
+    }
+
+    private void clickWidget(ScriptGui.Window w, double mx, double my) {
+        int y = w.y + TITLE_H + PAD;
+        int x = w.x + PAD;
+        int cw = w.width - PAD * 2;
+        for (ScriptGui.Widget wd : w.widgets) {
+            if (!wd.visible) continue;
+            int h = widgetHeight(wd);
+            if (Ui.inside(mx, my, x, y, cw, h)) {
+                switch (wd.kind) {
+                    case BUTTON -> wd.window.owner.queue("gui", (double) wd.id, true);
+                    case TOGGLE -> { wd.checked = !wd.checked; wd.window.owner.queue("gui", (double) wd.id, wd.checked); }
+                    case SLIDER -> { activeSlider = wd; updateSlider(wd, x, cw, mx); }
+                    case TEXTBOX -> focusedText = wd;
+                    default -> { }
+                }
+                return;
+            }
+            y += h + 4;
+        }
+    }
+
+    private void updateSlider(ScriptGui.Widget wd, int x, int cw, double mx) {
+        double t = Math.max(0, Math.min(1, (mx - x) / cw));
+        double range = wd.max - wd.min;
+        double v = wd.min + t * range;
+        v = range >= 10 ? Math.round(v) : Math.round(v * 100) / 100.0;
+        if (v != wd.value) {
+            wd.value = v;
+            wd.window.owner.queue("gui", (double) wd.id, v);
+        }
+    }
+}

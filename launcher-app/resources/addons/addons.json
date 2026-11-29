@@ -1,0 +1,29 @@
+[
+  {
+    "id": "pathing",
+    "name": "Pathing",
+    "file": "pathing.lua",
+    "tagline": "Baritone-like walking, following and mining",
+    "description": "Walks to coordinates or the nearest block, follows players and mobs, and finds and mines blocks with the right tool. Turns the camera smoothly only when the direction really changes. Adds the chat commands /goto, /follow, /mine and /stop through the pathing_commands.lua example.",
+    "icon": "route",
+    "example": "local Pathing = require(\"pathing\")\nPathing.Goto(Vector3.new(100, 64, -20))\nPathing.Mine(\"minecraft:iron_ore\", 8)\nPathing.RegisterCommands()  -- /goto, /follow, /mine, /stop"
+  },
+  {
+    "id": "humancam",
+    "name": "Human Camera",
+    "file": "humancam.lua",
+    "tagline": "Camera moves that look like a person, not a robot",
+    "description": "Reaction time, eased and slightly curved moves with a small overshoot, aiming at a random spot of the target instead of its exact center, glances and casual looking around. Built on CameraService's human mode.",
+    "icon": "eye",
+    "example": "local HumanCam = require(\"humancam\")\nHumanCam.SetProfile(\"calm\")\nHumanCam.LookAt(Services.Blocks.GetTargetBlock())\nHumanCam.Glance(Vector3.new(0, 70, 0), 0.6)\nHumanCam.Follow(Services.EntityService.GetTarget())"
+  },
+  {
+    "id": "esplib",
+    "name": "ESP Library",
+    "file": "esplib.lua",
+    "tagline": "Lag-free boxes, tracers and name tags for entities and blocks",
+    "description": "ESP built from RenderService 3D drawings: boxes and tracers are drawn every frame with interpolated entity positions, so they follow moving mobs without lag. Name tags and health bars use BillboardService. Filter and color functions decide what is shown. ESP.Blocks marks blocks (beacons, spawners, ores) up to 128 blocks away.",
+    "icon": "eye",
+    "example": "local ESP = require(\"esplib\")\nlocal esp = ESP.new({ Tracers = true, MaxDistance = 64,\n  Filter = function(e) return e.TypeName == \"Monster\" end }):Start()\n-- later: esp:Set(\"Tracers\", false)  esp:Stop()\nlocal beacons = ESP.Blocks({ Blocks = { Enum.Blocks.Beacon }, Tracers = true }):Start()"
+  }
+]

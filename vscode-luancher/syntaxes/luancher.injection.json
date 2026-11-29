@@ -1,0 +1,42 @@
+{
+  "scopeName": "luancher.injection",
+  "injectionSelector": "L:source.lua -comment -string",
+  "patterns": [
+    { "include": "#enum" },
+    { "include": "#roots" },
+    { "include": "#services" },
+    { "include": "#types" },
+    { "include": "#globals" },
+    { "include": "#methods" }
+  ],
+  "repository": {
+    "enum": {
+      "match": "\\b(Enum)\\s*\\.\\s*([A-Za-z_]\\w*)(?:\\s*\\.\\s*([A-Za-z_]\\w*))?",
+      "captures": {
+        "1": { "name": "support.class.luancher.enum" },
+        "2": { "name": "entity.name.type.enum.luancher" },
+        "3": { "name": "variable.other.enummember.luancher constant.other.enum.luancher" }
+      }
+    },
+    "roots": {
+      "match": "\\b(Services|game|script)\\b",
+      "name": "support.class.luancher"
+    },
+    "services": {
+      "match": "\\b([A-Z]\\w*Service|Blocks|Entities|Players|Inventory|World|Camera|LocalPlayer|UserInterface|MinecraftSettings)\\b",
+      "name": "entity.name.type.class.luancher"
+    },
+    "types": {
+      "match": "\\b(Vector3|Vector2|Color3|UDim2|UDim|Signal|Instance)\\b",
+      "name": "support.type.luancher"
+    },
+    "globals": {
+      "match": "\\b(wait|waitTicks|spawn|on|once|ticks|require|Create|inspect_value|warn|log)\\b(?=\\s*[(.\"'{])",
+      "name": "support.function.luancher"
+    },
+    "methods": {
+      "match": "(?<=[.:])\\s*([A-Z]\\w*)(?=\\s*[(\"'{])",
+      "captures": { "1": { "name": "entity.name.function.luancher" } }
+    }
+  }
+}

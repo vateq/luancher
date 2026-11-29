@@ -1,0 +1,31 @@
+{
+  "required": true,
+  "package": "dev.luancher.mod.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "ConnectionMixin",
+    "SectionCompilerMixin",
+    "ModelBlockRendererMixin",
+    "MinecraftAccessor",
+    "ContainerScreenAccessor",
+    "PlayerNameMixin",
+    "PlayerTabOverlayMixin",
+    "CameraMixin",
+    "GameRendererBobMixin",
+    "EntityTurnMixin",
+    "KeyboardInputMixin",
+    "ClientInputAccessor",
+    "EntityAccessor",
+    "EntityBoxMixin",
+    "LevelRendererMixin",
+    "GameModeReleaseMixin",
+    "HudAccessor",
+    "HudMixin",
+    "BossOverlayAccessor", "LerpingBossAccessor",
+    "MouseButtonMixin",
+    "EventGameModeMixin", "EventMinecraftMixin", "EventScreenMixin", "EventPlayerMixin", "EventJumpMixin", "EventChatMixin", "EventSlotMixin", "TitleMixin", "TextureModelMixin", "TextureGuiMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

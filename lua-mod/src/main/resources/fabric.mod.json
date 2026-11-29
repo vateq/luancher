@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "luancher_lua",
+  "version": "${version}",
+  "name": "Luancher Lua",
+  "description": "Lua 5.1.5 scripts and macros: F9 console, script panel, UI and a Roblox-style game API.",
+  "authors": ["xvateq"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.luancher.mod.LuancherMod"]
+  },
+  "mixins": ["luancher.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "26.3",
+    "fabric-api": "*"
+  }
+}

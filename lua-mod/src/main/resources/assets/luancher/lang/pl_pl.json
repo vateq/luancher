@@ -1,0 +1,6 @@
+{
+  "key.category.luancher.scripts": "Luancher: skrypty Lua",
+  "key.luancher.console": "Konsola Lua",
+  "key.luancher.panel": "Panel skryptów",
+  "key.luancher.stop_all": "Reset (zatrzymaj kod, cofnij zmiany)"
+}

@@ -1,0 +1,24 @@
+# Build output and downloads (the built app goes to GitHub Releases, not the repository)
+node_modules/
+launcher-app/dist/
+lua-mod/build/
+lua-mod/.gradle/
+lua-mod/run/
+.gradle/
+tools/gradle-*/
+*.exe
+*.vsix
+*.log
+
+# Local and editor files
+.vscode/
+.idea/
+*.iml
+Thumbs.db
+desktop.ini
+luancher-bridge*.json
+
+# Notes kept out of the repository
+PLAN.md
+*.old.exe
+launcher-app/resources/mods/*.jar

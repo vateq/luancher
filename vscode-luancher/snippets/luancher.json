@@ -1,0 +1,109 @@
+{
+  "Luancher script": {
+    "prefix": "lscript",
+    "description": "A new Luancher script with the common services",
+    "body": [
+      "-- ${TM_FILENAME}",
+      "local Players = Services.PlayerService",
+      "local Entities = Services.EntityService",
+      "local Blocks = Services.Blocks",
+      "",
+      "$0"
+    ]
+  },
+  "Connect an event": {
+    "prefix": "lconnect",
+    "description": "EventService.On...:Connect(function(thing, event) ... end)",
+    "body": [
+      "Services.EventService.On${1|Attack,Break,Place,Click,Interact,UseItem,InventoryOpen,InventoryClose,Chat,Damage,Death|}:Connect(function(${2:data}, event)",
+      "\t$0",
+      "end)"
+    ]
+  },
+  "Cancel an event": {
+    "prefix": "lcancel",
+    "description": "Cancel an action before it happens",
+    "body": [
+      "Services.EventService.On${1|Attack,Break,Place,Click,Interact,Chat,Drop|}:Connect(function(${2:data}, event)",
+      "\tif ${3:true} then Services.EventService.CancelEvent(event) end",
+      "end)"
+    ]
+  },
+  "Key bind": {
+    "prefix": "lbind",
+    "description": "BindService.CreateBind on a key",
+    "body": [
+      "Services.BindService.CreateBind({ bind = Enum.KeyCode.${1:G}, bindtype = Enum.BindType.${2|Press,Hold,Toggle|},",
+      "\tbindstart = function()",
+      "\t\t$0",
+      "\tend })"
+    ]
+  },
+  "Loop": {
+    "prefix": "lloop",
+    "description": "A loop that runs every tick until the script stops",
+    "body": [
+      "while true do",
+      "\t$0",
+      "\twait(${1:0.05})",
+      "end"
+    ]
+  },
+  "Window (UI)": {
+    "prefix": "lwindow",
+    "description": "A draggable window with a button",
+    "body": [
+      "local Create = Services.InstanceService.Create",
+      "local gui = Create(\"LocalGui\")",
+      "local win = Create(\"Frame\", gui)",
+      "win.Size = UDim2.fromOffset(${1:200}, ${2:120})",
+      "win.Position = UDim2.fromOffset(20, 20)",
+      "win.Draggable = true",
+      "local button = Create(\"TextButton\", win)",
+      "button.Size = UDim2.fromOffset(100, 20)",
+      "button.Position = UDim2.fromOffset(10, 10)",
+      "button.Text = \"${3:Click}\"",
+      "button.MouseButton1Click:Connect(function()",
+      "\t$0",
+      "end)",
+      "Services.CursorService.Unlock()"
+    ]
+  },
+  "Hook a packet": {
+    "prefix": "lhook",
+    "description": "HookService.HookPacket: see, change or drop packets",
+    "body": [
+      "Services.HookService.HookPacket(Enum.Packet.${1:Move_Player_Pos}, function(packet)",
+      "\t$0",
+      "end)"
+    ]
+  },
+  "Hitbox": {
+    "prefix": "lhitbox",
+    "description": "Change the hitbox of the entity you look at",
+    "body": [
+      "local mob = Services.EntityService.GetTarget()",
+      "if mob then",
+      "\tmob.Hitbox.Size = Vector3.new(${1:2}, ${2:3}, ${3:2})",
+      "\tmob.Hitbox.Visible = true",
+      "end"
+    ]
+  },
+  "Discord webhook": {
+    "prefix": "lwebhook",
+    "description": "HttpService.SendWebhook",
+    "body": [
+      "Services.HttpService.SendWebhook(\"${1:https://discord.com/api/webhooks/ID/TOKEN}\", {",
+      "\tcontent = \"${2:Hello from Luancher}\",",
+      "\tembeds = { { title = \"${3:Title}\", description = \"${4:Text}\", color = 0x3DDC84 } },",
+      "})"
+    ]
+  },
+  "Run code from a string": {
+    "prefix": "lmlua",
+    "description": "Services.Luancher.MLua.Run",
+    "body": [
+      "local result = Services.Luancher.MLua.Run([[${1:return 1 + 1}]])"
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+# Luancher Lua for VS Code
+
+Write Luancher Lua scripts in VS Code and run them in Minecraft.
+
+## New in 1.0
+
+* **Luancher scripts** view in the Explorer: every script of the running instance, green while it runs. ▶ runs a
+  script, the title buttons make a **new script**, run **one line of Lua**, **reset** and refresh.
+* **Examples in hovers and completions**: every function of the API shows a short, runnable example.
+* **API checks**: `Services.PlayerSrvice` or `Services.PlayerService.Jupm` is underlined, with suggestions
+  ("did you mean PlayerService?"). Turn it off with the setting `luancher.diagnostics`.
+* **Snippets**: `lscript`, `lconnect`, `lcancel`, `lbind`, `lloop`, `lwindow`, `lhook`, `lhitbox`, `lwebhook`, `lmlua`.
+* The whole new API: `Services.Luancher` (MLua.Run, menu opening, console events), `GameService.Title` /
+  `GameService.Window`, `TextureService`, `DiscordPresenceService`, `HttpService` POST and webhooks, item NBT,
+  `Enum.Packet`, `Enum.InventoryClickType` and more.
+
+## Everything else
+
+* **Execute** and **Reset** buttons in the status bar (bottom left), next to the connection status.
+* **Completions, hovers and parameter hints** for the whole Luancher API: `Services.*`, `Enum.*`, the `game` tree,
+  UI objects from `Services.InstanceService.Create`, entities, blocks and items. Variables are followed:
+  after `local ps = Services.PlayerService`, `ps.` completes the PlayerService; after `local b = Create("TextButton")`,
+  `b.` completes UI properties and events; `for _, e in game.Entities:GetChildren()` makes `e.` an entity.
+* **F5** (or Execute, or ▶ in the editor title) runs the current file in the game. A file inside an instance's
+  `scripts` folder is run as that script; any other `.lua` file runs in the game's console.
+* **Ctrl+Enter** runs the selected lines.
+* **Luancher: Reset** ends all running code and undoes what it changed in the game, like End in game.
+* The **Luancher** output panel shows the game's Lua log live.
+* **Luancher: Open the Luancher guide** and **Luancher: Open API reference** open the full documentation.
+
+The game must be running from the Luancher launcher (a Minecraft 26.3 instance). The extension talks to it only on
+`127.0.0.1`, with the secret token the game writes to `<instance>/luancher-bridge.json`.
