@@ -25,7 +25,6 @@ Windows may warn that the app is from an unknown publisher, because the builds a
 4. In game (26.3):
    - **Right Shift** opens the script panel (run a script, Clear to end everything) and script windows.
    - **F9** opens the Lua console: logs, errors with line numbers and a command prompt.
-   - **Insert** (or `/menu`) opens the bundled mod menu (`modmenu.lua`).
    - **End** stops all scripts immediately.
 
 ## Launcher tabs

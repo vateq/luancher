@@ -10,7 +10,7 @@ Legend:
 - **~** can be written partially, or as a simpler version.
 - **✗** the API is missing something it needs.
 
-All examples use `Services.X`. Many of these are already in the bundled `modmenu.lua` (Insert or `/menu` in game).
+All examples use `Services.X`. Many of these are already in the optional example script `modmenu.lua`.
 
 ## Combat
 
