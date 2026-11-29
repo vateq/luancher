@@ -22,3 +22,7 @@ luancher-bridge*.json
 PLAN.md
 *.old.exe
 launcher-app/resources/mods/*.jar
+
+# Personal scripts (kept local, not published)
+launcher-app/resources/scripts/pvp.lua
+launcher-app/resources/scripts/aim_assist.lua
