@@ -70,6 +70,9 @@ def hurt(amount, event):
 Services.BindService.CreateBind(bind=Enum.KeyCode.F, bindstart=lambda *a: ps.SetFly(not ps.IsFlying()))
 ```
 
+The script editor's top right has a language switch, **mBlock / mLua / mPy**: pick another language and the open script is
+translated to it (Lua ↔ Python ↔ blocks), with the editor changing to fit. Code that has no block stays as a "Lua" block.
+
 Bundled examples are copied into every new instance: `hello.lua`, `auto_attack.lua`, `auto_eat.lua`, `auto_tool.lua`,
 `auto_waterskill.lua`, `autofish.lua`, `xray.lua`, `vein_miner.lua`, `tunnel_miner.lua`, `modmenu.lua` and more.
 

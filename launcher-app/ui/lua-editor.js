@@ -10,6 +10,69 @@
 
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+  // ---------------------------------------------------------------- Python (PyCode) colours
+  const PY_KEYWORDS = new Set(['and', 'as', 'assert', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally', 'for',
+    'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield']);
+  const PY_CONSTS = new Set(['None', 'True', 'False', 'self', 'Vector3', 'Vector2', 'Color3', 'math', 'random', 'time']);
+  const PY_BUILTINS = new Set(['print', 'len', 'str', 'int', 'float', 'bool', 'list', 'dict', 'tuple', 'set', 'range', 'abs', 'min', 'max', 'sum',
+    'sorted', 'reversed', 'enumerate', 'zip', 'map', 'filter', 'any', 'all', 'round', 'isinstance', 'type', 'repr', 'wait', 'spawn']);
+  function highlightPy(code) {
+    let out = '';
+    let i = 0;
+    const n = code.length;
+    while (i < n) {
+      const c = code[i];
+      if (c === '#') {
+        const j = code.indexOf('\n', i);
+        const end = j < 0 ? n : j;
+        out += '<span class="tk-com">' + esc(code.slice(i, end)) + '</span>';
+        i = end;
+        continue;
+      }
+      const sm = code.slice(i, i + 5).match(/^([rRbBfF]{0,2})('''|"""|'|")/);
+      if (sm && !/[A-Za-z0-9_]/.test(code[i - 1] || '')) {
+        const q = sm[2];
+        let j = i + sm[0].length;
+        if (q.length === 3) { const k = code.indexOf(q, j); j = k < 0 ? n : k + 3; } else {
+          while (j < n && code[j] !== q && code[j] !== '\n') { if (code[j] === '\\') j++; j++; }
+          j = Math.min(n, j + 1);
+        }
+        out += '<span class="tk-str">' + esc(code.slice(i, j)) + '</span>';
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(code[i + 1] || ''))) {
+        const m = code.slice(i).match(/^(0x[0-9a-fA-F_]+|[0-9_]*\.?[0-9_]+(e[+-]?[0-9]+)?)/);
+        out += '<span class="tk-num">' + m[0] + '</span>';
+        i += m[0].length;
+        continue;
+      }
+      if (c === '@' && /[A-Za-z_]/.test(code[i + 1] || '')) {
+        const m = code.slice(i).match(/^@[A-Za-z_][\w.]*/)[0];
+        out += '<span class="tk-fn">' + esc(m) + '</span>';
+        i += m.length;
+        continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        const m = code.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/)[0];
+        const prev = code[i - 1];
+        const after = code.slice(i + m.length).match(/^\s*\(/);
+        let cls = null;
+        if (PY_KEYWORDS.has(m)) cls = 'tk-kw';
+        else if (GLOBALS.has(m) && prev !== '.') cls = 'tk-svc';
+        else if (prev === '.' && /Service$|^Blocks$|^Players$|^UserInterface$|^Entities$/.test(m)) cls = 'tk-svc';
+        else if (PY_CONSTS.has(m) && prev !== '.') cls = 'tk-const';
+        else if (after || (PY_BUILTINS.has(m) && prev !== '.')) cls = 'tk-fn';
+        out += cls ? '<span class="' + cls + '">' + m + '</span>' : m;
+        i += m.length;
+        continue;
+      }
+      out += esc(c);
+      i++;
+    }
+    return out + '\n';
+  }
+
   function highlight(code) {
     let out = '';
     let i = 0;
@@ -102,6 +165,7 @@
       this.matches = [];
       this.sel = 0;
       this.charW = 7.8;
+      this.lang = 'lua';
       this.ta.addEventListener('input', () => { this.refresh(); this.onChange && this.onChange(); this.suggest(false); });
       this.ta.addEventListener('scroll', () => this.syncScroll());
       this.ta.addEventListener('keydown', e => this.keydown(e));
@@ -157,12 +221,15 @@
         const body = t.trim();
         if (!body) continue;
         let color;
-        if (inBlock || body.startsWith('--')) color = 'rgba(92,104,128,.75)';
-        else if (/^(local\s+)?function\b/.test(body)) color = 'rgba(199,146,234,.85)';
-        else if (/^(if|for|while|repeat|return|end|else|elseif|until|do)\b/.test(body)) color = 'rgba(255,203,107,.7)';
+        const py = this.lang === 'python';
+        if (inBlock || body.startsWith(py ? '#' : '--')) color = 'rgba(92,104,128,.75)';
+        else if (py ? /^(def|class|@)/.test(body) : /^(local\s+)?function\b/.test(body)) color = 'rgba(199,146,234,.85)';
+        else if (py ? /^(if|for|while|return|else|elif|try|except|finally|break|continue)\b/.test(body)
+          : /^(if|for|while|repeat|return|end|else|elseif|until|do)\b/.test(body)) color = 'rgba(255,203,107,.7)';
         else if (/["']/.test(body)) color = 'rgba(195,232,141,.65)';
         else color = 'rgba(200,208,224,.55)';
-        if (body.startsWith('--[[')) inBlock = !body.includes(']]');
+        if (py) inBlock = false;
+        else if (body.startsWith('--[[')) inBlock = !body.includes(']]');
         else if (inBlock && body.includes(']]')) inBlock = false;
         if (y + row < 0) continue;
         g.fillStyle = color;
@@ -181,7 +248,7 @@
     set value(v) { this.ta.value = v; this.ta.scrollTop = 0; this.ta.scrollLeft = 0; this.refresh(); }
     set disabled(d) { this.ta.disabled = d; }
     refresh() {
-      this.hl.innerHTML = highlight(this.ta.value);
+      this.hl.innerHTML = this.lang === 'python' ? highlightPy(this.ta.value) : highlight(this.ta.value);
       const lines = this.ta.value.split('\n').length;
       let s = '';
       for (let i = 1; i <= lines; i++) s += i + '\n';
@@ -214,18 +281,20 @@
       }
       if (e.key === ' ' && e.ctrlKey) { e.preventDefault(); this.suggest(true); return; }
       if ((e.key === 'F5') || (e.key === 'Enter' && e.ctrlKey)) { e.preventDefault(); this.onRun && this.onRun(); return; }
+      const py = this.lang === 'python';
+      const unit = py ? '    ' : '  ';
       if (e.key === 'Tab') {
         e.preventDefault();
         const { selectionStart: s, selectionEnd: end } = ta;
         if (s !== end && ta.value.slice(s, end).includes('\n')) {
           const lineStart = ta.value.lastIndexOf('\n', s - 1) + 1;
           const block = ta.value.slice(lineStart, end);
-          const changed = e.shiftKey ? block.replace(/^ {1,2}/gm, '') : block.replace(/^/gm, '  ');
+          const changed = e.shiftKey ? block.replace(py ? /^ {1,4}/gm : /^ {1,2}/gm, '') : block.replace(/^/gm, unit);
           ta.setRangeText(changed, lineStart, end, 'select');
         } else if (e.shiftKey) {
           const lineStart = ta.value.lastIndexOf('\n', s - 1) + 1;
-          if (ta.value.slice(lineStart, lineStart + 2) === '  ') ta.setRangeText('', lineStart, lineStart + 2, 'end');
-        } else ta.setRangeText('  ', s, end, 'end');
+          if (ta.value.slice(lineStart, lineStart + unit.length) === unit) ta.setRangeText('', lineStart, lineStart + unit.length, 'end');
+        } else ta.setRangeText(unit, s, end, 'end');
         ta.dispatchEvent(new Event('input'));
       } else if (e.key === 'Enter') {
         e.preventDefault();
@@ -233,8 +302,12 @@
         const lineStart = ta.value.lastIndexOf('\n', s - 1) + 1;
         const line = ta.value.slice(lineStart, s);
         const indent = line.match(/^\s*/)[0];
-        const opens = /(\bthen|\bdo|\bfunction\b[^)]*\)|\belse|\brepeat|[{(])\s*$/.test(line.replace(/--.*$/, ''));
-        ta.setRangeText('\n' + indent + (opens ? '  ' : ''), s, ta.selectionEnd, 'end');
+        const opens = py ? /[:{([]\s*$/.test(line.replace(/#.*$/, ''))
+          : /(\bthen|\bdo|\bfunction\b[^)]*\)|\belse|\brepeat|[{(])\s*$/.test(line.replace(/--.*$/, ''));
+        // after return / pass / break the next Python line usually goes one level out
+        const closes = py && /^\s*(return|pass|break|continue|raise)\b/.test(line);
+        const ind = closes ? indent.slice(0, Math.max(0, indent.length - 4)) : indent;
+        ta.setRangeText('\n' + ind + (opens ? unit : ''), s, ta.selectionEnd, 'end');
         ta.dispatchEvent(new Event('input'));
         this.hide();
       } else if (e.key === '/' && e.ctrlKey) {
@@ -243,8 +316,9 @@
         const lineStart = ta.value.lastIndexOf('\n', s - 1) + 1;
         let lineEnd = ta.value.indexOf('\n', end); if (lineEnd < 0) lineEnd = ta.value.length;
         const block = ta.value.slice(lineStart, lineEnd);
-        const all = block.split('\n').every(l => /^\s*--/.test(l) || !l.trim());
-        const changed = all ? block.replace(/^(\s*)-- ?/gm, '$1') : block.replace(/^(\s*)(?=\S)/gm, '$1-- ');
+        const mark = py ? '#' : '--';
+        const all = block.split('\n').every(l => l.trim().startsWith(mark) || !l.trim());
+        const changed = all ? block.replace(py ? /^(\s*)# ?/gm : /^(\s*)-- ?/gm, '$1') : block.replace(/^(\s*)(?=\S)/gm, '$1' + mark + ' ');
         ta.setRangeText(changed, lineStart, lineEnd, 'select');
         ta.dispatchEvent(new Event('input'));
       }
@@ -333,4 +407,5 @@
 
   window.LuaEditor = LuaEditor;
   window.highlightLua = highlight;
+  window.highlightPy = highlightPy;
 })();

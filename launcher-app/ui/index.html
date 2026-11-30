@@ -175,6 +175,11 @@
                 <select id="gameTarget" class="select small" title="Which game gets Run and Reset" hidden></select>
                 <button id="resetGameBtn" class="ghost-btn" disabled title="Reset: end all running code and undo what it changed in the game (End in game)"><svg><use href="#i-restore"/></svg>Reset</button>
                 <button id="runScriptBtn" class="primary-btn" disabled title="Save and run in game (F5). Every click is a new run"><svg><use href="#i-play"/></svg>Run</button>
+                <div class="lang-switch" id="langSwitch" title="The language of this script. Picking another one translates the code to it">
+                  <button data-lang="blocks" disabled title="mBlock: ScratchCode blocks"><svg><use href="#i-puzzle"/></svg>mBlock</button>
+                  <button data-lang="lua" disabled title="mLua: Lua">mLua</button>
+                  <button data-lang="python" disabled title="mPy: Python (PyCode)">mPy</button>
+                </div>
               </div>
             </div>
             <div class="code" id="codeWrap">
@@ -346,6 +351,10 @@
   <script src="vendor/blockly/blocks_compressed.js"></script>
   <script src="vendor/blockly/lua_compressed.js"></script>
   <script src="vendor/blockly/en.js"></script>
+  <script src="vendor/luaparse/luaparse.js"></script>
+  <script src="translate/lua2py.js"></script>
+  <script src="translate/py2lua.js"></script>
+  <script src="translate/lua2blocks.js"></script>
   <script src="scratch.js"></script>
   <script src="lua-editor.js"></script>
   <script src="markdown.js"></script>

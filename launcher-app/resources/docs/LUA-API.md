@@ -290,6 +290,32 @@ Addons change how you write scripts. Turn them on per instance in the launcher's
 `<instance>/config/luancher-addons.json` (`{"scratchcode": true, "pycode": true}`) and the game reads it too, so no restart
 is needed.
 
+### Switching language: mBlock, mLua, mPy
+
+The top right of the launcher's script editor has three buttons: **mBlock** (ScratchCode blocks), **mLua** (Lua) and
+**mPy** (Python). Pick another one and the open script is translated to that language at once: the file gets the new
+ending (`aura.lua` → `aura.py` → `aura.blocks.lua`), the editor changes to fit (Python colours, 4-space indents and `#`
+comments, or the block canvas), and the old file goes to the Recycle Bin. If the addon for the new language is off, the
+launcher asks to turn it on first.
+
+The translation writes code the way a person would, not word for word:
+
+| Lua | becomes Python | becomes blocks |
+|---|---|---|
+| `local t = {}` / `table.insert(t, v)` / `t[1]` / `#t` | `t = []` / `t.append(v)` / `t[0]` / `len(t)` | variables, "in list ... insert at last", "length of" |
+| `"Hi " .. name .. "!"` | `f"Hi {name}!"` | "create text with" |
+| `for i = 1, 10 do` / `for _, e in ipairs(list) do` | `for i in range(1, 11):` / `for e in list:` | "count with", "for each item" |
+| `x ~= nil`, `t[k] or 0` | `x is not None`, `t.get(k) or 0` | "exists", Lua block |
+| `Heartbeat:Connect(function() ... end)` | `def on_heartbeat(): ...` and `Heartbeat.Connect(on_heartbeat)` | "every tick" |
+| `CreateBind({ bind = Enum.KeyCode.R, bindstart = fn })` | `CreateBind(bind=Enum.KeyCode.R, bindstart=fn)` | "when R is pressed" |
+| `local function f(a) ... end` | `def f(a): ...` (with `global` / `nonlocal` where needed) | a function block |
+
+Anything that has no block stays as a grey **Lua** block (one line of code, or one value), so a script never loses a part
+when it becomes blocks; you can still edit those lines by hand. Python classes become Lua tables with `Cls.new(...)`,
+`try` / `except` becomes `pcall`, and list comprehensions become small functions. Read a translated script over before
+you rely on it: the result runs the same in the cases above, but a translator cannot know every intention (for example
+whether `t[i]` means a list index or a table key).
+
 ### ScratchCode: scripts from blocks
 
 With ScratchCode on, the **Scripts** tab gets a puzzle button: **New block script**. You snap blocks together like in

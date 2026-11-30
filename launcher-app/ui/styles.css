@@ -305,6 +305,18 @@ kbd {
 .editor-name svg { color: var(--accent); }
 .editor-actions { display: flex; gap: 6px; align-items: center; flex: none; }
 .saved { color: var(--muted); font-size: 12px; margin-right: 4px; }
+/* language switch: mBlock / mLua / mPy */
+.lang-switch { display: flex; margin-left: 6px; padding: 2px; gap: 2px; background: #0e1117; border: 1px solid var(--border); border-radius: 8px; }
+.lang-switch button {
+  display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); font: 600 12px var(--mono); cursor: pointer; white-space: nowrap;
+}
+.lang-switch button svg { width: 13px; height: 13px; }
+.lang-switch button:hover:not(:disabled):not(.active) { background: var(--panel-2); color: #e8ebf2; }
+.lang-switch button.active { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px rgba(61,220,132,.35); cursor: default; }
+.lang-switch button.off { opacity: .55; }
+.lang-switch button:disabled { opacity: .35; cursor: default; }
+.lang-switch.busy { pointer-events: none; opacity: .6; }
 .code { flex: 1; display: flex; min-height: 0; background: #0e1117; }
 .gutter {
   margin: 0; padding: 12px 10px 12px 14px; text-align: right; color: #434b5e; font-family: var(--mono); font-size: 13px; line-height: 20px;

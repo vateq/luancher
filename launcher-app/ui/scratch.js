@@ -41,6 +41,29 @@
   const any = name => ({ type: 'input_value', name });
   const drop = (name, options) => ({ type: 'field_dropdown', name, options });
   const ind = s => s.replace(/^(?=.)/gm, '  ');
+  // a name, a field, a call or a literal needs no parentheses around it
+  function isAtom(c) {
+    if (/^(-?\d+(\.\d+)?|"[^"\\]*"|'[^'\\]*'|nil|true|false)$/.test(c)) return true;
+    const m = c.match(/^[A-Za-z_]\w*(\s*[.:]\s*[A-Za-z_]\w*)*/);
+    if (!m) return false;
+    let i = m[0].length;
+    while (i < c.length) {
+      if (c[i] !== '(' && c[i] !== '[') return false;
+      const open = c[i], close = open === '(' ? ')' : ']';
+      let depth = 0, q = null;
+      for (; i < c.length; i++) {
+        const ch = c[i];
+        if (q) { if (ch === '\\') i++; else if (ch === q) q = null; continue; }
+        if (ch === '"' || ch === "'") { q = ch; continue; }
+        if (ch === open) depth++;
+        else if (ch === close && --depth === 0) { i++; break; }
+      }
+      if (depth !== 0) return false;
+      const rest = c.slice(i).match(/^([.:][A-Za-z_]\w*)*/);
+      i += rest ? rest[0].length : 0;
+    }
+    return true;
+  }
 
   // ---- events
   def('lc_on_start', hat('when the script starts', [], C.events, 'Runs once when the script starts (next to the other events, so a "forever" here does not stop them).'),
@@ -161,12 +184,20 @@
   (b, g) => {
     const p = b.getFieldValue('PROP'), t = val(b, g, 'TARGET', 'nil');
     const field = ['X', 'Y', 'Z'].includes(p) ? `Position.${p}` : p;
+    if (/^[A-Za-z_]\w*$/.test(t) && t !== 'nil') return [`(${t} and ${t}.${field})`, ATOMIC];
     return [`(function(e) if e == nil then return nil end return e.${field} end)(${t})`, ATOMIC];
   });
   def('lc_exists', value('%1 exists', [any('THING')], 'Boolean', C.values, 'true when it is something (not nil). Use it after "nearest ...".'),
     (b, g) => [`(${val(b, g, 'THING', 'nil')} ~= nil)`, ATOMIC]);
   def('lc_time', value('seconds since the script started', [], 'Number', C.values, 'A clock: 0.05 more every tick.'),
     () => ['(Services.RunService.GetTick() / 20)', ATOMIC]);
+
+  // ---- plain Lua (what the language switch keeps when it has no block for it)
+  def('lc_lua', stmt('Lua %1', [{ type: 'field_input', name: 'CODE', text: '-- Lua code' }], '#5b6478',
+    'One line of Lua code, run as it is. Lines that follow each other make one piece of code (for example a function and its "end").'),
+  b => b.getFieldValue('CODE') + '\n');
+  def('lc_lua_expr', value('Lua %1', [{ type: 'field_input', name: 'CODE', text: 'nil' }], null, '#5b6478', 'A Lua expression, used as a value.'),
+    b => { const c = (b.getFieldValue('CODE') || 'nil').trim(); return [isAtom(c) ? c : `(${c})`, ATOMIC]; });
 
   // ------------------------------------------------------------------ toolbox
   const blk = type => ({ kind: 'block', type });
@@ -192,6 +223,7 @@
       { kind: 'category', name: 'Game values', colour: C.values, contents: [
         blk('lc_my_stat'), blk('lc_my_pos'), blk('lc_am_i'), blk('lc_key_down'), blk('lc_holding'), blk('lc_held_name'),
         withNum('lc_nearest', 'RANGE', 5), blk('lc_looked_at'), blk('lc_players'), blk('lc_entity_prop'), blk('lc_exists'), blk('lc_time')] },
+      { kind: 'category', name: 'Lua code', colour: '#5b6478', contents: [blk('lc_lua'), blk('lc_lua_expr')] },
       { kind: 'sep' },
       { kind: 'category', name: 'Logic', categorystyle: 'logic_category', contents: [
         blk('controls_if'), { kind: 'block', type: 'controls_if', extraState: { hasElse: true } }, blk('logic_compare'), blk('logic_operation'),
@@ -237,6 +269,9 @@
       if (b.getFieldValue('OP') === 'LOG10') return [`math.log10(${g.valueToCode(b, 'NUM', 99) || '0'})`, HIGH];
       return single.call(this, b, g);
     };
+    // no "Describe this function..." comment on new function blocks
+    B.Msg.PROCEDURES_DEFNORETURN_COMMENT = '';
+    B.Msg.PROCEDURES_DEFRETURN_COMMENT = '';
     B.Theme.defineTheme('luancher', {
       name: 'luancher', base: B.Themes.Classic,
       componentStyles: {
@@ -273,7 +308,7 @@
     const gen = window.lua.luaGenerator;
     let code = gen.workspaceToCode(workspace).replace(/\n{3,}/g, '\n\n').trim();
     if (!code) code = '-- (no blocks yet: drag an event from "Events", then put blocks inside it)';
-    const vars = workspace.getAllVariables().map(v => gen.getVariableName(v.getId()));
+    const vars = workspace.getAllVariables().map(v => v.name);
     const decl = vars.length ? `-- variables: ${vars.join(', ')}\n` : '';
     return header(name) + decl + code + '\n';
   }
@@ -299,7 +334,7 @@
       if (state) window.Blockly.serialization.workspaces.load(state, workspace);
     } finally { window.Blockly.Events.enable(); }
     window.Blockly.svgResize(workspace);
-    workspace.scrollCenter();
+    showStart();
   }
 
   const STARTER = {
@@ -322,7 +357,31 @@
     return header(name) + code + '\n\n' + MARK + '\n' + JSON.stringify(STARTER) + '\n' + END + '\n';
   }
 
+  // blocks made by the language switch: load them and tidy them into a column
+  function loadState(state) {
+    window.Blockly.Events.disable();
+    try {
+      workspace.clear();
+      window.Blockly.serialization.workspaces.load(state, workspace);
+      workspace.cleanUp();
+    } finally { window.Blockly.Events.enable(); }
+    window.Blockly.svgResize(workspace);
+    showStart();
+  }
+
+  // show the first blocks at the top left (the middle of a big script is not a good start)
+  function showStart() {
+    const first = workspace.getTopBlocks(true)[0];
+    if (!first) { workspace.scrollCenter(); return; }
+    const xy = first.getRelativeToSurfaceXY();
+    const s = workspace.scale;
+    workspace.scroll(24 - xy.x * s, 24 - xy.y * s);
+  }
+
   function resize() { if (workspace) window.Blockly.svgResize(workspace); }
 
-  window.ScratchCode = { isBlockFile, blocksOf, mount, load, serialize, toLua: name => toLua(name), starterFile: name => { setup(); return starterFile(name); }, resize, available: () => setup() };
+  window.ScratchCode = {
+    isBlockFile, blocksOf, mount, load, loadState, serialize, toLua: name => toLua(name), starterFile: name => { setup(); return starterFile(name); }, resize,
+    available: () => setup(), meta: { keys: KEYS.map(k => k[1]), colors: COLORS },
+  };
 })();

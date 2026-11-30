@@ -427,6 +427,7 @@ function updateEditorButtons() {
   $('runScriptBtn').disabled = !has || !bridgeUp;
   $('resetGameBtn').disabled = !bridgeUp;
   $('runScriptBtn').title = bridgeUp ? 'Save and run in game (F5). Every click is a new run' : 'Start the game to run scripts from here';
+  updateLangSwitch();
 }
 
 function closeEditor() {
@@ -445,6 +446,7 @@ async function openScript(name) {
   const blocks = blockEditorFor(name);
   script = { name, dirty: false, blocks };
   editor.disabled = false;
+  editor.lang = langOf(name) === 'python' ? 'python' : 'lua';
   editor.value = content;
   setBlockMode(blocks);
   if (blocks) {
@@ -560,6 +562,7 @@ window.addEventListener('resize', () => { if (script.blocks) window.ScratchCode.
 
 function refreshScriptTools() {
   $('newBlockBtn').hidden = !addonOn.scratchcode;
+  if (typeof updateLangSwitch === 'function') updateLangSwitch();
   // a block file that is open while ScratchCode is turned off (or on) opens again in the right editor
   if (script.name && !script.dirty && Boolean(script.blocks) !== blockEditorFor(script.name)) openScript(script.name);
 }
@@ -577,6 +580,78 @@ $('newBlockBtn').onclick = async () => {
   await loadScripts();
   await openScript(file);
 };
+
+// ---- language switch (top right of the editor): mBlock / mLua / mPy. Picking another language translates the script.
+const LANG_EXT = { blocks: '.blocks.lua', lua: '.lua', python: '.py' };
+const LANG_NAME = { blocks: 'blocks', lua: 'Lua', python: 'Python' };
+function langOf(name) {
+  if (/\.blocks\.lua$/i.test(name || '')) return 'blocks';
+  if (/\.py$/i.test(name || '')) return 'python';
+  return 'lua';
+}
+function updateLangSwitch() {
+  const lang = script.name ? langOf(script.name) : null;
+  document.querySelectorAll('#langSwitch button').forEach(b => {
+    const l = b.dataset.lang;
+    b.disabled = !script.name || !current || !current.luaSupported;
+    b.classList.toggle('active', l === lang);
+    const off = (l === 'blocks' && !addonOn.scratchcode) || (l === 'python' && !addonOn.pycode);
+    b.classList.toggle('off', off);
+  });
+}
+async function ensureAddon(id, label) {
+  if (addonOn[id]) return true;
+  if (!(await confirmBox(`${label} is off`, `${label} is an addon. Turn it on for this instance and translate the script?`, 'Turn on'))) return false;
+  await call(api.addons.set, current.id, id, true);
+  await refreshAddonState();
+  refreshScriptTools();
+  return Boolean(addonOn[id]);
+}
+async function switchLanguage(to) {
+  if (!script.name) return;
+  const from = langOf(script.name);
+  if (to === from) return;
+  if (to === 'blocks' && !(await ensureAddon('scratchcode', 'ScratchCode'))) return;
+  if (to === 'python' && !(await ensureAddon('pycode', 'PyCode'))) return;
+  const T = window.CodeTranslate;
+  // the code as it is now in the editor, as Lua (blocks and Python first become Lua)
+  let text, raw = 0;
+  try {
+    const lua = from === 'blocks' ? T.cleanBlocksLua(window.ScratchCode.toLua(script.name)) : from === 'python' ? T.pyToLua(editor.value) : editor.value;
+    if (to === 'lua') text = lua;
+    else if (to === 'python') text = T.luaToPy(lua);
+    else {
+      const r = T.luaToBlocks(lua);
+      raw = r.raw;
+      setBlockMode(true);
+      window.ScratchCode.loadState(r.state);
+      text = null;
+    }
+  } catch (err) {
+    if (to === 'blocks') setBlockMode(Boolean(script.blocks));
+    const msg = errText(err).replace(/^\[(\d+):(\d+)\]/, 'line $1:');
+    toast(`Could not translate to ${LANG_NAME[to]}: ${msg}. Fix it first, nothing was changed`, true);
+    return;
+  }
+  const base = script.name.replace(/(\.blocks)?\.lua$|\.py$/i, '');
+  const file = base + LANG_EXT[to];
+  if (scriptFiles.some(f => f.name === file) && !(await confirmBox('Replace file', `${file} already exists. Replace it with the translated script?`, 'Replace'))) {
+    if (to === 'blocks') { setBlockMode(Boolean(script.blocks)); if (script.blocks) await openScript(script.name); }
+    return;
+  }
+  if (to === 'blocks') text = window.ScratchCode.serialize(file);
+  const old = script.name;
+  $('langSwitch').classList.add('busy');
+  try {
+    await call(api.writeScript, current.id, file, text);
+    await call(api.deleteScript, current.id, old);
+    script.dirty = false;
+    await loadScripts();
+    await openScript(file);
+  } finally { $('langSwitch').classList.remove('busy'); }
+  toast(`Translated to ${LANG_NAME[to]}: ${file}` + (raw ? ` (${raw} part${raw === 1 ? '' : 's'} stayed as Lua code blocks)` : '') + `. The old ${old} is in the Recycle Bin`);
+}
+document.querySelectorAll('#langSwitch button').forEach(b => { b.onclick = () => switchLanguage(b.dataset.lang); });
 
 $('deleteScriptBtn').onclick = async () => {
   if (!script.name || !(await confirmBox('Move to Recycle Bin', `Move ${script.name} to the Recycle Bin?`, 'Move'))) return;
