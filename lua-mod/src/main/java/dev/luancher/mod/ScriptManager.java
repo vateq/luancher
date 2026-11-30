@@ -54,7 +54,7 @@ public final class ScriptManager {
     public static void refresh() {
         List<String> found = new ArrayList<>();
         try (Stream<Path> files = Files.walk(scriptsDir(), 8)) {
-            files.filter(p -> p.getFileName().toString().toLowerCase().endsWith(".lua") && Files.isRegularFile(p))
+            files.filter(p -> Addons.runnable(p.getFileName().toString()) && Files.isRegularFile(p))
                 .map(ScriptManager::relName)
                 .sorted(Comparator.comparing(String::toLowerCase))
                 .forEach(found::add);

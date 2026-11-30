@@ -33,7 +33,7 @@ body {
   user-select: none;
 }
 .sprite { position: absolute; width: 0; height: 0; }
-svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+:where(svg:not(.blockly svg, .blocklyWidgetDiv svg, .blocklyDropDownDiv svg, .blocklyTooltipDiv svg)) { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, textarea, select { font: inherit; color: inherit; }
 code { font-family: var(--mono); font-size: 12.5px; background: var(--panel-2); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; }
@@ -262,6 +262,9 @@ kbd {
 #tab-scripts.active, #tab-console.active, #tab-docs.active { display: flex; flex-direction: column; }
 #tab-mods.active { display: flex; flex-direction: column; gap: 14px; }
 .lead { margin: 0 0 16px; color: var(--muted); max-width: 760px; line-height: 1.5; }
+.section-title { margin: 6px 0 6px; font-size: 16px; font-weight: 600; }
+#importList { margin-bottom: 8px; }
+#addonList { margin-bottom: 26px; }
 
 .notice {
   display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; margin-bottom: 14px;
@@ -513,3 +516,16 @@ input[type=range] { accent-color: var(--accent); }
 .ref-enums { display: flex; flex-wrap: wrap; gap: 6px; }
 .ref-enum { font-family: var(--mono); font-size: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 3px 8px; }
 .ref-empty { color: var(--muted); text-align: center; padding: 30px 0; }
+
+/* ScratchCode block editor */
+.list-head-btns { display: flex; gap: 4px; }
+.blocks { flex: 1; display: flex; min-height: 0; background: #0f1218; }
+.blocks[hidden], .code[hidden] { display: none; }
+.blockly { flex: 1; min-width: 0; position: relative; }
+.block-lua { width: 42%; max-width: 560px; margin: 0; padding: 12px 14px; overflow: auto; border-left: 1px solid var(--border);
+  background: #0e1117; font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre; }
+#showLuaBtn.active { color: var(--accent); border-color: var(--accent); }
+.blocklyToolboxDiv { padding-top: 6px; }
+.blocklyTreeRow { border-radius: 6px; margin: 1px 6px !important; height: 30px !important; line-height: 30px !important; }
+.blocklyTreeLabel { font-family: "Segoe UI", system-ui, sans-serif !important; font-size: 13px !important; }
+.blocklyWidgetDiv .blocklyMenu, .blocklyDropDownDiv { font-family: "Segoe UI", system-ui, sans-serif; }

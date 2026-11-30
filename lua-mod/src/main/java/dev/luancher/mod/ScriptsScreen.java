@@ -107,7 +107,7 @@ public final class ScriptsScreen extends ScaledScreen {
     private void addChildren(Path dir, int depth) {
         List<Path> kids = new ArrayList<>();
         try (Stream<Path> s = Files.list(dir)) {
-            s.filter(p -> Files.isDirectory(p) || p.getFileName().toString().toLowerCase().endsWith(".lua")).forEach(kids::add);
+            s.filter(p -> Files.isDirectory(p) || Addons.runnable(p.getFileName().toString())).forEach(kids::add);
         } catch (IOException e) {
             return;
         }
@@ -355,7 +355,7 @@ public final class ScriptsScreen extends ScaledScreen {
         try {
             switch (prompt) {
                 case NEW_FILE -> {
-                    if (!name.toLowerCase().endsWith(".lua")) name += ".lua";
+                    if (!name.toLowerCase().endsWith(".lua") && !(name.toLowerCase().endsWith(".py") && Addons.enabled("pycode"))) name += ".lua";
                     String rel = join(targetFolder(), name);
                     Path p = ScriptManager.resolveSafe(rel);
                     if (Files.exists(p)) { promptError = "A file with this name already exists"; return; }
@@ -378,7 +378,7 @@ public final class ScriptsScreen extends ScaledScreen {
                 case RENAME -> {
                     if (selected.isEmpty()) { prompt = null; return; }
                     boolean file = !Files.isDirectory(ScriptManager.resolveSafe(selected));
-                    if (file && !name.toLowerCase().endsWith(".lua")) name += ".lua";
+                    if (file && !name.toLowerCase().endsWith(".lua") && !(name.toLowerCase().endsWith(".py") && Addons.enabled("pycode"))) name += ".lua";
                     String to = join(parentOf(selected), name);
                     moveEntry(selected, to);
                 }

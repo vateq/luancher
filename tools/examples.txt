@@ -1197,3 +1197,490 @@ print(ok, ok and answer.json and answer.json.score or answer)
 -- The held item's NBT as a table (nil when the hand is empty).
 local t = Services.ItemService.GetNbtTable()
 if t then print(t.id, t.count, t.components) end
+
+@@ PlayerService.GetHealth
+-- Health with a colour: green when fine, yellow when hurt, red when low.
+local ps = Services.PlayerService
+local hp, max = ps.GetHealth(), ps.GetMaxHealth()
+local colour = hp > max * 0.6 and "§a" or hp > max * 0.3 and "§e" or "§c"
+Services.ChatService.Show(("%sHealth: %.1f / %.0f"):format(colour, hp, max))
+
+@@ PlayerService.GetMaxHealth
+local ps = Services.PlayerService
+print(("%.0f%% health"):format(ps.GetHealth() / ps.GetMaxHealth() * 100))
+
+@@ PlayerService.GetHunger
+-- Warn when you get hungry (checks every second).
+Services.RunService.Spawn(function()
+  local warned = false
+  while true do
+    local hunger = Services.PlayerService.GetHunger()
+    if hunger <= 6 and not warned then Services.ActionBarService.Show("§6Eat something! Hunger: " .. hunger) end
+    warned = hunger <= 6
+    wait(1)
+  end
+end)
+
+@@ PlayerService.GetHealthStats
+local s = Services.PlayerService.GetHealthStats()
+for _, k in ipairs({ "Health", "MaxHealth", "Absorption", "Hunger", "Saturation", "Armor", "XPLevel", "XPProgress" }) do
+  print(k, s[k])
+end
+
+@@ PlayerService.GetName
+print("You are " .. Services.PlayerService.GetName())
+
+@@ PlayerService.GetBlockPosition
+-- The block you stand in (whole numbers) and the block under your feet.
+local p = Services.PlayerService.GetBlockPosition()
+local below = Services.Blocks.GetBlock(p.X, p.Y - 1, p.Z)
+print(("You stand at %d %d %d on %s"):format(p.X, p.Y, p.Z, below.Name))
+
+@@ PlayerService.GetVelocity
+-- Your speed in blocks per second (velocity is in blocks per tick).
+local v = Services.PlayerService.GetVelocity()
+print(("%.2f blocks/s horizontally, %.2f vertically"):format(Vector3.new(v.X, 0, v.Z).Magnitude * 20, v.Y * 20))
+
+@@ PlayerService.AddVelocity
+-- A small boost in the direction you look.
+local look = game.Camera.LookVector
+Services.PlayerService.AddVelocity(look.X * 1.2, 0.4, look.Z * 1.2)
+
+@@ PlayerService.IsOnGround
+-- Count how many ticks you were in the air during each jump.
+local air = 0
+Services.RunService.Heartbeat:Connect(function()
+  if Services.PlayerService.IsOnGround() then
+    if air > 0 then print("in the air for", air, "ticks") air = 0 end
+  else
+    air = air + 1
+  end
+end)
+
+@@ PlayerService.IsInWater
+if Services.PlayerService.IsInWater() then Services.PlayerService.Jump() end   -- swim up
+
+@@ PlayerService.CritPossible
+-- Hit the entity you look at only when the hit would be a critical.
+Services.RunService.Heartbeat:Connect(function()
+  local target = Services.EntityService.GetTarget()
+  if target and Services.PlayerService.CritPossible() then target:Attack() end
+end)
+
+@@ PlayerService.GetCritState
+-- Your own crit rule from the raw data.
+local s = Services.PlayerService.GetCritState()
+local crit = s.Fall > 0 and not s.OnGround and not s.InWater and not s.Climbing and not s.Riding and not s.Blind and s.Charge > 0.9
+print("crit now:", crit, "fall:", s.Fall, "charge:", s.Charge)
+
+@@ PlayerService.SetNoFall
+Services.PlayerService.SetNoFall(true)      -- no fall damage until SetNoFall(false) or Reset
+
+@@ PlayerService.SetAutoSprint
+Services.PlayerService.SetAutoSprint(true)  -- sprint whenever you walk forward
+
+@@ PlayerService.SetStepHeight
+Services.PlayerService.SetStepHeight(1)     -- walk up full blocks without jumping; SetStepHeight() = normal
+
+@@ PlayerService.SetJumpPower
+Services.PlayerService.SetJumpPower(1.5)    -- jump higher; SetJumpPower() = normal
+
+@@ PlayerService.SetFlySpeed
+Services.PlayerService.SetFly(true)
+Services.PlayerService.SetFlySpeed(3)
+
+@@ PlayerService.ResetAll
+-- Undo every movement change of this script (speed, fly, no fall, step, jump, gravity, reach...).
+Services.PlayerService.ResetAll()
+
+@@ PlayerService.Sprint
+Services.PlayerService.Sprint(true)
+
+@@ PlayerService.StopMoving
+Services.PlayerService.Walk("forward", 2)
+wait(1)
+Services.PlayerService.StopMoving()          -- stop early
+
+@@ PlayerService.GetTargetEntity
+local e = Services.PlayerService.GetTargetEntity()
+print(e and (e.Name .. " " .. math.floor(e.Distance) .. " blocks") or "no entity under the crosshair")
+
+@@ PlayerService.GetTargetBlock
+local b = Services.PlayerService.GetTargetBlock()
+if b then print(b.Name, b.X, b.Y, b.Z, "hardness", b.Hardness) end
+
+@@ PlayerService.Attack
+-- Hit what is under the crosshair once a second, 5 times.
+for _ = 1, 5 do
+  print("hit:", Services.PlayerService.Attack())
+  wait(1)
+end
+
+@@ PlayerService.UseItem
+Services.PlayerService.UseItem()             -- eat, throw a pearl, drink...
+
+@@ PlayerService.RightClick
+Services.PlayerService.RightClick()
+
+@@ PlayerService.InGame
+if not Services.PlayerService.InGame() then print("Join a world first") end
+
+@@ PlayerService.OnDamage
+Services.PlayerService.OnDamage:Connect(function(amount, event)
+  print(("-%.1f HP, now %.1f"):format(amount, event.Health or Services.PlayerService.GetHealth()))
+end)
+
+@@ PlayerService.OnDeath
+Services.PlayerService.OnDeath:Connect(function(message)
+  local p = Services.PlayerService.GetBlockPosition()
+  Services.WaypointService.Add("death", Vector3.new(p.X, p.Y, p.Z))
+  Services.ChatService.Show(("§cYou died at %d %d %d (waypoint 'death')"):format(p.X, p.Y, p.Z))
+end)
+
+@@ PlayerService.OnJump
+local jumps = 0
+Services.PlayerService.OnJump:Connect(function() jumps = jumps + 1 Services.ActionBarService.Show("Jumps: " .. jumps) end)
+
+@@ PlayerService.OnAttack
+Services.PlayerService.OnAttack:Connect(function(entity)
+  print("you hit", entity.Name, "with", math.floor(entity.Health or 0), "HP left")
+end)
+
+@@ Players.GetPlayers
+-- Everyone near you, nearest first, with their health.
+local list = {}
+for _, p in ipairs(Services.Players.GetPlayers()) do list[#list + 1] = p end
+table.sort(list, function(a, b) return a.Distance < b.Distance end)
+for _, p in ipairs(list) do
+  print(("%-16s %5.1fm  %4.1f HP"):format(p.Name, p.Distance, p.Health or 0))
+end
+
+@@ Players.GetPlayer
+local p = Services.Players.GetPlayer("Steve")
+print(p and ("Steve is " .. math.floor(p.Distance) .. " blocks away") or "Steve is not near")
+
+@@ Players.GetNearestPlayer
+local p = Services.Players.GetNearestPlayer(10)
+if p then Services.CameraService.SilentLookAt(p, 2) end   -- look at them for 2 seconds
+
+@@ Players.PlayerAdded
+Services.Players.PlayerAdded:Connect(function(player)
+  Services.NotificationService.Notify("Player nearby", player.Name .. " came into view", 3)
+end)
+
+@@ Players.PlayerRemoving
+Services.Players.PlayerRemoving:Connect(function(player) print(player.Name, "left") end)
+
+@@ EntityService.GetEntity
+-- Keep an entity's id and read it again later.
+local target = Services.EntityService.GetTarget()
+if target then
+  local id = target.Id
+  wait(2)
+  local again = Services.EntityService.GetEntity(id)
+  print(again and ("still here, " .. math.floor(again.Distance) .. " blocks") or "gone")
+end
+
+@@ ItemService.GetItems
+-- Every non-empty stack you carry, with slot numbers.
+for _, it in ipairs(Services.ItemService.GetItems()) do
+  if not it.Empty then print(it.Slot, it.Count .. "x", it.Name) end
+end
+
+@@ ItemService.GetItem
+local off = Services.ItemService.GetItem(41)     -- 41 = offhand, 37-40 = armor
+print("offhand:", off.Empty and "empty" or off.Name)
+
+@@ ItemService.HasItem
+if not Services.ItemService.HasItem("golden_apple") then Services.ChatService.Show("§cNo golden apples!") end
+
+@@ ItemService.FindItem
+local pearl = Services.ItemService.FindItem("ender_pearl")
+if pearl then print("pearls in slot", pearl.Slot, "x" .. pearl.Count) end
+
+@@ ItemService.SelectSlot
+for slot = 1, 9 do Services.ItemService.SelectSlot(slot) wait(0.2) end   -- scroll through the hotbar
+
+@@ ItemService.GetSelectedSlot
+print("holding slot", Services.ItemService.GetSelectedSlot())
+
+@@ ItemService.InteractStart
+-- Draw a bow for 1 second, then shoot.
+Services.ItemService.InteractStart("bow")
+wait(1)
+Services.ItemService.InteractStop()
+
+@@ ItemService.GetAttackCharge
+-- Attack the target only with a full charge (for the most damage).
+Services.RunService.Heartbeat:Connect(function()
+  local t = Services.EntityService.GetTarget()
+  if t and Services.ItemService.GetAttackCharge() >= 1 then t:Attack() end
+end)
+
+@@ ItemService.UseItem
+Services.ItemService.UseItem("ender_pearl")      -- throw a pearl from anywhere in the hotbar
+
+@@ ItemService.SwapHands
+Services.ItemService.SwapHands()
+
+@@ ItemService.DropItem
+Services.ItemService.DropItem(false)             -- drop one item; DropItem(true) drops the whole stack
+
+@@ ItemService.OnItemAmountChange
+Services.ItemService.OnItemAmountChange:Connect(function(old, new, item)
+  if new < old and item.Id == "minecraft:totem_of_undying" then Services.ChatService.Show("§6A totem was used!") end
+end)
+
+@@ InventoryService.MoveItem
+-- Move the first stack of arrows into hotbar slot 9.
+local arrows = Services.ItemService.FindItem("arrow")
+if arrows and arrows.Slot ~= 9 then Services.InventoryService.MoveItem(arrows.Slot, 9) end
+
+@@ InventoryService.MoveToHotbar
+Services.InventoryService.MoveToHotbar(20, 3)    -- backpack slot 20 into hotbar slot 3
+
+@@ InventoryService.FromOffhand
+Services.InventoryService.FromOffhand()          -- the offhand item goes back into the inventory
+
+@@ InventoryService.CountItem
+print("cobblestone:", Services.InventoryService.CountItem("cobblestone"))
+
+@@ InventoryService.GetContainerItems
+-- Print what the open chest holds.
+if Services.InventoryService.IsOpen() then
+  for _, it in ipairs(Services.InventoryService.GetContainerItems()) do
+    if not it.Empty then print(it.Slot, it.Count, it.Name) end
+  end
+end
+
+@@ InventoryService.ShiftClickSlot
+-- Take everything out of the open chest.
+if Services.InventoryService.GetContainer() then
+  for _, it in ipairs(Services.InventoryService.GetContainerItems()) do
+    if not it.Empty then Services.InventoryService.ShiftClickSlot(it.Slot) wait(0.05) end
+  end
+end
+
+@@ CameraService.GetRotation
+local yaw, pitch = Services.CameraService.GetRotation()
+print(("yaw %.1f, pitch %.1f"):format(yaw, pitch))
+
+@@ CameraService.SetRotation
+Services.CameraService.SetRotation(0, 0, 10)    -- face south, straight ahead, 10 degrees per tick
+
+@@ CameraService.ClearSilentLook
+Services.CameraService.SilentLookAt(Vector3.new(0, 64, 0))
+wait(2)
+Services.CameraService.ClearSilentLook()
+
+@@ CameraService.SetZoom
+-- Hold C to zoom in 4 times.
+Services.BindService.CreateBind({ bind = Enum.KeyCode.C, bindtype = Enum.BindType.Hold,
+  bindstart = function() Services.CameraService.SetZoom(4) end,
+  bindend = function() Services.CameraService.SetZoom(1) end })
+
+@@ CameraService.SetFreelook
+-- Hold Left Alt to look around without turning.
+Services.BindService.CreateBind({ bind = Enum.KeyCode.LeftAlt, bindtype = Enum.BindType.Hold,
+  bindstart = function() Services.CameraService.SetFreelook(true) end,
+  bindend = function() Services.CameraService.SetFreelook(false) end })
+
+@@ CameraService.WorldToScreen
+local t = Services.EntityService.GetTarget()
+if t then
+  local x, y, on = Services.CameraService.WorldToScreen(t.Position)
+  print("on screen at", x, y, on)
+end
+
+@@ CameraService.WaitForRotation
+Services.CameraService.LookAt(Vector3.new(0, 70, 0), "human")
+Services.CameraService.WaitForRotation(2)
+print("done turning")
+
+@@ RunService.Spawn
+Services.RunService.Spawn(function()
+  for i = 3, 1, -1 do Services.ActionBarService.Show(tostring(i)) wait(1) end
+  Services.ActionBarService.Show("Go!")
+end)
+print("the countdown runs next to this line")
+
+@@ RunService.GetTick
+local start = Services.RunService.GetTick()
+wait(1)
+print(Services.RunService.GetTick() - start, "ticks in one second")
+
+@@ RunService.WorldJoined
+Services.RunService.WorldJoined:Connect(function() print("joined a world") end)
+
+@@ UserInputService.GetMouseLocation
+local x, y = Services.UserInputService.GetMouseLocation()
+print("mouse at", x, y)
+
+@@ UserInputService.Press
+Services.UserInputService.Press(Enum.KeyCode.Space, 0.1)   -- tap space
+
+@@ UserInputService.Hold
+Services.UserInputService.Hold(Enum.KeyCode.W)
+wait(1)
+Services.UserInputService.Release(Enum.KeyCode.W)
+
+@@ EffectService.GetEffects
+for _, e in ipairs(Services.EffectService.GetEffects()) do
+  print(("%s %d, %s"):format(e.Name, e.Level, e.Infinite and "infinite" or (e.Duration .. "s")))
+end
+
+@@ EffectService.HasEffect
+if Services.EffectService.HasEffect("poison") then Services.ChatService.Show("§2You are poisoned") end
+
+@@ EffectService.AddClientEffect
+Services.EffectService.AddClientEffect("night_vision", 30)   -- only you see it; the server does not know
+
+@@ EffectService.OnEffectAdded
+Services.EffectService.OnEffectAdded:Connect(function(e)
+  if not e.Beneficial then Services.ActionBarService.Show("§cBad effect: " .. e.Name) end
+end)
+
+@@ FishService.OnBite
+Services.FishService.OnBite:Connect(function()
+  Services.ItemService.Interact()   -- reel in
+  wait(0.7)
+  Services.ItemService.Interact()   -- cast again
+end)
+
+@@ FishService.GetHook
+local hook = Services.FishService.GetHook()
+print(hook and ("hook in water: " .. tostring(hook.InWater)) or "no rod cast")
+
+@@ WorldService.GetDimension
+print(Services.WorldService.GetDimension())   -- e.g. minecraft:overworld
+
+@@ WorldService.IsNight
+if Services.WorldService.IsNight() then Services.ChatService.Show("Night: monsters spawn") end
+
+@@ WorldService.GetBiome
+print("biome:", Services.WorldService.GetBiome(Services.PlayerService.GetPosition()))
+
+@@ WorldService.GetLight
+print("light here:", Services.WorldService.GetLight(Services.PlayerService.GetBlockPosition()))
+
+@@ WorldService.CanMobsSpawn
+-- Count the spots around you where mobs can spawn.
+local p, dark = Services.PlayerService.GetBlockPosition(), 0
+for x = -4, 4 do
+  for z = -4, 4 do
+    if Services.WorldService.CanMobsSpawn(Vector3.new(p.X + x, p.Y, p.Z + z)) then dark = dark + 1 end
+  end
+end
+print(dark, "dark spots around you")
+
+@@ SidebarService.Get
+local sb = Services.SidebarService.Get()
+if sb then
+  print(sb.Title)
+  for _, line in ipairs(sb.Text) do print("  " .. string.removeformat(line)) end
+end
+
+@@ SidebarService.Find
+local line = Services.SidebarService.Find("Coins")
+if line then print("coins:", string.getnumber(string.removeformat(line.Text or ""))) end
+
+@@ SidebarService.Clear
+Services.SidebarService.Set("Mine", { "one", "two" })
+wait(3)
+Services.SidebarService.Clear()     -- the server's sidebar comes back
+
+@@ TitleService.GetTitle
+print("title on screen:", Services.TitleService.GetTitle(), "/", Services.TitleService.GetSubtitle())
+
+@@ TitleService.Clear
+Services.TitleService.Show("Hello", "for one second")
+wait(1)
+Services.TitleService.Clear()
+
+@@ HudService.SetText
+-- A timer in the corner, updated every second.
+local started = os.clock()
+Services.RunService.Spawn(function()
+  while true do
+    Services.HudService.SetText("timer", ("%.0f s"):format(os.clock() - started), 4, 4, Color3.fromRGB(255, 255, 255))
+    wait(1)
+  end
+end)
+
+@@ HudService.Remove
+Services.HudService.SetText("note", "Temporary note", 4, 40)
+wait(3)
+Services.HudService.Remove("note")
+
+@@ WaypointService.GetAll
+for _, w in ipairs(Services.WaypointService.GetAll()) do
+  print(("%s: %.0f blocks"):format(w.Name, w.Distance))
+end
+
+@@ WaypointService.Show
+Services.WaypointService.Add("spawn", Vector3.new(0, 64, 0))
+Services.WaypointService.Show("spawn", Color3.fromRGB(255, 200, 60))
+
+@@ StorageService.Keys
+for _, key in ipairs(Services.StorageService.Keys()) do print(key, Services.StorageService.Get(key)) end
+
+@@ StorageService.Delete
+Services.StorageService.Delete("homes")
+
+@@ SoundService.PlayLevelUp
+Services.SoundService.PlayLevelUp()
+
+@@ HttpService.HttpGetJson
+-- Read JSON from the internet into a table.
+local ok, data = pcall(Services.HttpService.HttpGetJson, "https://httpbin.org/json")
+if ok then print(data.slideshow and data.slideshow.title) else warn(data) end
+
+@@ HttpService.HttpGetAsync
+Services.HttpService.HttpGetAsync("https://example.com", function(ok, body)
+  print(ok and ("got " .. #body .. " bytes") or ("failed: " .. tostring(body)))
+end)
+print("the request runs in the background")
+
+@@ HttpService.JSONEncode
+local text = Services.HttpService.JSONEncode({ name = "Steve", hp = 20, items = { "sword", "bow" } })
+print(text)
+print(Services.HttpService.JSONDecode(text).items[2])
+
+@@ HttpService.UrlEncode
+print("https://example.com/search?q=" .. Services.HttpService.UrlEncode("diamond sword & shield"))
+
+@@ GameService.GetServer
+local s = Services.GameService.GetServer()
+print(s.Singleplayer and "singleplayer" or ("server " .. tostring(s.Address)), "players:", s.Players)
+
+@@ GameService.IsInMenu
+if Services.GameService.IsInMenu("chest") then print("a chest is open") end
+
+@@ GameService.OnGameJoin
+Services.GameService.OnGameJoin:Connect(function() wait(2) Services.ChatService.Show("Welcome back!") end)
+
+@@ GameService.Reconnect
+Services.GameService.Reconnect()     -- leave and join the last server again
+
+@@ BindService.GetBinds
+for _, b in ipairs(Services.BindService.GetBinds()) do print(b.Name, b.Key, b.BindType) end
+
+@@ BindService.IsBound
+if not Services.BindService.IsBound(Enum.KeyCode.G) then
+  Services.BindService.CreateBind({ bind = Enum.KeyCode.G, bindstart = function() print("G") end })
+end
+
+@@ ChatService.DeleteCommand
+Services.ChatService.CreateCommand("temp", function() print("temp") end)
+wait(10)
+Services.ChatService.DeleteCommand("temp")
+
+@@ BillboardService.AddPoint
+Services.BillboardService.AddPoint(Vector3.new(0, 80, 0), { Text = "Spawn", Distance = true, Color = Color3.fromRGB(255, 220, 90) })
+
+@@ BillboardService.Count
+print(Services.BillboardService.Count(), "billboards from this script")
+
+@@ RenderService.GetDrawingCount
+print(Services.RenderService.GetDrawingCount(), "drawings")
+Services.RenderService.ClearDrawings()

@@ -31,8 +31,12 @@ contextBridge.exposeInMainWorld('luancher', {
   },
   addons: {
     list: id => invoke('addons:list', id),
-    install: (id, addonId) => invoke('addons:install', id, addonId),
-    remove: (id, addonId) => invoke('addons:remove', id, addonId),
+    set: (id, addonId, enabled) => invoke('addons:set', id, addonId, enabled),
+  },
+  imports: {
+    list: id => invoke('imports:list', id),
+    install: (id, importId) => invoke('imports:install', id, importId),
+    remove: (id, importId) => invoke('imports:remove', id, importId),
   },
   docs: {
     get: () => invoke('docs:get'),

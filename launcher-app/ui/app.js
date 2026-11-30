@@ -386,6 +386,8 @@ const editor = new window.LuaEditor({
 
 let scriptFiles = [];
 async function loadScripts() {
+  await refreshAddonState();
+  refreshScriptTools();
   let files = [];
   try { files = await api.listScripts(current.id); } catch { files = []; }
   scriptFiles = files;
@@ -403,7 +405,7 @@ async function loadScripts() {
     }
     folder = dir;
     const li = el('li', dir ? 'sub' : '');
-    li.append(icon('file'), el('span', null, f.name.slice(slash + 1)));
+    li.append(icon(/\.blocks\.lua$/i.test(f.name) ? 'puzzle' : /\.py$/i.test(f.name) ? 'code' : 'file'), el('span', null, f.name.slice(slash + 1)));
     li.title = f.name;
     li.dataset.name = f.name;
     if (f.name === script.name) li.classList.add('active');
@@ -428,6 +430,7 @@ function updateEditorButtons() {
 }
 
 function closeEditor() {
+  setBlockMode(false);
   script = { name: null, dirty: false };
   editor.value = '';
   editor.disabled = true;
@@ -439,9 +442,15 @@ function closeEditor() {
 async function openScript(name) {
   if (script.dirty && name !== script.name && !(await confirmBox('Unsaved changes', `Discard the changes in ${script.name}?`, 'Discard'))) return;
   const content = await call(api.readScript, current.id, name);
-  script = { name, dirty: false };
+  const blocks = blockEditorFor(name);
+  script = { name, dirty: false, blocks };
   editor.disabled = false;
   editor.value = content;
+  setBlockMode(blocks);
+  if (blocks) {
+    try { window.ScratchCode.load(content); } catch (err) { toast('Could not open the blocks: ' + errText(err), true); }
+    script.dirty = false;
+  }
   editor.measureChar();
   $('editorName').textContent = name;
   $('savedHint').textContent = '';
@@ -452,6 +461,10 @@ async function openScript(name) {
 
 async function saveScript() {
   if (!script.name) return false;
+  if (script.blocks) {
+    editor.value = window.ScratchCode.serialize(script.name);
+    if (!$('blockLua').hidden) showBlockLua();
+  }
   await call(api.writeScript, current.id, script.name, editor.value);
   script.dirty = false;
   markDirty();
@@ -479,18 +492,92 @@ $('resetGameBtn').onclick = async () => {
 };
 $('newScriptBtn').onclick = async () => {
   const name = await prompt({
-    title: 'New script', text: 'Lua file name. Use a folder with a slash, e.g. pvp/aura.lua', value: 'my_script.lua', ok: 'Create',
+    title: 'New script',
+    text: addonOn.pycode ? 'File name: .lua for Lua, .py for Python (PyCode). Use a folder with a slash, e.g. pvp/aura.lua'
+      : 'Lua file name. Use a folder with a slash, e.g. pvp/aura.lua',
+    value: 'my_script.lua', ok: 'Create',
     validate: v => (/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,40}\/)?[^\\/:*?"<>|.][^\\/:*?"<>|]{0,59}$/.test(v) ? null : 'This file name is not allowed'),
   });
   if (!name) return;
-  const file = name.toLowerCase().endsWith('.lua') ? name : name + '.lua';
+  const isPy = addonOn.pycode && name.toLowerCase().endsWith('.py');
+  const file = isPy || name.toLowerCase().endsWith('.lua') ? name : name + '.lua';
   if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
-  const template = `-- ${file}\n-- Run it in game (Right Shift) or with "Run" here. Reset (End in game) ends all code and undoes its changes.\n\nlocal ps = Services.PlayerService\n\nprint("Hello from " .. script.name)\n\nServices.RunService.Heartbeat:Connect(function()\n  if ps.InGame() then\n    -- runs every tick (20 times a second) until Reset\n  end\nend)\n`;
+  const template = isPy ? PY_TEMPLATE(file) : `-- ${file}\n-- Run it in game (Right Shift) or with "Run" here. Reset (End in game) ends all code and undoes its changes.\n\nlocal ps = Services.PlayerService\n\nprint("Hello from " .. script.name)\n\nServices.RunService.Heartbeat:Connect(function()\n  if ps.InGame() then\n    -- runs every tick (20 times a second) until Reset\n  end\nend)\n`;
   await call(api.writeScript, current.id, file, template);
   script.dirty = false;
   await loadScripts();
   await openScript(file);
 };
+
+// ---- PyCode and ScratchCode in the Scripts tab
+const PY_TEMPLATE = file => `# ${file} (PyCode: Python, translated to Lua when it starts)
+# Every Luancher service works the same: Services.PlayerService, Services.ChatService, Enum.KeyCode...
+
+ps = Services.PlayerService
+
+print(f"Hello from {script.name}")
+
+def on_tick():
+    if ps.InGame():
+        pass  # runs every tick (20 times a second) until Reset
+
+Services.RunService.Heartbeat.Connect(on_tick)
+`;
+
+function blockEditorFor(name) {
+  return Boolean(addonOn.scratchcode && window.ScratchCode && window.ScratchCode.isBlockFile(name));
+}
+
+let blockMounted = false;
+function setBlockMode(on) {
+  $('codeWrap').hidden = on;
+  $('blockWrap').hidden = !on;
+  $('showLuaBtn').hidden = !on;
+  if (!on) { $('blockLua').hidden = true; $('showLuaBtn').classList.remove('active'); return; }
+  if (!blockMounted) {
+    window.ScratchCode.mount($('blocklyDiv'), () => {
+      if (!script.name || !script.blocks) return;
+      if (!script.dirty) { script.dirty = true; markDirty(); }
+      $('savedHint').textContent = '';
+      if (!$('blockLua').hidden) showBlockLua();
+    });
+    blockMounted = true;
+  }
+  requestAnimationFrame(() => window.ScratchCode.resize());
+}
+
+function showBlockLua() {
+  $('blockLua').innerHTML = window.highlightLua(window.ScratchCode.toLua(script.name));
+}
+$('showLuaBtn').onclick = () => {
+  const pre = $('blockLua');
+  pre.hidden = !pre.hidden;
+  $('showLuaBtn').classList.toggle('active', !pre.hidden);
+  if (!pre.hidden) showBlockLua();
+  requestAnimationFrame(() => window.ScratchCode.resize());
+};
+window.addEventListener('resize', () => { if (script.blocks) window.ScratchCode.resize(); });
+
+function refreshScriptTools() {
+  $('newBlockBtn').hidden = !addonOn.scratchcode;
+  // a block file that is open while ScratchCode is turned off (or on) opens again in the right editor
+  if (script.name && !script.dirty && Boolean(script.blocks) !== blockEditorFor(script.name)) openScript(script.name);
+}
+
+$('newBlockBtn').onclick = async () => {
+  const name = await prompt({
+    title: 'New block script', text: 'Name of the block script (ScratchCode). It is saved as name.blocks.lua', value: 'my_blocks', ok: 'Create',
+    validate: v => (/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,40}\/)?[^\\/:*?"<>|.][^\\/:*?"<>|]{0,59}$/.test(v) ? null : 'This file name is not allowed'),
+  });
+  if (!name) return;
+  const file = name.replace(/(\.blocks)?\.lua$/i, '') + '.blocks.lua';
+  if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
+  await call(api.writeScript, current.id, file, window.ScratchCode.starterFile(file));
+  script.dirty = false;
+  await loadScripts();
+  await openScript(file);
+};
+
 $('deleteScriptBtn').onclick = async () => {
   if (!script.name || !(await confirmBox('Move to Recycle Bin', `Move ${script.name} to the Recycle Bin?`, 'Move'))) return;
   await call(api.deleteScript, current.id, script.name);
@@ -631,11 +718,51 @@ async function installMod(h) {
   renderModHits();
 }
 
-// ---------------------------------------------------------------- addons
+// ---------------------------------------------------------------- addons and imports
+// Addons (ScratchCode, PyCode) are switched on per instance. Imports are Lua modules copied to scripts/imports.
+let addonOn = {};
+async function refreshAddonState() {
+  try {
+    const list = await api.addons.list(current.id);
+    addonOn = Object.fromEntries(list.map(a => [a.id, a.enabled]));
+    return list;
+  } catch { addonOn = {}; return []; }
+}
+
 async function loadAddons() {
   const box = $('addonList');
+  const list = await refreshAddonState();
+  box.innerHTML = '';
+  for (const a of list) {
+    const card = el('div', 'addon');
+    const head = el('div', 'addon-head');
+    const ic = el('div', 'addon-icon'); ic.appendChild(icon(a.icon || 'puzzle'));
+    const t = el('div');
+    t.append(el('h3', null, a.name), el('div', 'tagline', a.tagline));
+    head.append(ic, t);
+    const actions = el('div', 'addon-actions');
+    const st = el('span', 'state' + (a.enabled ? '' : ' off'));
+    st.append(icon(a.enabled ? 'check' : 'info'), document.createTextNode(a.enabled ? 'On' : 'Off'));
+    actions.appendChild(st);
+    const btn = el('button', a.enabled ? 'ghost-btn' : 'primary-btn');
+    btn.append(icon(a.enabled ? 'close' : 'check'), document.createTextNode(a.enabled ? 'Turn off' : 'Turn on'));
+    btn.onclick = async () => {
+      await call(api.addons.set, current.id, a.id, !a.enabled);
+      toast(`${a.name} ${a.enabled ? 'turned off' : 'turned on'}`);
+      await loadAddons();
+      if (typeof refreshScriptTools === 'function') refreshScriptTools();
+    };
+    actions.appendChild(btn);
+    card.append(head, el('p', null, a.description), actions);
+    box.appendChild(card);
+  }
+  await loadImports();
+}
+
+async function loadImports() {
+  const box = $('importList');
   let list = [];
-  try { list = await api.addons.list(current.id); } catch (err) { toast(errText(err), true); }
+  try { list = await api.imports.list(current.id); } catch (err) { toast(errText(err), true); }
   box.innerHTML = '';
   for (const a of list) {
     const card = el('div', 'addon');
@@ -655,12 +782,12 @@ async function loadAddons() {
     actions.appendChild(copy);
     if (a.installed) {
       const rm = el('button', 'ghost-btn danger'); rm.append(icon('trash'), document.createTextNode('Remove'));
-      rm.onclick = async () => { await call(api.addons.remove, current.id, a.id); toast(`${a.name} moved to the Recycle Bin`); loadAddons(); };
+      rm.onclick = async () => { await call(api.imports.remove, current.id, a.id); toast(`${a.name} moved to the Recycle Bin`); loadImports(); };
       actions.appendChild(rm);
     }
     if (!a.installed || a.outdated) {
       const ins = el('button', 'primary-btn'); ins.append(icon('download'), document.createTextNode(a.outdated ? 'Update' : 'Install'));
-      ins.onclick = async () => { await call(api.addons.install, current.id, a.id); toast(`${a.name} installed in scripts/addons`); loadAddons(); };
+      ins.onclick = async () => { await call(api.imports.install, current.id, a.id); toast(`${a.name} installed in scripts/imports`); loadImports(); };
       actions.appendChild(ins);
     }
     card.append(head, el('p', null, a.description), pre, actions);
@@ -668,8 +795,8 @@ async function loadAddons() {
   }
   if (!current.luaSupported) {
     const n = el('div', 'notice');
-    n.append(icon('info'), el('div', null, `Addons are Lua modules, so they only work in a Minecraft ${state.luaVersion} instance.`));
-    box.prepend(n);
+    n.append(icon('info'), el('div', null, `Addons and imports work in a Minecraft ${state.luaVersion} instance, where the Lua mod runs.`));
+    $('addonList').prepend(n);
   }
 }
 

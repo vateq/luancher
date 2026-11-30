@@ -48,7 +48,7 @@ os = { clock = os_clock, time = os_time, date = function(fmt, t)
   return os_date(fmt, t)
 end }
 
--- require("name"): loads scripts/name.lua, scripts/lib/name.lua or scripts/addons/name.lua once per script
+-- require("name"): loads scripts/name.lua, scripts/lib/name.lua or scripts/imports/name.lua once per script
 -- and returns what the module returns. Modules run in the same script, so they share Services and globals.
 local loadedModules = {}
 local loadingModules = {}
@@ -58,7 +58,7 @@ function require(name)
   if v ~= nil then return v end
   if loadingModules[name] then rawerror("require: '" .. name .. "' requires itself (circular require)", 2) end
   local src, path = native.readModule(name)
-  if not src then rawerror("require: module '" .. name .. "' not found (looked in scripts/, scripts/lib/ and scripts/addons/)", 2) end
+  if not src then rawerror("require: module '" .. name .. "' not found (looked in scripts/, scripts/lib/ and scripts/imports/)", 2) end
   local f, err = loadstring(src, "@" .. path)
   if not f then rawerror(err, 2) end
   loadingModules[name] = true
@@ -435,6 +435,14 @@ local function dispatch(event, a, b, c, d, ...)
   else
     fire(event, a, b, c, d)
   end
+end
+
+-- PyCode: a .py script arrives already translated to Lua; its first line takes the runtime helpers from here
+if not IS_CONSOLE and NAME:lower():sub(-3) == ".py" then
+  local fn, err = rawloadstring(native.resource("pyrt"), "=pyrt.lua")
+  if not fn then rawerror(err, 0) end
+  local rt = fn()
+  __pyruntime = function() return rt end
 end
 
 if not IS_CONSOLE then

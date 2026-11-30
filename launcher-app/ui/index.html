@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: https://cdn.modrinth.com">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: https://cdn.modrinth.com">
   <title>Luancher</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -157,7 +157,10 @@
           <div class="script-list">
             <div class="list-head">
               <span>Files</span>
-              <button id="newScriptBtn" class="icon-btn small" title="New script"><svg><use href="#i-plus"/></svg></button>
+              <span class="list-head-btns">
+                <button id="newBlockBtn" class="icon-btn small" title="New block script (ScratchCode)" hidden><svg><use href="#i-puzzle"/></svg></button>
+                <button id="newScriptBtn" class="icon-btn small" title="New script"><svg><use href="#i-plus"/></svg></button>
+              </span>
             </div>
             <ul id="scriptList"></ul>
           </div>
@@ -166,6 +169,7 @@
               <span class="editor-name"><svg><use href="#i-file"/></svg><span id="editorName">Choose a script</span></span>
               <div class="editor-actions">
                 <span class="saved" id="savedHint"></span>
+                <button id="showLuaBtn" class="ghost-btn" hidden title="Show the Lua these blocks make"><svg><use href="#i-code"/></svg>Lua</button>
                 <button id="deleteScriptBtn" class="icon-btn" title="Move to Recycle Bin" disabled><svg><use href="#i-trash"/></svg></button>
                 <button id="saveScriptBtn" class="ghost-btn" disabled><svg><use href="#i-save"/></svg>Save</button>
                 <select id="gameTarget" class="select small" title="Which game gets Run and Reset" hidden></select>
@@ -181,6 +185,10 @@
                 <ul class="completions" id="completions" hidden></ul>
               </div>
               <canvas class="minimap" id="minimap" title="Click or drag to scroll"></canvas>
+            </div>
+            <div class="blocks" id="blockWrap" hidden>
+              <div class="blockly" id="blocklyDiv"></div>
+              <pre class="block-lua" id="blockLua" hidden></pre>
             </div>
           </div>
         </div>
@@ -209,11 +217,15 @@
         <div id="modInstalled" class="mod-list" hidden></div>
       </section>
 
-      <!-- Addons -->
+      <!-- Addons and imports -->
       <section class="panel" id="tab-addons">
-        <p class="lead">Addons are Lua modules for your scripts. Installing copies them to <code>scripts/addons</code>; use them with
-          <code>require("name")</code>. They are part of Luancher, so no download is needed.</p>
+        <h2 class="section-title">Addons</h2>
+        <p class="lead">Addons change how you write scripts. Turn one on for this instance; it stays on until you turn it off.</p>
         <div id="addonList" class="addon-grid"></div>
+        <h2 class="section-title">Imports</h2>
+        <p class="lead">Imports are ready-made Lua modules. Installing copies one to <code>scripts/imports</code>; load it in a
+          script with <code>require("name")</code>.</p>
+        <div id="importList" class="addon-grid"></div>
       </section>
 
       <!-- Console -->
@@ -330,6 +342,11 @@
   </div>
 
   <div class="toast" id="toast" hidden></div>
+  <script src="vendor/blockly/blockly_compressed.js"></script>
+  <script src="vendor/blockly/blocks_compressed.js"></script>
+  <script src="vendor/blockly/lua_compressed.js"></script>
+  <script src="vendor/blockly/en.js"></script>
+  <script src="scratch.js"></script>
   <script src="lua-editor.js"></script>
   <script src="markdown.js"></script>
   <script src="app.js"></script>

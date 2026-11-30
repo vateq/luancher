@@ -39,12 +39,13 @@ into an AI assistant and ask it to write scripts.
 2. [Runtime: threads, waiting and events](#2-runtime-threads-waiting-and-events)
 3. [Data types](#3-data-types)
    * [The game tree](#3b-the-game-tree)
-4. [Modules and addons (`require`)](#4-modules-and-addons-require)
+4. [Imports and modules (`require`)](#4-imports-and-modules-require)
+   * [Addons: ScratchCode (blocks) and PyCode (Python)](#4b-addons-scratchcode-blocks-and-pycode-python)
 5. [User interface](#5-user-interface)
 6. [ESP and billboards](#6-esp-and-billboards)
    * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Explorer](#6d-explorer)
 7. [Camera, including human-like aim](#7-camera-including-human-like-aim)
-8. [Common recipes](#8-common-recipes)
+8. [Cookbook: complete scripts](#8-cookbook-complete-scripts)
 9. [HTTP](#9-http)
 10. [Running code from the launcher or VS Code](#10-running-code-from-the-launcher-or-vs-code)
 11. [Sandbox limits](#11-sandbox-limits)
@@ -63,6 +64,8 @@ Part 2 (generated from the source code) lists every service function, object met
   so a script can show UI there (`gui.ShowOn`) and react with `GameService.OnMenuChange`.
 * Editor keys: Ctrl+S save, F5 or Ctrl+Enter save and run, Ctrl+Space completions, Ctrl+/ comment, Ctrl+D duplicate line.
 * The launcher's **Scripts** tab has the same files with a code editor (with a minimap) and Run / Reset.
+* With the **PyCode** addon, `.py` files are scripts too (written in Python, section 4b). With **ScratchCode**,
+  `name.blocks.lua` files open in a block editor in the launcher.
 
 ## 2. Runtime: threads, waiting and events
 
@@ -76,7 +79,7 @@ Part 2 (generated from the source code) lists every service function, object met
 | `on(event, fn)`, `once(event, fn)` | Low-level events: `"tick"`, `"chat"`, `"join"`, `"leave"`, `"target"`, `"blocktarget"`, `"menu"`, `"key"` |
 | `script.name` | This script's file name |
 | `os.clock()`, `ticks()` | Time in seconds, game ticks since the run started |
-| `require(name)` | Loads a module, see section 4 |
+| `require(name)` | Loads a module or an import, see section 4 |
 
 **Signals** (`MouseButton1Click`, `RunService.Heartbeat`, `FishService.OnBite`, `EffectService.OnEffectAdded` and so on) have
 `:Connect(fn)` (returns a connection with `:Disconnect()`), `:Once(fn)` and `:Wait(timeoutSeconds)`.
@@ -206,27 +209,243 @@ local hit = game.World.Raycast()            -- what you look at: hit.Block or hi
 print(game.Blocks.Target, game.World.Time, #game.Inventory:GetChildren())
 ```
 
-## 4. Modules and addons (`require`)
+## 4. Imports and modules (`require`)
 
-`require("name")` loads `scripts/name.lua`, `scripts/lib/name.lua` or `scripts/addons/name.lua` (in that order), runs it once
-per script and returns what the file returns. Circular requires raise an error.
+`require("name")` loads `scripts/name.lua`, `scripts/lib/name.lua` or `scripts/imports/name.lua` (in that order; the old
+`scripts/addons/` folder still works), runs it once per script and returns what the file returns. Circular requires raise
+an error. Use it to share code between your scripts.
 
 ```lua
--- scripts/lib/util.lua
+-- scripts/lib/util.lua: a module returns a table of functions
 local M = {}
-function M.round(x) return math.floor(x + 0.5) end
-return M
 
--- any script
-local util = require("util")
-print(util.round(2.6))
+function M.round(x, step)
+  step = step or 1
+  return math.floor(x / step + 0.5) * step
+end
+
+-- "12.3, 64, -5.8" style text for a Vector3
+function M.fmtPos(v)
+  return string.format("%.1f, %.0f, %.1f", v.X, v.Y, v.Z)
+end
+
+-- the nearest entity that passes a test, or nil
+function M.nearest(range, test)
+  local best
+  for _, e in ipairs(Services.EntityService.GetEntities(range)) do
+    if test(e) and (best == nil or e.Distance < best.Distance) then best = e end
+  end
+  return best
+end
+
+return M
 ```
 
-**Addons** are modules you install from the launcher's **Addons** tab (they are copied into `scripts/addons`):
+```lua
+-- any script
+local util = require("util")
+print(util.round(2.6), util.round(17, 5))                       -- 3   15
+print("I am at " .. util.fmtPos(Services.PlayerService.GetPosition()))
+local zombie = util.nearest(16, function(e) return e.Name == "Zombie" end)
+if zombie then print("zombie", math.floor(zombie.Distance), "blocks away") end
+```
+
+A module can keep state, because it runs once per script:
+
+```lua
+-- scripts/lib/counter.lua
+local counts = {}
+return {
+  add = function(key) counts[key] = (counts[key] or 0) + 1 return counts[key] end,
+  get = function(key) return counts[key] or 0 end,
+}
+```
+
+**Imports** are ready-made modules you install from the launcher's **Addons** tab (section "Imports"); they are copied into
+`scripts/imports`:
 
 * `humancam`: human-looking camera moves (`HumanCam.LookAt`, `Glance`, `Follow`, `LookAround`, profiles `calm`, `normal`, `fast`).
 * `pathing`: Baritone-like movement (`Pathing.Goto(pos)`, `GotoBlock(id)`, `Follow(name)`, `Mine(id, count)`, `Stop()`,
   `RegisterCommands()` for `/goto`, `/follow`, `/mine`, `/stop`).
+* `esplib`: entity and block ESP with boxes, tracers, names and health (section 6).
+
+```lua
+-- humancam: look around like a person, then glance at the nearest player
+local HumanCam = require("humancam")
+HumanCam.SetProfile("calm")
+HumanCam.LookAround(3)                               -- 3 seconds of idle looking
+local p = Services.Players.GetNearestPlayer(20)
+if p then HumanCam.Glance(p) end
+
+-- pathing: walk to a point, then mine 5 iron ore, with chat commands for the rest
+local Pathing = require("pathing")
+Pathing.RegisterCommands()                           -- /goto x y z, /follow name, /mine id count, /stop
+Pathing.Goto(Vector3.new(120, 64, -40))
+Pathing.Mine(Enum.Blocks.Iron_Ore, 5)
+```
+
+## 4b. Addons: ScratchCode (blocks) and PyCode (Python)
+
+Addons change how you write scripts. Turn them on per instance in the launcher's **Addons** tab; the choice is saved in
+`<instance>/config/luancher-addons.json` (`{"scratchcode": true, "pycode": true}`) and the game reads it too, so no restart
+is needed.
+
+### ScratchCode: scripts from blocks
+
+With ScratchCode on, the **Scripts** tab gets a puzzle button: **New block script**. You snap blocks together like in
+Scratch, and the launcher turns them into a normal Lua script named `name.blocks.lua`. The game runs it like any other
+script (Run, Reset, the in-game panel), and opening it in the launcher shows the blocks again. The **Lua** button next to
+Save shows the code the blocks make, so block scripts are also a way to learn Lua.
+
+* **Events** start the code: *when the script starts*, *every tick*, *every N seconds*, *when [key] is pressed / held /
+  toggled*, *when I type the chat command /name* (with *command words*), *when a chat message arrives* (with *chat
+  message*), *when a player joins / leaves* (with *that player*), *when I take damage / die / respawn / jump / attack*.
+* **Actions**: print, show me (a chat line only you see), say in chat, wait, forever (waits a tick each time round), title.
+* **Player**: jump, fly / sneak / sprint / no fall damage / auto sprint / criticals on or off, walk speed, click, use the held
+  item, attack, hold hotbar slot, run a command.
+* **Camera & ESP**: look at (silently or with the camera), stop looking, highlight in a colour, remove highlights, zoom.
+* **Game values**: my health / hunger / armor / XP / position, *I am on the ground / in water / flying / able to land a
+  critical hit*, *key is held down*, *I hold a sword / axe / food / nothing*, the held item's name, the nearest player /
+  mob / monster / animal within N blocks, the entity I look at, all players, *name / health / distance / X / Y / Z of*
+  an entity, *exists*, seconds since the script started.
+* Plus the usual **Logic**, **Loops**, **Math**, **Text**, **Lists**, **Variables** and **Functions** blocks.
+
+What a small block script becomes (the blocks are kept in a comment at the end of the file; do not edit that part by hand):
+
+```lua
+-- when the script starts
+Services.RunService.Spawn(function()
+  Services.ChatService.Show(tostring('My block script is running!'))
+end)
+
+Services.BindService.CreateBind({
+  bind = Enum.KeyCode.R,
+  bindtype = Enum.BindType.Press,
+  bindstart = function()
+    if (Services.Players.GetNearestPlayer(6) ~= nil) then
+      Services.ChatService.Show(tostring('Nearest player: ' .. (function(e) if e == nil then return nil end return e.Name end)(Services.Players.GetNearestPlayer(6))))
+    end
+  end,
+})
+
+--[==[SCRATCHCODE
+{"blocks": ...}
+]==]
+```
+
+Tips: put *forever* only inside *when the script starts* (or *every N seconds* instead), check *exists* before you use
+the nearest player, and use Variables for on / off switches between two events (for example a key that toggles a
+variable and *every tick* that reads it). The "continue with next iteration" loop block does not exist in Lua 5.1; use an
+*if* instead.
+
+### PyCode: scripts in Python
+
+With PyCode on, files ending in **`.py`** show up in the game and in the launcher next to the `.lua` ones (New script →
+`name.py`). When a `.py` script starts, Luancher translates it to Lua and runs that, so **every service, event and Enum is
+the same** as in Lua, and an error names the line of your `.py` file (`aura.py:12: ...`).
+
+```python
+# hello.py
+ps = Services.PlayerService
+
+print(f"Hello {ps.GetName()}, you have {ps.GetHealth():.0f} HP")
+
+def on_tick():
+    if ps.InGame() and ps.GetHealth() < 6:
+        Services.ActionBarService.Show("Low health!")
+
+Services.RunService.Heartbeat.Connect(on_tick)
+```
+
+How Python maps to the Lua API:
+
+| Lua | Python |
+|---|---|
+| `Services.PlayerService.SetSpeed(2)` | `Services.PlayerService.SetSpeed(2)` (the same) |
+| `signal:Connect(fn)` | `signal.Connect(fn)` (a dot: methods get `self` by themselves) |
+| `entity:Attack()`, `block:Break()` | `entity.Attack()`, `block.Break()` |
+| `CreateBind({ bind = Enum.KeyCode.R, bindstart = fn })` | `CreateBind(bind=Enum.KeyCode.R, bindstart=fn)` (keyword arguments become the option table) or `CreateBind({"bind": Enum.KeyCode.R, "bindstart": fn})` |
+| `nil`, `true`, `false`, `~=`, `..` | `None`, `True`, `False`, `!=`, `+` or f-strings |
+| `wait(0.5)`, `spawn(fn)` | `wait(0.5)`, `spawn(fn)` (the same globals) |
+| `local t = {1, 2, 3}; t[1]` | `t = [1, 2, 3]; t[0]` (lists, tuples and strings count from **0**, `t[-1]` is the last) |
+| `for i = 1, 10 do ... end` | `for i in range(1, 11):` |
+| `for _, e in ipairs(list) do` | `for e in list:` (also lists from services) |
+| `for k, v in pairs(t) do` | `for k, v in d.items():` |
+| `pcall(fn)` | `try: ... except Exception as e: ...` |
+
+A decorator connects a function to a signal in one line:
+
+```python
+@Services.RunService.Heartbeat.Connect
+def every_tick():
+    pass
+
+@Services.EventService.OnDamage.Connect
+def hurt(amount, event):
+    print(f"-{amount:.1f} HP, now {event.Health:.1f}")
+```
+
+What works: `def` (default values, `*args`, keyword arguments for functions of the same file), `lambda`, `class` (one base
+class, `__init__`, `super()`, `__str__`, `__eq__`, `__add__` and other operators), `if` / `elif` / `else`, `while`,
+`for` (over `range`, lists, dicts, strings, `enumerate`, `zip`, `.items()`), `break`, `continue`, `return`, `global`,
+`nonlocal`, `try` / `except` / `else` / `finally`, `raise`, `assert`, `del`, `pass`, `import` (Lua modules through
+`require`; `math`, `random` and `time` are built in), lists, dicts, tuples, slices (`s[1:3]`, `s[::-1]`), list and dict
+comprehensions, f-strings with format specs (`f"{x:.2f}"`, `f"{n:>5}"`, `f"{n:,}"`), `"%d" % n`, `"{}".format(x)`,
+`x if c else y`, chained comparisons (`0 < x < 10`), `in`, `not in`, `is`, `**`, `//`, and the builtins `len`, `str`,
+`int`, `float`, `bool`, `list`, `dict`, `tuple`, `set`, `range`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`,
+`enumerate`, `zip`, `map`, `filter`, `any`, `all`, `round`, `isinstance`, `type`, `repr`, `chr`, `ord`, `hasattr`,
+`getattr`, `setattr`, `callable`, `divmod`, `hex`, `iter`, `next`, `print` (with `sep=`) and the usual exception classes.
+String, list and dict methods work (`upper`, `split`, `join`, `strip`, `replace`, `startswith`, `format`, `append`,
+`pop`, `sort(key=..., reverse=True)`, `get`, `keys`, `values`, `items`, `setdefault`, ...).
+
+Not supported: `with`, generators (`yield`), `async`, set literals (`{1, 2}`; `set(x)` gives a list without repeats),
+bitwise operators, `**kwargs`, the walrus operator, and Python's standard library beyond `math`, `random` and `time`.
+`break` / `continue` cannot jump out of a `try` block (put the `try` inside the loop). One `except` per `try` catches every
+error. Numbers follow Lua: `7 / 2` is `3.5`, `str(5.0)` is `"5"`.
+
+A bigger Python script with a class and a settings dict:
+
+```python
+# crit_aura.py: hold R to hit the nearest monster, only when the hit would be a critical
+SETTINGS = {"range": 4.5, "players": False}
+ps = Services.PlayerService
+
+class Aura:
+    def __init__(self, range_, players=False):
+        self.range = range_
+        self.players = players
+        self.hits = 0
+
+    def target(self):
+        best = None
+        for e in Services.EntityService.GetEntities(self.range):
+            wanted = e.TypeName == "Monster" or (self.players and e.IsPlayer)
+            if wanted and (best is None or e.Distance < best.Distance):
+                best = e
+        return best
+
+    def tick(self, bind=None, dt=None):
+        t = self.target()
+        if t and ps.CritPossible():
+            t.Attack()
+            self.hits += 1
+
+aura = Aura(SETTINGS["range"], players=SETTINGS["players"])
+Services.BindService.CreateBind(bind=Enum.KeyCode.R, bindtype=Enum.BindType.Hold,
+                                whileactive=aura.tick, name="Crit aura",
+                                bindend=lambda b, s: print(f"{aura.hits} hits so far"))
+print(f"Crit aura ready: hold R (range {aura.range})")
+```
+
+Lists from services work like Python lists, and Python lists can be passed to services:
+
+```python
+players = Services.Players.GetPlayers()
+names = sorted([p.Name for p in players if p.Name != Services.PlayerService.GetName()])
+print(f"{len(names)} players near you: {', '.join(names) or 'nobody'}")
+closest = min(players, key=lambda p: p.Distance) if players else None
+Services.SidebarService.Set("Players", [f"{p.Name}: {p.Distance:.0f}m" for p in players][:15])
+```
 
 ## 5. User interface
 
@@ -330,7 +549,7 @@ local tracer = r.DrawLine("camera", zombie, { Color = Color3.fromRGB(255, 80, 80
 local box = r.DrawBox(zombie, { Color = Color3.new(1, 1, 1), FillTransparency = 0.8 })
 ```
 
-The `esplib` addon builds a full ESP from these:
+The `esplib` import (Addons tab, Imports) builds a full ESP from these:
 
 ```lua
 local ESP = require("esplib")
@@ -747,13 +966,454 @@ a.Hold(Enum.KeyCode.W, 2)                       -- hold W for 2 seconds (does no
 a.Release(Enum.UserInputType.MouseButton2)      -- let go; a.ReleaseAll() lets go of everything
 ```
 
-## 8. Common recipes
+## 8. Cookbook: complete scripts
+
+Each recipe is a whole script: paste it into a new file and press Run. They are written to be read, so change the numbers
+and the logic to fit what you want. Recipes that fight or move for you break the rules of most servers; try them in
+singleplayer.
+
+### Toggle a feature with a key, show its state
 
 ```lua
--- Best tool for a block (write this kind of logic yourself; the API only gives the facts)
+-- fly_toggle.lua: F toggles flying, Ctrl+F cycles the fly speed. The action bar shows the state.
+local ps, binds = Services.PlayerService, Services.BindService
+local speeds = { 1, 2, 4, 8 }
+local speedIndex = 1
+local flying = false
+
+local function show()
+  Services.ActionBarService.Show(("Fly: %s  speed x%d"):format(flying and "ON" or "off", speeds[speedIndex]))
+end
+
+binds.CreateBind({ bind = Enum.KeyCode.F, name = "Fly", bindstart = function()
+  flying = not flying
+  ps.SetFly(flying)
+  ps.SetFlySpeed(speeds[speedIndex])
+  Services.SoundService.PlayClick()
+  show()
+end })
+
+binds.CreateBind({ bind = Enum.KeyCode.F, modifiers = { Enum.KeyCode.LeftControl }, name = "Fly speed", bindstart = function()
+  speedIndex = speedIndex % #speeds + 1
+  ps.SetFlySpeed(speeds[speedIndex])
+  show()
+end })
+
+print("F: fly on/off, Ctrl+F: fly speed")
+```
+
+### Auto totem and offhand keeper
+
+```lua
+-- auto_totem.lua: keeps a totem of undying in the offhand. Checks 4 times a second, so it is cheap.
+local items, inv = Services.ItemService, Services.InventoryService
+local OFFHAND = 41
+
+local function hasTotemInOffhand()
+  local off = items.GetItem(OFFHAND)
+  return off ~= nil and not off.Empty and off.Id == "minecraft:totem_of_undying"
+end
+
+Services.RunService.Spawn(function()
+  while true do
+    if Services.PlayerService.InGame() and not hasTotemInOffhand() and items.HasItem("totem_of_undying") then
+      inv.ToOffhand("totem_of_undying")
+      Services.ChatService.Show("§6Totem moved to the offhand (" .. items.CountItem("totem_of_undying") .. " left)")
+    end
+    wait(0.25)
+  end
+end)
+```
+
+### Auto eat when hungry
+
+```lua
+-- auto_eat.lua: eats the best food you carry when hunger drops to 14 (of 20) or lower.
+local ps, items = Services.PlayerService, Services.ItemService
+local HUNGRY_AT = 14
+local eating = false
+
+local function bestFood()
+  local best
+  for _, it in ipairs(items.GetItems()) do
+    if not it.Empty and it.Food and it.Slot <= 36 and not it.Id:find("rotten_flesh") and not it.Id:find("spider_eye") then
+      if best == nil or it.Food.Nutrition > best.Food.Nutrition then best = it end
+    end
+  end
+  return best
+end
+
+Services.RunService.Heartbeat:Connect(function()
+  if eating or not ps.InGame() or ps.GetHunger() > HUNGRY_AT then return end
+  local food = bestFood()
+  if not food then return end
+  eating = true
+  spawn(function()
+    local before = ps.GetHunger()
+    items.InteractStart(food)                     -- holds "use" with that item, even with a menu open
+    local started = os.clock()
+    while ps.GetHunger() <= before and os.clock() - started < 3 do wait(0.1) end
+    items.InteractStop()
+    print(("Ate %s: hunger %d -> %d"):format(food.Name, before, ps.GetHunger()))
+    eating = false
+  end)
+end)
+```
+
+### Critical hit aura on a held key
+
+```lua
+-- crit_aura.lua: hold R. Hits the nearest monster (or player, see PLAYERS) only when the hit is a critical
+-- and the attack is fully charged, and looks at it silently while R is held.
+local ps, cam, items = Services.PlayerService, Services.CameraService, Services.ItemService
+local RANGE, PLAYERS = 4.2, false
+local friends = { Steve = true, Alex = true }
+
+local function wanted(e)
+  if e.Health ~= nil and e.Health <= 0 then return false end
+  if e.IsPlayer then return PLAYERS and not friends[e.Name] end
+  return e.TypeName == "Monster"
+end
+
+local function pick()
+  local best
+  for _, e in ipairs(Services.EntityService.GetEntities(RANGE)) do
+    if wanted(e) and (best == nil or e.Distance < best.Distance) then best = e end
+  end
+  return best
+end
+
+local current
+Services.BindService.CreateBind({
+  bind = Enum.KeyCode.R, bindtype = Enum.BindType.Hold, name = "Crit aura",
+  whileactive = function()
+    local t = pick()
+    if not t then
+      if current then cam.ClearSilentLook() current = nil end
+      return
+    end
+    if not current or current.Id ~= t.Id then current = t cam.SilentLookAt(t, nil, 30) end
+    local charge = items.GetAttackCharge()
+    if charge >= 0.95 and ps.CritPossible() then
+      t:Attack()
+    elseif ps.IsOnGround() and charge >= 0.9 then
+      ps.Jump()                                  -- jump to land the next hit as a critical
+    end
+  end,
+  bindend = function() cam.ClearSilentLook() current = nil end,
+})
+```
+
+### Mob and player ESP with colours
+
+```lua
+-- esp.lua: boxes and names. Red = monsters, yellow = players, green = friends. G toggles it.
+local bbs, r = Services.BillboardService, Services.RenderService
+local friends = { Steve = true }
+local on = true
+local marked = {}            -- entity id -> billboard
+
+local function colourOf(e)
+  if e.IsPlayer then return friends[e.Name] and Color3.fromRGB(80, 230, 120) or Color3.fromRGB(255, 210, 60) end
+  return Color3.fromRGB(255, 80, 80)
+end
+
+local function clear()
+  bbs.Clear()
+  marked = {}
+end
+
+local function refresh()
+  local seen = {}
+  for _, e in ipairs(Services.EntityService.GetEntities(64)) do
+    if e.IsPlayer or e.TypeName == "Monster" then
+      seen[e.Id] = true
+      if not marked[e.Id] then
+        marked[e.Id] = bbs.AddEntity(e, { Name = true, Distance = true, Health = true, Box = true, Color = colourOf(e) })
+      end
+    end
+  end
+  for id, bb in pairs(marked) do
+    if not seen[id] then bb:Remove() marked[id] = nil end   -- gone or too far
+  end
+end
+
+Services.BindService.CreateBind({ bind = Enum.KeyCode.G, bindstart = function()
+  on = not on
+  if not on then clear() end
+  Services.ActionBarService.Show("ESP " .. (on and "on" or "off"))
+end })
+
+Services.RunService.Spawn(function()
+  while true do
+    if on and Services.PlayerService.InGame() then refresh() end
+    wait(0.5)                                  -- twice a second is plenty for labels
+  end
+end)
+```
+
+### Ore finder with waypoints
+
+```lua
+-- ores.lua: /ores scans 48 blocks around you, marks diamond and ancient debris through walls and
+-- saves a waypoint at the nearest one. /ores clear removes the marks.
+local Blocks, bbs = Services.Blocks, Services.BillboardService
+local WANTED = {
+  { Enum.Blocks.Diamond_Ore, "Diamond", Color3.fromRGB(90, 220, 255) },
+  { Enum.Blocks.Deepslate_Diamond_Ore, "Diamond", Color3.fromRGB(90, 220, 255) },
+  { Enum.Blocks.Ancient_Debris, "Debris", Color3.fromRGB(200, 120, 80) },
+}
+
+Services.ChatService.CreateCommand("ores", function(args)
+  bbs.Clear()
+  if args[1] == "clear" then Services.ChatService.Show("Ore marks removed") return end
+  local found, nearest, nearestName = 0, nil, nil
+  for _, w in ipairs(WANTED) do
+    for _, b in ipairs(Blocks.FindBlocks(w[1], 48, 64)) do
+      found = found + 1
+      bbs.AddBlock(b, { Text = w[2], Color = w[3], Box = true, Distance = true })
+      local d = b.Position:DistanceTo(Services.PlayerService.GetPosition())
+      if nearest == nil or d < nearest then nearest, nearestName = d, w[2] .. " " .. b.X .. " " .. b.Y .. " " .. b.Z end
+    end
+  end
+  if found == 0 then Services.ChatService.Show("No ores within 48 blocks") return end
+  Services.ChatService.Show(("Found %d ores, nearest: %s (%.0f blocks)"):format(found, nearestName, nearest))
+end, "Mark ores around you")
+```
+
+### HUD overlay: coordinates, direction, FPS
+
+```lua
+-- hud.lua: text in the top left corner, updated 4 times a second.
+local ps, hud = Services.PlayerService, Services.HudService
+local DIRS = { "S", "SW", "W", "NW", "N", "NE", "E", "SE" }
+
+local function facing()
+  local yaw = Services.CameraService.GetRotation()
+  return DIRS[math.floor(((yaw % 360) + 22.5) / 45) % 8 + 1]
+end
+
+Services.RunService.Spawn(function()
+  while true do
+    if ps.InGame() then
+      local p = ps.GetPosition()
+      hud.SetText("pos", ("XYZ %.1f / %.1f / %.1f  %s"):format(p.X, p.Y, p.Z, facing()), 4, 4, Color3.fromRGB(230, 235, 245))
+      hud.SetText("fps", ("FPS %d  day %d"):format(game.World.Fps or 0, Services.WorldService.GetDay()), 4, 14, Color3.fromRGB(140, 150, 170))
+      local hp = ps.GetHealth()
+      hud.SetText("hp", ("HP %.0f / %.0f"):format(hp, ps.GetMaxHealth()), 4, 24,
+        hp < 8 and Color3.fromRGB(255, 80, 80) or Color3.fromRGB(61, 220, 132))
+    end
+    wait(0.25)
+  end
+end)
+```
+
+### Chat commands with arguments
+
+```lua
+-- commands.lua: a few useful chat commands. Type /coords, /calc 2*21, /say3 hi, /near.
+local chat, ps = Services.ChatService, Services.PlayerService
+
+chat.CreateCommand("coords", function()
+  local p = ps.GetBlockPosition()
+  chat.Send(("I am at %d %d %d (%s)"):format(p.X, p.Y, p.Z, Services.WorldService.GetDimension()))
+end, "Send your coordinates to the chat")
+
+chat.CreateCommand("calc", function(args, raw)
+  local expr = table.concat(args, " ")
+  if not expr:match("^[%d%s%.%+%-%*/%%%(%)%^]+$") then chat.Show("§cOnly numbers and + - * / % ^ ( )") return end
+  local fn = loadstring("return " .. expr)
+  local ok, result = pcall(fn)
+  chat.Show(ok and (expr .. " = " .. tostring(result)) or ("§c" .. tostring(result)))
+end, "A small calculator")
+
+chat.CreateCommand("say3", function(args)
+  local text = table.concat(args, " ")
+  for i = 1, 3 do chat.Send(text .. " (" .. i .. ")") wait(1.1) end   -- Send is limited to once a second
+end, "Say something three times")
+
+chat.CreateCommand("near", function()
+  local list = {}
+  for _, p in ipairs(Services.Players.GetPlayers()) do
+    if p.Name ~= ps.GetName() then list[#list + 1] = ("%s (%.0fm)"):format(p.Name, p.Distance) end
+  end
+  chat.Show(#list > 0 and ("Near you: " .. table.concat(list, ", ")) or "Nobody near you")
+end, "List the players near you")
+```
+
+### A settings menu that remembers its values
+
+```lua
+-- menu.lua: a draggable panel with a toggle, a slider and a dropdown. Right Ctrl shows / hides it.
+-- The values are saved with StorageService and come back the next time.
+local Create, store = Services.InstanceService.Create, Services.StorageService
+local cfg = store.Get("menu_example", { speed = 1, autoSprint = false, mode = "Normal" })
+
+local gui = Create("LocalGui")
+local frame = Create("Frame", gui)
+frame.Size, frame.Position = UDim2.fromOffset(200, 132), UDim2.fromOffset(24, 60)
+frame.BackgroundColor, frame.BackgroundTransparency = Color3.fromRGB(18, 22, 30), 0.15
+frame.Draggable = true
+Create("Corner", frame).CornerRadius = UDim.new(0, 8)
+local pad = Create("Padding", frame)
+pad.PaddingLeft, pad.PaddingTop, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8), UDim.new(0, 8)
+Create("ListLayout", frame).Padding = UDim.new(0, 6)
+
+local title = Create("TextLabel", frame)
+title.Size, title.Text, title.TextColor = UDim2.new(1, 0, 0, 14), "My settings", Color3.fromHex("#3DDC84")
+
+local sprint = Create("Toggle", frame)
+sprint.Size, sprint.Text, sprint.Value = UDim2.new(1, 0, 0, 16), "Auto sprint", cfg.autoSprint
+
+local speed = Create("Slider", frame)
+speed.Size, speed.Min, speed.Max, speed.Step, speed.Value = UDim2.new(1, 0, 0, 16), 1, 3, 0.25, cfg.speed
+
+local mode = Create("Dropdown", frame)
+mode.Size, mode.Options, mode.Selected = UDim2.new(1, 0, 0, 18), { "Normal", "Fast", "Silent" }, cfg.mode
+
+local function apply()
+  Services.PlayerService.SetAutoSprint(cfg.autoSprint)
+  Services.PlayerService.SetSpeed(cfg.speed)
+  store.Set("menu_example", cfg)
+end
+sprint.Toggled:Connect(function(on) cfg.autoSprint = on apply() end)
+speed.ValueChanged:Connect(function(v) cfg.speed = v apply() end)
+mode.SelectionChanged:Connect(function(v) cfg.mode = v apply() end)
+apply()
+
+Services.BindService.CreateBind({ bind = Enum.KeyCode.RightControl, bindstart = function()
+  gui.Enabled = not gui.Enabled
+  if gui.Enabled then Services.CursorService.Unlock() end
+end })
+```
+
+### Auto fishing
+
+```lua
+-- autofish.lua: hold a fishing rod and cast once; it reels in on every bite and casts again.
+local fish, items = Services.FishService, Services.ItemService
+local caught = 0
+
+fish.OnBite:Connect(function()
+  wait(0.1 + math.random() * 0.2)       -- a short, human-like delay
+  items.Interact()                      -- reel in
+  caught = caught + 1
+  Services.ActionBarService.Show("Fish caught: " .. caught)
+  wait(0.6)
+  items.Interact()                      -- cast again
+end)
+
+print("Cast your rod, the rest is automatic")
+```
+
+### Rare drop alert to Discord
+
+```lua
+-- drops.lua: when a rare item lands in your inventory, a Discord message is sent (once per stack change).
+local WEBHOOK = "https://discord.com/api/webhooks/..."   -- your webhook URL
+local RARE = { diamond = true, netherite_scrap = true, enchanted_golden_apple = true, totem_of_undying = true }
+local http = Services.HttpService
+
+Services.ItemService.OnItemAmountChange:Connect(function(old, new, item)
+  local id = (item.Id or ""):gsub("^minecraft:", "")
+  if new > old and RARE[id] then
+    local me = Services.PlayerService.GetName()
+    spawn(function()
+      local ok, err = pcall(http.SendWebhook, WEBHOOK, { username = "Luancher", embeds = { {
+        title = ("%s got %d x %s"):format(me, new - old, item.Name),
+        description = ("Now %d in the inventory"):format(Services.ItemService.CountItem(item)),
+        color = 0x3DDC84,
+      } } })
+      if not ok then warn("webhook failed: " .. tostring(err)) end
+    end)
+  end
+end)
+```
+
+### Low health warning
+
+```lua
+-- low_hp.lua: a red title and a sound when you drop below 6 HP, at most once every 5 seconds.
+local ps = Services.PlayerService
+local last = 0
+
+Services.EventService.OnDamage:Connect(function(amount, event)
+  local hp = event.Health or ps.GetHealth()
+  if hp < 6 and os.clock() - last > 5 then
+    last = os.clock()
+    Services.TitleService.Show("§cLOW HEALTH", ("%.1f HP left, -%.1f"):format(hp, amount), 1.5, 0.1, 0.4)
+    Services.SoundService.Play("minecraft:block.note_block.pling", 1, 0.6)
+  end
+end)
+```
+
+### Session stats in the sidebar
+
+```lua
+-- stats.lua: your own sidebar with play time, blocks mined, hits and deaths. Only you see it.
+local E = Services.EventService
+local started = os.clock()
+local mined, hits, deaths = 0, 0, 0
+
+E.OnBreak:Connect(function() mined = mined + 1 end)
+E.OnAttack:Connect(function() hits = hits + 1 end)
+E.OnDeath:Connect(function() deaths = deaths + 1 end)
+
+local function clock(s)
+  s = math.floor(s)
+  return ("%d:%02d:%02d"):format(math.floor(s / 3600), math.floor(s % 3600 / 60), s % 60)
+end
+
+Services.RunService.Spawn(function()
+  while true do
+    Services.SidebarService.Set("§aSession", {
+      "Time: §f" .. clock(os.clock() - started),
+      "Mined: §f" .. mined,
+      "Hits: §f" .. hits,
+      "Deaths: §f" .. deaths,
+    })
+    wait(1)
+  end
+end)
+```
+
+### Save and load data between runs
+
+```lua
+-- homes.lua: /sethome name, /home name (shows the way with a waypoint), /homes. Saved with StorageService.
+local store, wp, chat = Services.StorageService, Services.WaypointService, Services.ChatService
+local homes = store.Get("homes", {})
+
+chat.CreateCommand("sethome", function(args)
+  local name = args[1] or "home"
+  local p = Services.PlayerService.GetBlockPosition()
+  homes[name] = { x = p.X, y = p.Y, z = p.Z, dim = Services.WorldService.GetDimension() }
+  store.Set("homes", homes)
+  chat.Show(("Home '%s' saved at %d %d %d"):format(name, p.X, p.Y, p.Z))
+end)
+
+chat.CreateCommand("home", function(args)
+  local h = homes[args[1] or "home"]
+  if not h then chat.Show("§cNo such home. /homes lists them") return end
+  wp.Add("home", Vector3.new(h.x, h.y, h.z))
+  wp.Show("home", Color3.fromRGB(61, 220, 132))
+  chat.Show(("Home is %.0f blocks away"):format(Vector3.new(h.x, h.y, h.z):DistanceTo(Services.PlayerService.GetPosition())))
+end)
+
+chat.CreateCommand("homes", function()
+  local names = table.keys(homes)
+  table.sort(names)
+  chat.Show(#names > 0 and ("Homes: " .. table.concat(names, ", ")) or "No homes yet: /sethome name")
+end)
+```
+
+### Best tool for a block
+
+```lua
+-- The API gives the facts (mining speed, drops); choosing is your logic.
 local function bestTool(block)
   local best, bestSpeed = nil, 1
-  for _, it in Services.ItemService.GetItems() do
+  for _, it in ipairs(Services.ItemService.GetItems()) do
     if not it.Empty and it.Slot <= 36 then
       local speed, drops = Services.ItemService.GetMiningSpeed(it, block)
       if block.RequiresTool and not drops then speed = 0 end
@@ -763,6 +1423,16 @@ local function bestTool(block)
   return best
 end
 
+-- auto tool: before you start breaking a block, hold the fastest tool for it
+Services.EventService.OnBreak:Connect(function(block)
+  local tool = bestTool(block)
+  if tool and tool.Slot ~= Services.ItemService.GetSelectedSlot() then Services.ItemService.SelectItem(tool) end
+end)
+```
+
+### Small things worth knowing
+
+```lua
 -- Health and effects
 local h = Services.PlayerService.GetHealthStats()   -- {Health, MaxHealth, Absorption, Hunger, Saturation, Armor, XPLevel, XPProgress}
 for _, e in ipairs(Services.EffectService.GetEffects()) do print(e.Name, e.Level, e.Duration) end
@@ -770,15 +1440,21 @@ Services.EffectService.OnEffectAdded:Connect(function(e) print("New effect", e.N
 
 -- Walking somewhere
 local path, reached = Services.ActionService.Pathfind(Vector3.new(100, 64, 20))
-require("pathing").Goto(Vector3.new(100, 64, 20))   -- the pathing addon walks there
+require("pathing").Goto(Vector3.new(100, 64, 20))   -- the pathing import walks there
 
--- Saving settings between games
-local cfg = Services.StorageService.Get("myfeature", { range = 4 })
-cfg.range = 5
-Services.StorageService.Set("myfeature", cfg)
+-- Run something later, or repeat with a timer you can stop
+Services.RunService.Delay(5, function() print("5 seconds later") end)
+local running = true
+spawn(function() while running do print("tick") wait(1) end end)
+Services.RunService.Delay(3.5, function() running = false end)
 
--- Chat command
-Services.ChatService.CreateCommand("heal", function(args) print("args:", args[1]) end, "Example command")
+-- Wait for a signal with a timeout
+local message = Services.ChatService.MessageReceived:Wait(10)
+print(message and ("first message: " .. message) or "no chat for 10 seconds")
+
+-- Text from the server: colour codes off, numbers out
+local line = Services.SidebarService.Find("Money")
+if line then print(string.getnumber(string.removeformat(line.Text or tostring(line)))) end
 ```
 
 ## 9. HTTP
@@ -813,7 +1489,7 @@ and the Luancher VS Code extension use it to run code, reset and stream the Lua 
 ## 11. Sandbox limits
 
 No `io`, no `os.execute`, no bytecode loading, no direct Java access from Lua (only through `JavaService`, see 6e). A single resume may run at most 100 ms, memory is limited to 64 MB.
-`require` only reads `.lua` files from the scripts folder. HTTP is GET only. Note that fly, speed, reach, packets, aura and
+`require` only reads `.lua` files from the scripts folder. Note that fly, speed, reach, packets, aura and
 x-ray break the rules of most servers; use them in singleplayer or where the server owner allows it.
 
 ---

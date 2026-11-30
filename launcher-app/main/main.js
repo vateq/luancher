@@ -46,7 +46,7 @@ let busy = false;
 const resourcesDir = app.isPackaged ? path.join(process.resourcesPath, 'resources') : path.join(__dirname, '..', 'resources');
 const bundledModsDir = path.join(resourcesDir, 'mods');
 const exampleScriptsDir = path.join(resourcesDir, 'scripts');
-const addonsDir = path.join(resourcesDir, 'addons');
+const importsDir = path.join(resourcesDir, 'imports');
 const docsDir = path.join(resourcesDir, 'docs');
 
 // Example scripts from older Luancher versions (Polish names). They are moved to scripts/old_examples once,
@@ -67,8 +67,8 @@ const gameDirOf = id => paths.instanceDir(findInstance(id).id);
 
 // Script names may contain sub-folders ("pvp/aura.lua"), but never leave the scripts folder.
 function safeScriptName(name) {
-  if (typeof name !== 'string' || !/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\/){0,4}[^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\.lua$/i.test(name)) {
-    throw new Error('A script name must end with .lua and must not contain \\ : * ? " < > |');
+  if (typeof name !== 'string' || !/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\/){0,4}[^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\.(lua|py)$/i.test(name)) {
+    throw new Error('A script name must end with .lua or .py and must not contain \\ : * ? " < > |');
   }
   return name;
 }
@@ -271,7 +271,7 @@ ipcMain.handle('instance:delete', (_e, id) => {
 ipcMain.handle('versions:list', () => installer.listReleases());
 
 ipcMain.handle('folder:open', async (_e, id, sub) => {
-  const allowed = ['', 'mods', 'scripts', 'logs', 'screenshots', 'saves', 'scripts/addons'];
+  const allowed = ['', 'mods', 'scripts', 'logs', 'screenshots', 'saves', 'scripts/imports', 'config'];
   if (!allowed.includes(sub || '')) throw new Error('Folder not allowed');
   const dir = path.join(gameDirOf(id), sub || '');
   await fsp.mkdir(dir, { recursive: true });
@@ -287,7 +287,7 @@ async function listLua(root, rel = '') {
     if (e.name.startsWith('.')) continue;
     const r = rel ? rel + '/' + e.name : e.name;
     if (e.isDirectory() && rel.split('/').length < 4) out.push(...await listLua(root, r));
-    else if (e.isFile() && e.name.toLowerCase().endsWith('.lua')) {
+    else if (e.isFile() && /\.(lua|py)$/i.test(e.name)) {
       const st = await fsp.stat(path.join(root, r));
       out.push({ name: r, size: st.size, modified: st.mtimeMs });
     }
@@ -355,38 +355,80 @@ ipcMain.handle('mods:remove', async (_e, id, file) => {
   return modrinth.list(dir);
 });
 
-// ---------------------------------------------------------------- addons (bundled Lua modules)
-async function addonManifest() {
-  try { return JSON.parse(await fsp.readFile(path.join(addonsDir, 'addons.json'), 'utf8')); } catch { return []; }
+// ---------------------------------------------------------------- imports (bundled Lua modules for require)
+async function importManifest() {
+  try { return JSON.parse(await fsp.readFile(path.join(importsDir, 'imports.json'), 'utf8')); } catch { return []; }
 }
-ipcMain.handle('addons:list', async (_e, id) => {
-  const dir = path.join(gameDirOf(id), 'scripts', 'addons');
-  const list = await addonManifest();
+const importsDirOf = id => path.join(gameDirOf(id), 'scripts', 'imports');
+const oldAddonsDirOf = id => path.join(gameDirOf(id), 'scripts', 'addons');   // where older versions installed them
+ipcMain.handle('imports:list', async (_e, id) => {
+  const list = await importManifest();
   return Promise.all(list.map(async a => {
-    const target = path.join(dir, a.file);
     let installed = false, outdated = false;
-    try {
-      const [mine, bundled] = await Promise.all([fsp.readFile(target, 'utf8'), fsp.readFile(path.join(addonsDir, a.file), 'utf8')]);
-      installed = true;
-      outdated = mine !== bundled;
-    } catch { /* not installed */ }
+    for (const d of [importsDirOf(id), oldAddonsDirOf(id)]) {
+      try {
+        const [mine, bundled] = await Promise.all([fsp.readFile(path.join(d, a.file), 'utf8'), fsp.readFile(path.join(importsDir, a.file), 'utf8')]);
+        installed = true;
+        outdated = d !== importsDirOf(id) || mine !== bundled;
+        break;
+      } catch { /* not there */ }
+    }
     return { ...a, installed, outdated };
   }));
 });
-ipcMain.handle('addons:install', async (_e, id, addonId) => {
-  const a = (await addonManifest()).find(x => x.id === addonId);
-  if (!a) throw new Error('Unknown addon');
-  const dir = path.join(gameDirOf(id), 'scripts', 'addons');
+ipcMain.handle('imports:install', async (_e, id, importId) => {
+  const a = (await importManifest()).find(x => x.id === importId);
+  if (!a) throw new Error('Unknown import');
+  const dir = importsDirOf(id);
   await fsp.mkdir(dir, { recursive: true });
-  await fsp.copyFile(path.join(addonsDir, a.file), path.join(dir, a.file));
+  await fsp.copyFile(path.join(importsDir, a.file), path.join(dir, a.file));
+  const old = path.join(oldAddonsDirOf(id), a.file);
+  if (fs.existsSync(old)) await shell.trashItem(old);
   return true;
 });
-ipcMain.handle('addons:remove', async (_e, id, addonId) => {
-  const a = (await addonManifest()).find(x => x.id === addonId);
-  if (!a) throw new Error('Unknown addon');
-  const f = path.join(gameDirOf(id), 'scripts', 'addons', a.file);
-  if (fs.existsSync(f)) await shell.trashItem(f);
+ipcMain.handle('imports:remove', async (_e, id, importId) => {
+  const a = (await importManifest()).find(x => x.id === importId);
+  if (!a) throw new Error('Unknown import');
+  for (const d of [importsDirOf(id), oldAddonsDirOf(id)]) {
+    const f = path.join(d, a.file);
+    if (fs.existsSync(f)) await shell.trashItem(f);
+  }
   return true;
+});
+
+// ---------------------------------------------------------------- addons (features that change how you write scripts)
+// Enabled addons are stored per instance in <instance>/config/luancher-addons.json, which the game reads too.
+const ADDONS = [
+  {
+    id: 'scratchcode', name: 'ScratchCode', icon: 'puzzle',
+    tagline: 'Build scripts from blocks, like Scratch',
+    description: 'Adds "New block script" to the Scripts tab. Snap blocks together (events, actions, loops, conditions, '
+      + 'variables, lists and the Luancher services); the launcher turns them into a normal Lua script (name.blocks.lua) '
+      + 'that the game runs like any other. Open it again to keep editing the blocks, or read the Lua it made to learn.',
+  },
+  {
+    id: 'pycode', name: 'PyCode', icon: 'code',
+    tagline: 'Write scripts in Python instead of Lua',
+    description: 'Scripts ending in .py run in the game. Python is translated to Lua when the script starts, so every '
+      + 'service, event and Enum works the same, and errors point at the line of your .py file. Functions, classes, '
+      + 'lists and dicts (indexes from 0), f-strings, comprehensions, try/except, lambda and keyword arguments work.',
+  },
+];
+const addonFileOf = id => path.join(gameDirOf(id), 'config', 'luancher-addons.json');
+async function addonState(id) {
+  try { return JSON.parse(await fsp.readFile(addonFileOf(id), 'utf8')) || {}; } catch { return {}; }
+}
+ipcMain.handle('addons:list', async (_e, id) => {
+  const st = await addonState(id);
+  return ADDONS.map(a => ({ ...a, enabled: st[a.id] === true }));
+});
+ipcMain.handle('addons:set', async (_e, id, addonId, enabled) => {
+  if (!ADDONS.some(a => a.id === addonId)) throw new Error('Unknown addon');
+  const st = await addonState(id);
+  st[addonId] = Boolean(enabled);
+  await fsp.mkdir(path.dirname(addonFileOf(id)), { recursive: true });
+  await fsp.writeFile(addonFileOf(id), JSON.stringify(st, null, 2));
+  return ADDONS.map(a => ({ ...a, enabled: st[a.id] === true }));
 });
 
 // ---------------------------------------------------------------- docs
