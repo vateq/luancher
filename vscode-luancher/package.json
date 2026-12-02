@@ -1,11 +1,14 @@
 {
   "name": "luancher-lua",
   "displayName": "Luancher Lua",
-  "description": "Write Luancher Lua scripts with completions, hovers with examples, signatures and API checks, see and run the instance's scripts from the side bar, and run code in Minecraft from VS Code.",
-  "version": "1.0.0",
+  "description": "Write Luancher Lua and Python (PyCode) scripts with completions, hovers with examples, signatures and API checks, see and run the instance's scripts from the side bar, and run code in Minecraft from VS Code. Translate scripts between Lua and Python.",
+  "version": "1.1.0",
   "publisher": "luancher",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/vateq/luancher" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vateq/luancher"
+  },
   "engines": {
     "vscode": "^1.80.0"
   },
@@ -18,6 +21,7 @@
   "main": "./extension.js",
   "activationEvents": [
     "onLanguage:lua",
+    "onLanguage:python",
     "onStartupFinished",
     "onView:luancherScripts"
   ],
@@ -83,30 +87,40 @@
         "title": "New script",
         "category": "Luancher",
         "icon": "$(new-file)"
+      },
+      {
+        "command": "luancher.toPython",
+        "title": "Translate this script to Python (PyCode)",
+        "category": "Luancher"
+      },
+      {
+        "command": "luancher.toLua",
+        "title": "Translate this script to Lua",
+        "category": "Luancher"
       }
     ],
     "keybindings": [
       {
         "command": "luancher.runFile",
         "key": "f5",
-        "when": "editorLangId == lua && !inDebugMode"
+        "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/) && !inDebugMode"
       },
       {
         "command": "luancher.runSelection",
         "key": "ctrl+enter",
-        "when": "editorLangId == lua && editorHasSelection"
+        "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/) && editorHasSelection"
       }
     ],
     "menus": {
       "editor/title": [
         {
           "command": "luancher.runFile",
-          "when": "editorLangId == lua",
+          "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/)",
           "group": "navigation"
         },
         {
           "command": "luancher.resetGame",
-          "when": "editorLangId == lua",
+          "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/)",
           "group": "navigation"
         }
       ],
@@ -137,6 +151,28 @@
           "command": "luancher.runScript",
           "when": "view == luancherScripts && viewItem == luancherScript",
           "group": "inline"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "luancher.toPython",
+          "when": "editorLangId == lua",
+          "group": "luancher@1"
+        },
+        {
+          "command": "luancher.toLua",
+          "when": "editorLangId == python",
+          "group": "luancher@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "luancher.toPython",
+          "when": "editorLangId == lua"
+        },
+        {
+          "command": "luancher.toLua",
+          "when": "editorLangId == python"
         }
       ]
     },

@@ -69,6 +69,18 @@ public final class PlayerMods {
 
     public static boolean noFall() { return on("noFall"); }
 
+    /** For the mixins: a modification is set (any value). */
+    public static boolean isSet(String key) { return MODS.containsKey(key); }
+
+    /** For the mixins: a modification is on (value not 0). */
+    public static boolean isOn(String key) { return on(key); }
+
+    /** For the mixins: the value of a modification, or def when it is not set. */
+    public static double value(String key, double def) {
+        Mod m = MODS.get(key);
+        return m == null ? def : m.value;
+    }
+
     public static boolean criticals() { return on("criticals"); }
 
     static boolean on(String key) {

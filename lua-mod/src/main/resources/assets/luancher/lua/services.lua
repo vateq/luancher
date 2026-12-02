@@ -199,7 +199,32 @@ function Block:Refresh() rawset(self, "_d", native.blockGet(self.X, self.Y, self
 function Block:Highlight(color) native.blockHighlight(self.X, self.Y, self.Z, color3int(color, 0x3DDC84)) end
 function Block:Unhighlight() native.blockHighlight(self.X, self.Y, self.Z, -1) end
 function Block:Interact() return native.blockInteract(self.X, self.Y, self.Z) end
-function Block:Place() return native.blockPlace(self.X, self.Y, self.Z) end
+-- block:GetBreakTime(): seconds to mine it with the held item (nil = can't be mined).
+function Block:GetBreakTime() local t = native.blockBreakTicks(self.X, self.Y, self.Z); if t < 0 then return nil end return t / 20 end
+-- block:PacketMine(extraTicks?): mines with packets only (start, wait the mining time, stop). The client does not
+-- show cracks and you can look elsewhere meanwhile. Returns true when the block is gone.
+function Block:PacketMine(extra)
+  local t = native.blockBreakTicks(self.X, self.Y, self.Z)
+  if t < 0 then return false end
+  native.blockPacketMine(self.X, self.Y, self.Z, "start")
+  if t > 1 then waitTicks(t + (extra or 1)) end
+  native.blockPacketMine(self.X, self.Y, self.Z, "stop")
+  waitTicks(2)
+  return native.blockGet(self.X, self.Y, self.Z).id == "minecraft:air"
+end
+-- block:PacketMineStart() / block:PacketMineStop() / block:PacketMineAbort(): the mining packets one by one.
+function Block:PacketMineStart() native.blockPacketMine(self.X, self.Y, self.Z, "start") end
+function Block:PacketMineStop() native.blockPacketMine(self.X, self.Y, self.Z, "stop") end
+function Block:PacketMineAbort() native.blockPacketMine(self.X, self.Y, self.Z, "abort") end
+-- block:Place(options?): places the held block here. Against a neighbouring block, or right in the air when there
+-- is none (airplace). options: {Face = "up" | "down" | "north" | "south" | "east" | "west", Offhand = true,
+-- Airplace = false (only against a block), Swing = false (no hand swing)}. The server still checks the reach.
+function Block:Place(opts)
+  opts = type(opts) == "table" and opts or {}
+  local face = opts.Face
+  if face ~= nil then face = string.lower(tostring(I.isEnumItem(face) and face.Name or face)) end
+  return native.blockPlace(self.X, self.Y, self.Z, face, opts.Offhand == true, opts.Airplace ~= false, opts.Swing ~= false)
+end
 function Block:Break(timeout)
   local d = rawget(self, "_d")
   local limit = (timeout or 10) * 20
@@ -308,7 +333,17 @@ function Entity:LookAt(speed)
 end
 function Entity:Highlight(color) native.entityHighlight(self.Id, color3int(color, 0xFF5D6C)) end
 function Entity:Unhighlight() native.entityHighlight(self.Id, -1) end
-function Entity:Glow(on) native.entityGlow(self.Id, on ~= false) end
+-- entity:Glow(on, color?): the glow outline, seen through walls. With a color (Color3) the outline has that color (Chams).
+function Entity:Glow(on, color)
+  native.entityGlow(self.Id, on ~= false)
+  if on ~= false and color ~= nil then native.entityGlowColor(self.Id, color3int(color, 0xFFFFFF))
+  else native.entityGlowColor(self.Id, -1) end
+end
+-- entity:GetExplosionDamage(pos, power): damage an explosion at pos would do to this entity (see WorldService).
+function Entity:GetExplosionDamage(pos, power)
+  local x, y, z = xyz(pos, nil, nil, "GetExplosionDamage")
+  return native.explosionDamage(x, y, z, power or 6, self.Id)
+end
 function Entity:DistanceTo(o) return self.Position:DistanceTo(o.Position or o) end
 I.makeEntity = makeEntity
 
@@ -587,6 +622,31 @@ local PlayerService = service("PlayerService", {
   SetAutoSprint = mod("autoSprint"),
   -- SetFastPlace(true): holding right click places blocks / uses items every tick, without the normal 4-tick wait.
   SetFastPlace = mod("fastPlace"),
+  -- SetKnockback(h, v): scales the knockback the server gives you (hits, explosions). 0, 0 = none, nil = normal.
+  SetKnockback = function(h, v)
+    if h == nil then native.playerClear("knockbackH") native.playerClear("knockbackV") return end
+    native.playerSet("knockbackH", h) native.playerSet("knockbackV", v or h)
+  end,
+  -- SetNoSlow(true): eating, bows, shields, soul sand, honey, cobwebs and berry bushes do not slow you down.
+  SetNoSlow = mod("noSlow"),
+  -- SetSlippy(0.98): every block is that slippery (ice 0.98, blue ice 0.989, normal 0.6). nil = normal.
+  SetSlippy = function(f) if f == nil or f == false then native.playerClear("slippy") else native.playerSet("slippy", tonumber(f) or 0.98) end end,
+  -- GetVehicle(): what you ride {Id, Type, Position, Velocity, OnGround, Yaw}, or nil.
+  GetVehicle = function()
+    local v = native.vehicle()
+    if not v then return nil end
+    return { Id = v.id, Type = v.type, Position = Vector3.new(v.x, v.y, v.z), Velocity = Vector3.new(v.vx, v.vy, v.vz),
+      OnGround = v.onGround, Yaw = v.yaw }
+  end,
+  -- SetVehicleVelocity(Vector3): moves what you ride (boats, horses, pigs, minecarts). Returns false when you ride nothing.
+  SetVehicleVelocity = function(a, b, c)
+    local x, y, z = xyz(a, b, c, "SetVehicleVelocity")
+    return native.vehicleVelocity(x, y, z)
+  end,
+  -- SetJesus(true): walk on water and lava (sneak to go in).
+  SetJesus = mod("jesus"),
+  -- SetTimer(2): the game ticks for you faster (2 = twice as fast, 0.5 = slower). nil or 1 = normal.
+  SetTimer = function(t) if t == nil or t == 1 then native.playerClear("timer") else native.playerSet("timer", t) end end,
   SetStepHeight = function(h) if h == nil then native.playerClear("step") else native.playerSet("step", h) end end,
   SetJumpPower = function(p) if p == nil then native.playerClear("jump") else native.playerSet("jump", p) end end,
   SetGravity = function(g) if g == nil then native.playerClear("gravity") else native.playerSet("gravity", g) end end,
@@ -739,6 +799,14 @@ end
 local ItemService
 ItemService = service("ItemService", {
   GetItems = allItems,
+  -- WriteBook(pages, title?): writes the book and quill in your hand ({"page 1", "page 2", ...}, up to 100 pages of
+  -- 1024 characters). With a title (up to 32 characters) the book is signed. Returns the number of pages.
+  WriteBook = function(pages, title)
+    check(type(pages) == "table", "WriteBook: give a list of pages")
+    local t = {}
+    for i, p in ipairs(pages) do t[i] = (tostring(p):gsub(string.char(1), "")) end
+    return native.bookWrite(table.concat(t, string.char(1)), title and tostring(title) or nil)
+  end,
   GetItem = function(slot) return itemObj(native.invItem(slot)) end,
   GetHeldItem = function() return itemObj(native.invItem(native.selectedSlot())) end,
   FindItem = findItem,
@@ -1464,22 +1532,31 @@ PacketService.ActionPackets = {
 -- ---------------------------------------------------------------------------
 -- Blocks
 local deletedBlocks
+-- one block, an Enum, or a list of them -> "id;id;..." for native.blocksInRadius
+function I.blockIds(block)
+  if type(block) == "table" and not I.isEnumItem(block) and block.Id == nil then
+    local ids = {}
+    for i, b in ipairs(block) do ids[i] = idOf(b, "block") end
+    return table.concat(ids, ";")
+  end
+  return idOf(block, "block")
+end
 service("Blocks", {
   GetBlock = function(a, b, c) local x, y, z = xyz(a, b, c, "GetBlock"); return makeBlock(native.blockGet(x, y, z)) end,
-  GetTargetBlock = function() return makeBlock(native.blockTarget()) end,
-  GetBlocksInRadius = function(radius, filter, limit)
-    return wrapList(native.blocksInRadius(radius or 5, filter and idOf(filter, "block") or nil, limit), makeBlock)
+  -- PlaceBlock(pos, options?): places the held block at pos, also in the air. Same options as block:Place().
+  PlaceBlock = function(pos, opts)
+    local x, y, z = xyz(pos, nil, nil, "PlaceBlock")
+    return Block.Place({ X = math.floor(x), Y = math.floor(y), Z = math.floor(z) }, opts)
   end,
-  -- FindBlocks(block or {blocks}, radius?, limit?): those blocks, nearest first. Up to 128 blocks away (loaded chunks),
+  GetTargetBlock = function() return makeBlock(native.blockTarget()) end,
+  -- GetBlocksInRadius(radius, filter?, limit?): filter is one block or a list of blocks.
+  GetBlocksInRadius = function(radius, filter, limit)
+    return wrapList(native.blocksInRadius(radius or 5, filter and I.blockIds(filter) or nil, limit), makeBlock)
+  end,
+  -- FindBlocks(block or {blocks}, radius?, limit?): those blocks, nearest first. As far as the render distance (loaded chunks),
   -- fast: parts of chunks without them are skipped.
   FindBlocks = function(block, radius, limit)
-    local ids
-    if type(block) == "table" and not I.isEnumItem(block) and block.Id == nil then
-      ids = {}
-      for i, b in ipairs(block) do ids[i] = idOf(b, "block") end
-      ids = table.concat(ids, ";")
-    else ids = idOf(block, "block") end
-    return wrapList(native.blocksInRadius(radius or 16, ids, limit or 256), makeBlock)
+    return wrapList(native.blocksInRadius(radius or 16, I.blockIds(block), limit or 256), makeBlock)
   end,
   FindNearest = function(block, radius) return makeBlock(native.blocksInRadius(radius or 16, idOf(block, "block"), 1)[1]) end,
   ResetAllTransparency = function() native.blockResetAllTransparency() end,
@@ -1904,7 +1981,25 @@ service("CameraService", {
   SetFieldOfView = function(f) native.settingSet("Fov", f) end,
   GetInfo = function() return native.cameraInfo() end,
   -- Freecam: the camera flies on its own (WASD, space/shift, sprint = faster), the player stays where it is.
-  SetFreecam = function(on, speed) native.camFreecam(on ~= false, speed) end,
+  -- The crosshair targets from the camera, so you can break, place, use and hit what the camera looks at
+  -- (the server still needs it to be in reach of the player).
+  -- SetFreecam(true, 1.5) or SetFreecam(true, {Speed = 1, Rotate = true, ScrollSpeed = 0.25, ToggleOnDamage = false,
+  -- ToggleOnDeath = true}). Rotate: the player turns to what the camera targets. ScrollSpeed: how much the mouse
+  -- wheel changes the speed (0 = the wheel picks hotbar slots as usual).
+  SetFreecam = function(on, opts)
+    if type(opts) == "table" then
+      native.camFreecam(on ~= false, opts.Speed, opts.Rotate, opts.ScrollSpeed, opts.ToggleOnDamage, opts.ToggleOnDeath)
+    else
+      native.camFreecam(on ~= false, opts)
+    end
+  end,
+  IsFreecam = function() return native.camState().freecam end,
+  GetFreecamSpeed = function() return native.camState().freecamSpeed end,
+  -- SetFreecamPosition(pos, yaw?, pitch?): moves the free camera there, and turns it (freecam must be on).
+  SetFreecamPosition = function(pos, yaw, pitch)
+    local x, y, z = xyz(pos, nil, nil, "SetFreecamPosition")
+    native.camFreecamPos(x, y, z, yaw, pitch)
+  end,
   -- Freelook: look around (also in third person) without turning the player.
   SetFreelook = function(on) native.camFreelook(on ~= false) end,
   -- Zoom: 1 = normal, 4 = four times closer. Does not touch the FOV setting.
@@ -2087,8 +2182,35 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Render, chat, HUD, notifications, sound
+local NO_RENDER = { Fire = "noRenderFire", Water = "noRenderWater", Totem = "noRenderTotem", Pumpkin = "noRenderPumpkin",
+  Vignette = "noRenderVignette", Portal = "noRenderPortal", Nausea = "noRenderNausea" }
 service("RenderService", {
   SetFullbright = function(on) native.fullbright(on ~= false) end,
+  -- SetItemPhysics(true): items on the ground lie flat and stop bobbing and spinning.
+  SetItemPhysics = function(on) if on ~= false then native.playerSet("itemPhysics", 1) else native.playerClear("itemPhysics") end end,
+  -- GetBlocks(block or {blocks}, limit?, fromCamera?): those blocks in every loaded chunk (all the game can draw, the whole
+  -- render distance), nearest to the camera first (also in freecam). fromCamera = false: nearest to the player first.
+  --   for _, b in ipairs(Services.RenderService.GetBlocks({"diamond_ore", "deepslate_diamond_ore"})) do b:Highlight() end
+  GetBlocks = function(block, limit, fromCamera)
+    check(block ~= nil, "GetBlocks: give a block or a list of blocks")
+    return wrapList(native.renderBlocks(I.blockIds(block), limit, fromCamera ~= false), makeBlock)
+  end,
+  -- GetEntities(limit?, fromCamera?): every entity your game knows and can draw (not only near you), nearest first.
+  GetEntities = function(limit, fromCamera)
+    local out = {}
+    for _, d in ipairs(native.renderEntities(limit, fromCamera ~= false)) do out[#out + 1] = makeEntity(d) end
+    return list(out)
+  end,
+  -- SetNoRender("Fire", true) or SetNoRender({Fire = true, Pumpkin = true, ...}): hides screen effects.
+  -- Parts: Fire, Water (overlays), Totem (animation), Pumpkin (also powder snow), Vignette, Portal, Nausea.
+  SetNoRender = function(what, on)
+    local function one(name, v)
+      local key = NO_RENDER[name]
+      check(key ~= nil, "SetNoRender: unknown part " .. tostring(name) .. " (Fire, Water, Totem, Pumpkin, Vignette, Portal, Nausea)")
+      if v then native.playerSet(key, 1) else native.playerClear(key) end
+    end
+    if type(what) == "table" then for k, v in pairs(what) do one(k, v) end else one(what, on ~= false) end
+  end,
   Highlight = function(obj, color)
     check(type(obj) == "table" and obj.Highlight, "Highlight: give a block or an entity")
     obj:Highlight(color)
@@ -2123,8 +2245,23 @@ I.defaultXray = { "diamond_ore", "deepslate_diamond_ore", "iron_ore", "deepslate
   "coal_ore", "deepslate_coal_ore", "copper_ore", "deepslate_copper_ore", "nether_gold_ore", "nether_quartz_ore",
   "ancient_debris", "spawner", "chest", "trapped_chest", "barrel", "lava", "water", "obsidian", "amethyst_block", "budding_amethyst" }
 
+-- A chat message: {Text, Source = "player" | "system" | "client", Age = seconds since it came,
+-- Interactions = {{Text, Action, Value, Hover, Click()}, ...}}. Interactions are the clickable parts of the message:
+-- Action is "run_command", "suggest_command", "open_url", "copy_to_clipboard", "custom"... and Click() does what clicking it does.
+local function chatMessage(m)
+  if type(m) ~= "table" then return m end
+  local inter = {}
+  for i, it in ipairs(m.Interactions or {}) do
+    local id = it.Id
+    it.Id = nil
+    it.Click = function() return native.chatClick(id) end
+    inter[i] = it
+  end
+  m.Interactions = list(inter)
+  return m
+end
 local MessageReceived = Signal.new()
-connect("chat", function(text, sender) MessageReceived:Fire(text, sender) end)
+connect("chat", function(text, sender, message) MessageReceived:Fire(text, sender, chatMessage(message)) end)
 local myCommands = {}
 connect("chatcmd", function(name, rest)
   local c = myCommands[name]
@@ -2163,6 +2300,13 @@ ChatService = service("ChatService", {
   Show = function(...) native.chatShow(I.joinArgs(...)) end,
   ActionBar = function(...) native.actionbar(I.joinArgs(...)) end,
   RunCommand = function(cmd) native.playerCommand(tostring(cmd)) end,
+  -- GetMessages(100): the last 100 chat messages, oldest first (messages[#messages] is the newest).
+  -- Each one: {Text, Source, Age, Interactions}. messages[1].Interactions[1].Click() clicks its first clickable part.
+  GetMessages = function(count)
+    local out = {}
+    for i, m in ipairs(native.chatMessages(count or 100)) do out[i] = chatMessage(m) end
+    return list(out)
+  end,
 })
 ChatService.MessageReceived = MessageReceived
 
@@ -2689,6 +2833,13 @@ ServerService = service("ServerService", {
 -- ---------------------------------------------------------------------------
 -- WorldService: time, weather, dimension, biome and light.
 service("WorldService", {
+  -- GetExplosionDamage(pos, power?, entity?): the damage an explosion at pos does to the entity (default: you), worked
+  -- out like the server: distance, blocks in the way, difficulty, armor, protection and resistance. power: end crystal 6
+  -- (default), respawn anchor and bed 5, TNT 4, creeper 3. For CrystalAura: place where it hurts the target, not you.
+  GetExplosionDamage = function(pos, power, entity)
+    local x, y, z = xyz(pos, nil, nil, "GetExplosionDamage")
+    return native.explosionDamage(x, y, z, power or 6, entity and (type(entity) == "table" and entity.Id or entity) or nil) or 0
+  end,
   GetTime = function() return native.worldInfo().time end,          -- 0-24000 (0 = sunrise, 6000 = noon, 18000 = midnight)
   GetDay = function() return native.worldInfo().day end,
   IsDay = function() local t = native.worldInfo().time; return t < 12542 or t > 23460 end,
@@ -2758,6 +2909,9 @@ WaypointService = service("WaypointService", {
 -- GameService: where the game is (main menu, multiplayer list, a world, a chest...). Every menu has an id:
 -- main_menu, singleplayer, multiplayer, settings, video_settings, pause, chat, inventory, chest, ... or "none" in game.
 local OnMenuChange, OnGameJoin, OnGameLeave = Signal.new(), Signal.new(), Signal.new()
+local OnResourcePackRequest, OnResourcePackAcceptSuccess = Signal.new(), Signal.new()
+connect("rprequest", function(url, required, id) OnResourcePackRequest:Fire(url, required, id) end)
+connect("rpsuccess", function(url, id) OnResourcePackAcceptSuccess:Fire(url, id) end)
 connect("menu", function(id, old) OnMenuChange:Fire(id, old) end)
 connect("join", function() OnGameJoin:Fire() end)
 connect("leave", function() OnGameLeave:Fire() end)
@@ -2783,8 +2937,18 @@ local GameService = service("GameService", {
   ResetGame = function() native.resetGame() end,
   -- CloseMenu(): closes the open menu (pause, chest, inventory...). Returns true if one was open.
   CloseMenu = function() return native.gameCloseMenu() end,
+  -- AcceptResourcePack(): clicks "Yes" on the server's resource pack question (the game downloads and loads it).
+  -- AcceptResourcePack(false): tells the server the pack was accepted and loaded, without downloading it.
+  -- Returns true when there was a pack to accept.
+  AcceptResourcePack = function(download) return native.rpAccept(download ~= false) end,
+  -- GetResourcePackRequests(): packs the server asked for that got no answer yet: {{Url, Hash, Required, Id}, ...}
+  GetResourcePackRequests = function() return list(native.rpRequests()) end,
 })
 GameService.OnMenuChange = OnMenuChange
+-- OnResourcePackRequest:Connect(function(url, required, id) end): the server asks to use a resource pack.
+GameService.OnResourcePackRequest = OnResourcePackRequest
+-- OnResourcePackAcceptSuccess:Connect(function(url, id) end): the client told the server the pack loaded fine.
+GameService.OnResourcePackAcceptSuccess = OnResourcePackAcceptSuccess
 GameService.OnGameJoin = OnGameJoin
 GameService.OnGameLeave = OnGameLeave
 
@@ -2847,6 +3011,22 @@ local function deserialize(s)
   local ok, v = pcall(f)
   if ok then return v end
 end
+-- SwarmService: messages between all games started from this Luancher (other instances, other accounts), for
+-- swarms of bots that follow one leader.
+--   Services.SwarmService.Send("goto 100 64 200")
+--   Services.SwarmService.OnMessage:Connect(function(text, sender, channel) print(sender .. ": " .. text) end)
+do
+local SwarmMessage = Signal.new()
+connect("swarm", function(channel, text, sender) SwarmMessage:Fire(text, sender, channel) end)
+local SwarmService = service("SwarmService", {
+  -- Send(text, channel?): to every other game. channel (default "main") lets several swarms run apart.
+  Send = function(text, channel) native.swarmSend(tostring(channel or "main"), tostring(text)) end,
+  -- GetId(): this game's id in the swarm (changes every start).
+  GetId = function() return native.swarmId() end,
+})
+SwarmService.OnMessage = SwarmMessage
+end
+
 service("StorageService", {
   Set = function(key, value) native.storageSet(tostring(key), value ~= nil and serialize(value) or nil) end,
   Get = function(key, default)

@@ -2,6 +2,15 @@
 
 Write Luancher Lua scripts in VS Code and run them in Minecraft.
 
+## New in 1.1
+
+* **Python scripts** (PyCode): `.py` files in an instance's `scripts` folder get the same completions, hovers and
+  parameter hints as Lua. **F5** runs the file in game, and **Ctrl+Enter** runs the selection (translated to Lua first).
+* **Translate**: right-click in the editor, or use the command palette, for **Luancher: Translate this script to
+  Python** / **to Lua**. The new file (`name.py` / `name.lua`) opens beside the old one.
+* The new API of MLua 1.0.4: `RenderService.GetBlocks` / `GetEntities`, `WorldService.GetExplosionDamage`,
+  `PlayerService.SetSlippy` / `GetVehicle` / `SetVehicleVelocity`, `ItemService.WriteBook`, `SwarmService`, freecam options and more.
+
 ## New in 1.0
 
 * **Luancher scripts** view in the Explorer: every script of the running instance, green while it runs. ▶ runs a

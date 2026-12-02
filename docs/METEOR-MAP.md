@@ -10,7 +10,7 @@ Legend:
 - **~** can be written partially, or as a simpler version.
 - **✗** the API is missing something it needs.
 
-All examples use `Services.X`. Many of these are already in the optional example script `modmenu.lua`.
+All examples use `Services.X`. The example script `modmenu.lua` is a Meteor-style client written in Lua: 74 modules in Combat, Player, Movement, Render, World and Misc, with a click GUI (Insert or `/menu`), settings, key binds, `/toggle Name`, and a list of active modules. Modules marked **(addon)** come from popular Meteor addons.
 
 ## Combat
 
@@ -26,9 +26,10 @@ All examples use `Services.X`. Many of these are already in the optional example
 | BowAimbot / BowSpam / Quiver | ✓ | `ItemService.InteractStart()`, wait, `InteractStop()`, aim with `CameraService.LookAt` |
 | AutoLog | ✓ | `PlayerService.GetHealth()` and `ServerService.Disconnect()` |
 | Surround / SelfTrap / AutoTrap / HoleFiller | ~ | `Block:Place()` with the chosen block. Works, but there is no fast packet "place without rotating" |
-| CrystalAura / AnchorAura / BedAura | ~ | Place with `Block:Place()`, hit the crystal with `e:Attack()`. The API has no explosion damage calculation |
-| Velocity (anti-knockback) | ~ | `PacketService.Block("set_entity_motion", Incoming)` cancels all knockback; it can't be scaled by a percentage |
-| AutoCity / AutoAnvil / Burrow | ~ | Mining and placing work. There is no "hole" map or damage calculation |
+| CrystalAura / AnchorAura | ✓ | `WorldService.GetExplosionDamage(pos, 6, target)` / `entity:GetExplosionDamage(pos, 6)` (distance, blocks in the way, difficulty, armor, protection, resistance), `Blocks.PlaceBlock` with crystals, `e:Attack()`. See modmenu CrystalAura and AnchorAura |
+| BedAura | ✓ | Same as AnchorAura with power 5 and a bed (`Blocks.PlaceBlock`, `block:Interact()`) |
+| Velocity (anti-knockback) | ✓ | `PlayerService.SetKnockback(h, v)`: 0 = none, 0.5 = half, nil = normal. Works for hits and explosions |
+| AutoCity / AutoAnvil / Burrow | ✓ | `block:PacketMine()`, `Blocks.PlaceBlock`, explosion damage for picking targets |
 
 ## Player
 
@@ -44,10 +45,11 @@ All examples use `Services.X`. Many of these are already in the optional example
 | ChestSwap | ✓ | `InventoryService.InventoryMove({elytra, 38})` |
 | Reach | ✓ | `PlayerService.SetReach(r)` |
 | FastUse | ~ | `ItemService.Interact()` every tick. The use cooldown can't be removed |
-| SpeedMine / PacketMine / InstantRebreak | ~ | `Block:Break()` mines normally. No packet mining |
+| PacketMine | ✓ | `block:PacketMine()` sends start and stop mining packets; you can look away meanwhile. `block:GetBreakTime()` |
+| SpeedMine / InstantRebreak | ~ | `block:PacketMineStart()` / `PacketMineStop()` by hand. The server still checks the mining time |
 | NameProtect | ✓ | `GhostService.SetName` |
 | FakePlayer | ✓ | `GhostService.SpawnEntity` (client-side only) |
-| XCarry | ✗ | Needs the inventory close to not be sent. Partly possible with `PacketService.Block("container_close")` |
+| XCarry | ✓ | `PacketService.Block("container_close", Enum.PacketDirection.Outgoing)`: the server keeps the crafting grid items |
 | AntiHunger, NoRotate, PotionSpoof | ~ | `PacketService.Block` on the right packets |
 
 ## Movement
@@ -66,13 +68,16 @@ All examples use `Services.X`. Many of these are already in the optional example
 | AntiVoid | ✓ | `PlayerService.GetPosition().Y` and `SetVelocity` |
 | AntiAFK | ✓ | `ActionService.MoveLeft(0.5)`, `CameraService.SetRotation` every minute |
 | Spider / FastClimb | ✓ | Wall next to you (`Blocks.GetBlock`) and `SetVelocity` upwards |
-| Jesus | ~ | `SetVelocity` over water. No real "walk on water" collision |
+| Jesus | ✓ | `PlayerService.SetJesus(true)`: water and lava are solid under you (sneak to go in) |
 | ElytraFly / ElytraBoost | ✓ | `PacketService.MovementPackets.StartElytra` and `SetVelocity` along `LookVector` |
 | Scaffold | ✓ | Block below the feet: `Block:Place()` with a block selected (`ItemService.SelectItem(Enum.ItemKind.Block)`) |
 | Blink | ✓ | `PacketService.Block("move_player_pos", Outgoing)`, later `Unblock` |
 | Baritone-style pathing | ✓ | The `pathing` addon: `Goto`, `GotoBlock`, `Mine`, `Follow`, `/goto` `/mine` `/follow` `/stop` |
-| NoSlow / Slippy / EntityControl / BoatFly | ✗ | Need changes to Minecraft's movement code |
-| Timer | ✗ | No game tick speed-up |
+| NoSlow | ✓ | `PlayerService.SetNoSlow(true)`: eating, bows, shields, soul sand, honey, cobwebs and berry bushes |
+| Timer | ✓ | `PlayerService.SetTimer(2)`: your game ticks faster |
+| Slippy | ✓ | `PlayerService.SetSlippy(0.98)` |
+| BoatFly / EntitySpeed | ✓ | `PlayerService.GetVehicle()`, `SetVehicleVelocity(v)` (boats, horses, pigs, minecarts) |
+| EntityControl | ✗ | Riding without a saddle needs server-side changes |
 | ClickTP | ~ | `require("pathing").Goto(Workspace.Raycast().Position)` walks there instead of teleporting |
 
 ## Render
@@ -88,8 +93,12 @@ All examples use `Services.X`. Many of these are already in the optional example
 | CameraTweaks / NoHurtCam | ✓ | `CameraService.SetDistance(d, true)`, `SetNoHurtCam`, `SetViewBobbing(false)` |
 | Nametags / HUD | ✓ | `BillboardService` (text above entities and blocks), or Lua UI placed with `CameraService.WorldToScreen` |
 | Tracers / Breadcrumbs / Trajectories / Trail | ✓ | `RenderService.DrawLine("camera", entity)` follows the entity every frame; `DrawBox`; the `esplib` addon |
-| Freecam / FreeLook | ✓ | `CameraService.SetFreecam`, `SetFreelook` |
-| NoRender, Chams, WallHack, ItemPhysics | ✗ | Need changes to Minecraft's rendering |
+| Freecam / FreeLook | ✓ | `CameraService.SetFreecam(true, {Speed, Rotate, ScrollSpeed, ToggleOnDamage, ToggleOnDeath})`: you break, place and hit what the camera looks at (like Meteor). `SetFreecamPosition`, `SetFreelook` |
+| NoRender | ✓ | `RenderService.SetNoRender({Fire=true, Water=true, Totem=true, Pumpkin=true, Vignette=true, Portal=true, Nausea=true})` |
+| ItemPhysics | ✓ | `RenderService.SetItemPhysics(true)` |
+| Chams | ~ | `entity:Glow(true, Color3)`: colored outlines through walls (not filled models) |
+| WallHack | ✓ | `RenderService.SetXray(true, {transparency = 0.5})` |
+| Far ESP | ✓ | `RenderService.GetBlocks(blocks)` and `RenderService.GetEntities()`: everything the game has loaded, nearest to the camera (also in freecam) |
 | LogoutSpots | ✓ | `RunService` + `EntityService.GetPlayers()` (remember where a player vanished) and `BillboardService.AddPoint` |
 
 ## World
@@ -102,9 +111,11 @@ All examples use `Services.X`. Many of these are already in the optional example
 | AutoBreed / AutoShearer / AutoNametag / AutoMount | ✓ | `EntityService.GetEntities({typenames={"Animal"}})`, `SelectItem(...)`, `EntityService.EntityInteract(e)` |
 | AutoSmelter / AutoBrewer | ✓ | With the furnace open: `InventoryService.ClickSlot` and `ShiftClickSlot` |
 | EChestFarmer | ✓ | `Block:Place()` and `Block:Break()` with your own tool picking |
-| AirPlace | ~ | `Block:Place()` needs a neighbouring block |
+| AirPlace | ✓ | `Blocks.PlaceBlock(pos)` or `block:Place({Airplace = true})` places in the air, with no neighbour |
 | StashFinder | ✓ | `Blocks.FindBlocks("chest")` while walking, saved with `StorageService` |
-| SpawnProofer / LiquidFiller | ✓ | Scan blocks and `Block:Place()` |
+| SpawnProofer / LiquidFiller | ✓ | Scan blocks (`block.State.level == "0"` is a source) and `Blocks.PlaceBlock()` |
+| AutoFarm (addon) | ✓ | `block.State.age` (a string, e.g. `"7"`), `block:Break()`, then plant with `Blocks.PlaceBlock` |
+| ChestStealer (addon) | ✓ | `InventoryService.GetContainerItems()` and `ShiftClickSlot` |
 | Collisions, NoGhostBlocks | ✗ | The API has nothing for these |
 
 ## Misc
@@ -119,10 +130,14 @@ All examples use `Services.X`. Many of these are already in the optional example
 | Account manager | ✓ | `AccountService.SetName` and UI on the multiplayer screen (`ShowOn`). See `account_menu.lua` |
 | PacketCanceller | ✓ | `PacketService.Block`, `PacketService.Modify` |
 | PacketLogger | ✓ | `PacketService.StartCapture()`, `GetFields`, `Resend`, `HookService.HookPacket` (see, change or drop packets); the `packetspy.lua` script (K) |
-| Swarm, Notebot, BookBot, DiscordPresence | ✗ | Out of the API's scope |
+| AutoAcceptPack | ✓ | `GameService.OnResourcePackRequest` and `GameService.AcceptResourcePack()` |
+| Swarm | ✓ | `SwarmService.Send(text)` and `SwarmService.OnMessage`: messages between all games started from this Luancher |
+| Notebot | ✓ | `Blocks.FindBlocks("note_block")`, `block:Interact()` tunes, `block:PacketMineStart()` + `PacketMineAbort()` plays |
+| BookBot | ✓ | `ItemService.WriteBook(pages, title?)` |
+| DiscordPresence | ✓ | `DiscordPresenceService.SetPresence` |
 
 ## Biggest gaps (later)
 
-1. **Timer** (faster ticks): unlocks Timer and a faster Scaffold.
-2. **Packet mining** (PacketMine / SpeedMine).
-3. **Explosion damage** (for CrystalAura).
+1. **Filled-model Chams** (Chams are outlines for now).
+2. **EntityControl** (riding without a saddle).
+3. **Collisions / NoGhostBlocks**.

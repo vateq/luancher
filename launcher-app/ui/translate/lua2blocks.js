@@ -41,12 +41,14 @@
       this.procs = new Map();
       this.raw = 0;
       this.real = 0;
-      const meta = root.ScratchCode && root.ScratchCode.meta;
-      this.keys = meta ? new Set(meta.keys) : null;
-      this.colors = meta ? meta.colors : [];
+      const B = T.BLOCKS;
+      this.keys = B ? new Set(B.KEYS.map(k => k[1])) : null;
+      this.colors = B ? B.COLORS : [];
+      this.api = (B && B.apiIndex) || {};
       this.assigned = new Set();
       this.caseOwner = new Map();
       this.collectAssigned(this.ast.body);
+      this.aliases = this.findAliases(this.ast.body);
       this.ctx = [];
     }
 
@@ -72,6 +74,63 @@
         for (const k of Object.keys(n)) if (k !== 'loc' && k !== 'range' && n[k] && typeof n[k] === 'object') walk(n[k]);
       };
       walk(body);
+    }
+    findAliases(body) {
+      const out = new Map();
+      for (const st of body) {
+        if (st.type === 'LocalStatement' && st.variables.length === 1 && st.init.length === 1) {
+          const p = this.path(st.init[0]);
+          if (p && /^Services\.\w+$/.test(p)) out.set(st.variables[0].name, p);
+        }
+      }
+      const sets = new Map();
+      const walk = n => {
+        if (!n || typeof n !== 'object') return;
+        if (Array.isArray(n)) { n.forEach(walk); return; }
+        if (n.type === 'LocalStatement' || n.type === 'AssignmentStatement') {
+          n.variables.forEach(v => v.type === 'Identifier' && sets.set(v.name, (sets.get(v.name) || 0) + 1));
+        }
+        if (n.type === 'FunctionDeclaration') n.parameters.forEach(v => v.type === 'Identifier' && sets.set(v.name, (sets.get(v.name) || 0) + 2));
+        if (n.type === 'ForNumericStatement') sets.set(n.variable.name, 2);
+        if (n.type === 'ForGenericStatement') n.variables.forEach(v => sets.set(v.name, 2));
+        for (const k of Object.keys(n)) if (k !== 'loc' && k !== 'range' && n[k] && typeof n[k] === 'object') walk(n[k]);
+      };
+      walk(body);
+      for (const name of [...out.keys()]) if (sets.get(name) !== 1) out.delete(name);
+      return out;
+    }
+    // "ps.X" -> "Services.PlayerService.X" for the aliases above
+    apiPath(n) {
+      const p = this.dot(n);
+      if (!p) return null;
+      const i = p.indexOf('.');
+      if (i > 0 && this.aliases.has(p.slice(0, i))) return this.aliases.get(p.slice(0, i)) + p.slice(i);
+      return p;
+    }
+    apiInfo(c) {
+      const p = this.apiPath(c.base);
+      const info = p && this.api[p];
+      return info && info.kind !== 'event' ? info : null;
+    }
+    // a block for a service function (any of the 479), or null when the arguments do not fit
+    svcBlock(info, c) {
+      const a = this.args(c);
+      const rest = info.params.length && info.params[info.params.length - 1].rest;
+      if (a.length > info.params.length && !rest) return null;
+      const inputs = {};
+      for (let i = 0; i < info.params.length; i++) {
+        const p = info.params[i];
+        if (p.rest) {
+          if (a.length > i) {
+            if (a.length - i > 1) return null;
+            inputs[p.name] = { block: this.expr(a[i]) };
+          }
+          break;
+        }
+        if (a[i]) inputs[p.name] = { block: this.expr(a[i]) };
+        else if (!p.optional) return null;
+      }
+      return this.B(info.type, null, inputs);
     }
     isVar(name) {
       if (!this.assigned.has(name) || RESERVED.has(name) || this.procs.has(name)) return false;
@@ -162,6 +221,11 @@
       const flush = () => { if (loose.length) { tops.push(this.chain(loose)); loose = []; } };
       for (const st of this.ast.body) {
         const cm = this.comments_(st.range[0]);
+        if (st.type === 'LocalStatement' && !st.init.length && st.variables.every(v => this.isVar(v.name))) {
+          st.variables.forEach(v => this.varField(v.name));
+          loose.push(...cm);
+          continue;
+        }
         const hat = this.hat(st) || this.procDef(st);
         if (hat) { loose.push(...cm); flush(); tops.push(hat); continue; }
         loose.push(...cm, ...[].concat(this.stmt(st, false)));
@@ -256,6 +320,9 @@
       if (pm && fn0) return done('lc_on_player', { WHAT: pm[1] }, null, this.hatBody(fn0, ['player']));
       const me = p && p.match(/^Services\.PlayerService\.(On\w+)\.Connect$/);
       if (me && ME[me[1]] && fn0) return done('lc_on_me', { WHAT: me[1] }, null, this.hatBody(fn0, ['thing', 'event']));
+      const ev = this.apiPath(call.base);
+      const info = ev && /\.Connect$/.test(ev) && this.api[ev.replace(/\.Connect$/, '')];
+      if (info && info.kind === 'event' && fn0 && a.length === 1) return done(info.type, null, null, this.hatBody(fn0, info.params));
       return null;
     }
 
@@ -413,6 +480,12 @@
       const tm = p && p.match(/^Services\.PlayerService\.(\w+)$/);
       if (tm && TOGGLES.includes(tm[1]) && a.length === 1 && a[0].type === 'BooleanLiteral') return S('lc_toggle', { WHAT: tm[1], ON: String(a[0].value) });
       if (c.base.type === 'Identifier' && this.procs.has(c.base.name)) return this.procCall(c, false);
+      const info = this.apiInfo(c);
+      if (info) {
+        const b = this.svcBlock(info, c);
+        if (b && info.kind === 'value') return this.B('lc_call', null, { VALUE: { block: b } });
+        return b;
+      }
       return null;
     }
     procCall(c, value) {
@@ -545,6 +618,8 @@
       if (t === 'tostring(message or "")') return this.B('lc_chat_message');
       if (p === 'tostring' && a.length === 1) return this.B('text_join', null, { ADD0: { block: E(a[0]) } }, { itemCount: 1 });
       if (n.base.type === 'Identifier' && this.procs.has(n.base.name) && this.procs.get(n.base.name).returns) return this.procCall(n, true);
+      const info = this.apiInfo(n);
+      if (info && info.kind === 'value') return this.svcBlock(info, n);
       return null;
     }
     // (Services.PlayerService.GetHealth() or 0), (... == true), and the function shapes of the block generator
@@ -583,7 +658,7 @@
 
   // parenthesised "X or 0" and "X == true" come back from luaparse without the parentheses, so they are handled above
   T.luaToBlocks = function (src) {
-    const r = new Lua2Blocks(T.cleanBlocksLua ? T.cleanBlocksLua(src) : src).run();
+    const r = new Lua2Blocks(T.cleanBlocksLua ? T.cleanBlocksLua(src, true) : src).run();
     return r;
   };
 })(typeof window !== 'undefined' ? window : globalThis);

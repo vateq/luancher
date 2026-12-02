@@ -25,6 +25,7 @@ public final class PacketHooks {
     }
 
     public static boolean onOutgoing(Packet<?> p) {
+        ChatMessages.onOutgoing(p);
         boolean raw = PacketSpy.RAW.get();
         String n = name(p);
         boolean blocked = !raw && BLOCK_OUT.contains(n);
@@ -47,6 +48,7 @@ public final class PacketHooks {
     }
 
     public static boolean onIncoming(Packet<?> p) {
+        ChatMessages.onIncoming(p);
         String n = name(p);
         Events.seen(p);
         boolean blocked = BLOCK_IN.contains(n);

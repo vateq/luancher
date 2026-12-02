@@ -286,17 +286,19 @@ Pathing.Mine(Enum.Blocks.Iron_Ore, 5)
 
 ## 4b. Addons: ScratchCode (blocks) and PyCode (Python)
 
+Step-by-step guides: [blocks.md](blocks.md) (ScratchCode) and [python.md](python.md) (PyCode).
+
 Addons change how you write scripts. Turn them on per instance in the launcher's **Addons** tab; the choice is saved in
 `<instance>/config/luancher-addons.json` (`{"scratchcode": true, "pycode": true}`) and the game reads it too, so no restart
 is needed.
 
 ### Switching language: mBlock, mLua, mPy
 
-The top right of the launcher's script editor has three buttons: **mBlock** (ScratchCode blocks), **mLua** (Lua) and
+The top right of the script editor (in the launcher and in the game's script panel) has three buttons: **mBlock** (ScratchCode blocks), **mLua** (Lua) and
 **mPy** (Python). Pick another one and the open script is translated to that language at once: the file gets the new
 ending (`aura.lua` → `aura.py` → `aura.blocks.lua`), the editor changes to fit (Python colours, 4-space indents and `#`
-comments, or the block canvas), and the old file goes to the Recycle Bin. If the addon for the new language is off, the
-launcher asks to turn it on first.
+comments, or the block canvas), and the old file goes to the Recycle Bin (in game: to `scripts/.old`). If the addon for
+the new language is off, the launcher asks to turn it on first.
 
 The translation writes code the way a person would, not word for word:
 

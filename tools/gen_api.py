@@ -360,6 +360,8 @@ def main():
     n_fn = sum(1 for s in services.values() for it in s['items'] if it[0] == 'fn')
     print('services:', len(services), 'functions:', n_fn, 'methods:', sum(len(v) for v in methods.values()),
           'enums:', len(enum_types), 'completions:', completions.count('\n'))
+    import gen_blocks
+    gen_blocks.main()
 
 
 if __name__ == '__main__':

@@ -28,10 +28,9 @@ import java.util.regex.Pattern;
  * F5 / Ctrl+Enter save and run, undo/redo, selection, comment toggling, auto-indent, and the script's output.
  * Drawn inside the rectangle given by {@link #setBounds}.
  */
-final class CodeEditor {
+final class CodeEditor extends ScriptTab {
     private final Minecraft mc = Minecraft.getInstance();
     private final Font font = mc.font;
-    String fileName;
     private int x0, y0, width, height;
     private final List<StringBuilder> lines = new ArrayList<>();
     private int cl, cc;           // caret line/column
@@ -65,12 +64,26 @@ final class CodeEditor {
     private static final int TOP = 20, PAD = 4, GUTTER = 30;
     private static final Set<String> KEYWORDS = Set.of("and", "break", "do", "else", "elseif", "end", "false", "for", "function",
         "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while");
+    private static final Set<String> PY_KEYWORDS = Set.of("and", "as", "assert", "break", "class", "continue", "def", "del", "elif",
+        "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass",
+        "raise", "return", "try", "while", "with", "yield", "True", "False", "None");
+    private static final Set<String> PY_BUILTINS = Set.of("Services", "Enum", "game", "wait", "print", "len", "range", "str", "int",
+        "float", "bool", "list", "dict", "set", "tuple", "min", "max", "sum", "abs", "round", "sorted", "enumerate", "zip", "any", "all",
+        "isinstance", "type", "super", "self", "map", "filter", "reversed", "Color3", "Vector3", "UDim2", "math", "random", "time");
     private static final Set<String> GLOBALS = Set.of("Services", "Enum", "UDim2", "UDim", "Color3", "Vector3", "Vector2",
         "game", "wait", "spawn", "print", "warn", "on", "once", "script", "ticks", "waitTicks", "pcall",
         "tostring", "tonumber", "pairs", "ipairs", "type", "math", "string", "table", "os", "select", "error", "assert", "unpack");
 
     CodeEditor(String relName) {
         this.fileName = relName;
+        reload(relName);
+    }
+
+    /** Python file: Python colors, 4-space indents and # comments. */
+    private boolean py() { return fileName.toLowerCase(Locale.ROOT).endsWith(".py"); }
+
+    private void reload(String relName) {
+        lines.clear();
         String text;
         Path file = ScriptManager.scriptsDir().resolve(relName);
         if (Files.exists(file)) {
@@ -88,7 +101,21 @@ final class CodeEditor {
         if (lines.isEmpty()) lines.add(new StringBuilder());
     }
 
+    @Override
+    String code() { return text(); }
+
     static String template(String name) {
+        if (name.toLowerCase(Locale.ROOT).endsWith(".py")) {
+            return "# " + name + "\n"
+                + "ps = Services.PlayerService\n\n"
+                + "def fast():\n"
+                + "    ps.SetSpeed(2)\n"
+                + "    print(\"Fast!\")\n\n"
+                + "def normal():\n"
+                + "    ps.SetSpeed(1)\n"
+                + "    print(\"Normal\")\n\n"
+                + "Services.BindService.CreateBind(bind=Enum.KeyCode.G, bindtype=Enum.BindType.Toggle, bindstart=fast, bindend=normal)\n";
+        }
         return "-- " + name + "\n"
             + "local ps = Services.PlayerService\n\n"
             + "Services.BindService.CreateBind({\n"
@@ -296,6 +323,7 @@ final class CodeEditor {
 
     /** Draws one line with Lua syntax colors. Returns whether a --[[ block comment continues to the next line. */
     private boolean drawLine(GuiGraphicsExtractor g, String line, int x, int y, float s, boolean inBlock) {
+        if (py()) { drawLinePy(g, line, x, y, s); return false; }
         int i = 0, n = line.length();
         float px = x;
         while (i < n) {
@@ -345,7 +373,58 @@ final class CodeEditor {
         return inBlock;
     }
 
+    private void drawLinePy(GuiGraphicsExtractor g, String line, int x, int y, float s) {
+        int i = 0, n = line.length();
+        float px = x;
+        while (i < n) {
+            int start = i;
+            int color;
+            char c = line.charAt(i);
+            boolean prefixed = (c == 'f' || c == 'r' || c == 'b' || c == 'F' || c == 'R') && i + 1 < n && (line.charAt(i + 1) == '"' || line.charAt(i + 1) == '\'');
+            if (c == '#') {
+                i = n;
+                color = 0xFF6A7387;
+            } else if (c == '"' || c == '\'' || prefixed) {
+                if (prefixed) i++;
+                char q = line.charAt(i);
+                boolean triple = line.startsWith(String.valueOf(q).repeat(3), i);
+                i += triple ? 3 : 1;
+                while (i < n) {
+                    if (line.charAt(i) == '\\') { i += 2; continue; }
+                    if (triple ? line.startsWith(String.valueOf(q).repeat(3), i) : line.charAt(i) == q) { i += triple ? 3 : 1; break; }
+                    i++;
+                }
+                i = Math.min(n, i);
+                color = 0xFFE6C07B;
+            } else if (Character.isDigit(c)) {
+                while (i < n && (Character.isLetterOrDigit(line.charAt(i)) || line.charAt(i) == '.')) i++;
+                color = 0xFFD19A66;
+            } else if (c == '@') {
+                i++;
+                while (i < n && (Character.isLetterOrDigit(line.charAt(i)) || line.charAt(i) == '_' || line.charAt(i) == '.')) i++;
+                color = 0xFF56B6C2;
+            } else if (Character.isLetter(c) || c == '_') {
+                while (i < n && (Character.isLetterOrDigit(line.charAt(i)) || line.charAt(i) == '_')) i++;
+                String w = line.substring(start, i);
+                boolean afterDot = start > 0 && line.charAt(start - 1) == '.';
+                boolean call = i < n && line.charAt(i) == '(';
+                if (PY_KEYWORDS.contains(w)) color = 0xFFC678DD;
+                else if (!afterDot && PY_BUILTINS.contains(w)) color = 0xFF56B6C2;
+                else if (call) color = 0xFF61AFEF;
+                else if (afterDot && Character.isUpperCase(w.charAt(0))) color = 0xFF98C379;
+                else color = 0xFFE8EBF2;
+            } else {
+                i++;
+                color = 0xFFB0B7C6;
+            }
+            String part = line.substring(start, i);
+            drawScaled(g, part, px, y, color, s);
+            px += Ui.codeWidth(font, part) * s;
+        }
+    }
+
     private boolean blockCommentBefore(int line) {
+        if (py()) return false;
         boolean in = false;
         for (int i = 0; i < line && i < lines.size(); i++) {
             String s = lines.get(i).toString();
@@ -539,9 +618,19 @@ final class CodeEditor {
         return s.substring(0, i);
     }
 
-    private String tab() { return " ".repeat(ClientConfig.get().editorTabSize); }
+    private String tab() { return py() ? "    " : " ".repeat(ClientConfig.get().editorTabSize); }
 
     private void newline() {
+        if (py()) {
+            String cur = lines.get(cl).toString();
+            String before = cur.substring(0, cc);
+            String indent = indentOf(cur);
+            String t = before.replaceAll("\\s+#.*$", "").trim();
+            if (t.endsWith(":")) indent += tab();
+            else if (t.matches("^(return|pass|break|continue|raise)\\b.*") && indent.length() >= 4) indent = indent.substring(4);
+            insert("\n" + indent);
+            return;
+        }
         String cur = lines.get(cl).toString();
         String before = cur.substring(0, cc).trim();
         String indent = indentOf(cur);
@@ -578,15 +667,16 @@ final class CodeEditor {
     private void toggleComment() {
         int[] s = selection();
         int from = s == null ? cl : s[0], to = s == null ? cl : s[2];
+        String mark = py() ? "#" : "--";
         boolean allCommented = true;
-        for (int i = from; i <= to; i++) if (!lines.get(i).toString().trim().startsWith("--") && !lines.get(i).toString().isBlank()) allCommented = false;
+        for (int i = from; i <= to; i++) if (!lines.get(i).toString().trim().startsWith(mark) && !lines.get(i).toString().isBlank()) allCommented = false;
         for (int i = from; i <= to; i++) {
             StringBuilder l = lines.get(i);
             String ind = indentOf(l.toString());
             if (allCommented) {
-                int idx = l.indexOf("--");
-                if (idx >= 0) l.delete(idx, idx + (l.length() > idx + 2 && l.charAt(idx + 2) == ' ' ? 3 : 2));
-            } else if (!l.toString().isBlank()) l.insert(ind.length(), "-- ");
+                int idx = l.indexOf(mark);
+                if (idx >= 0) l.delete(idx, idx + mark.length() + (l.length() > idx + mark.length() && l.charAt(idx + mark.length()) == ' ' ? 1 : 0));
+            } else if (!l.toString().isBlank()) l.insert(ind.length(), mark + " ");
         }
         cc = Math.min(cc, lines.get(cl).length());
         modified = true;
@@ -615,6 +705,7 @@ final class CodeEditor {
 
     // ------------------------------------------------------------------ save / run
 
+    @Override
     boolean save() {
         try {
             Path file = ScriptManager.scriptsDir().resolve(fileName);
@@ -630,6 +721,7 @@ final class CodeEditor {
         }
     }
 
+    @Override
     void run() {
         if (!save()) return;
         LuaScript s = ScriptManager.execute(fileName);

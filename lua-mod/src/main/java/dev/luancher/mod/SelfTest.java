@@ -22,7 +22,7 @@ final class SelfTest {
             case 165 -> shot(mc, "ui-click");
             case 180 -> ScriptsScreen.openFile("test_api.lua");
             case 190 -> {
-                if (mc.gui.screen() instanceof ScriptsScreen p && p.testEditor() != null) p.testEditor().typeForTest("\nlocal x = Services.Pl");
+                if (mc.gui.screen() instanceof ScriptsScreen p && p.testEditor() instanceof CodeEditor ce) ce.typeForTest("\nlocal x = Services.Pl");
                 LuaLog.info("selftest", "Text input (SDL text input): " + textInputOn(mc));
             }
             case 215 -> shot(mc, "editor");
@@ -50,7 +50,37 @@ final class SelfTest {
             case 360 -> shot(mc, "panel");
             case 380 -> mc.gui.setScreen(new ConsoleScreen(null));
             case 400 -> shot(mc, "console");
-            case 420 -> { mc.gui.setScreen(null); ScriptManager.broadcast("selftest_done"); }
+            case 420 -> {
+                try {
+                    java.nio.file.Files.writeString(ScriptManager.scriptsDir().resolve("tr_test.lua"),
+                        "local n = 0\nfor i = 1, 3 do\n  n = n + i\nend\nprint(\"sum \" .. n)\n");
+                } catch (Exception e) { LuaLog.warn("selftest", "write: " + e); }
+                ScriptManager.refresh();
+                ScriptsScreen.openFile("tr_test.lua");
+            }
+            case 430 -> { if (mc.gui.screen() instanceof ScriptsScreen p) { double[] c = p.testLangCenter(2); if (c != null) realClick(mc, c[0], c[1]); } }
+            case 500 -> {
+                if (mc.gui.screen() instanceof ScriptsScreen p) {
+                    LuaLog.info("selftest", "Language switch to Python: tab " + (p.testEditor() == null ? "none" : p.testEditor().fileName));
+                    shot(mc, "lang-python");
+                    double[] c = p.testLangCenter(0);
+                    if (c != null) realClick(mc, c[0], c[1]);
+                }
+            }
+            case 580 -> {
+                if (mc.gui.screen() instanceof ScriptsScreen p) {
+                    LuaLog.info("selftest", "Language switch to blocks: tab " + (p.testEditor() == null ? "none" : p.testEditor().fileName));
+                    shot(mc, "lang-blocks");
+                    double[] c = p.testLangCenter(1);
+                    if (c != null) realClick(mc, c[0], c[1]);
+                }
+            }
+            case 650 -> {
+                if (mc.gui.screen() instanceof ScriptsScreen p) LuaLog.info("selftest", "Language switch to Lua: tab "
+                    + (p.testEditor() == null ? "none" : p.testEditor().fileName + " | " + p.testEditor().code().replace("\n", " / ")));
+                shot(mc, "lang-lua");
+            }
+            case 670 -> { mc.gui.setScreen(null); ScriptManager.broadcast("selftest_done"); }
             default -> { }
         }
     }

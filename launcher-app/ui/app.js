@@ -21,13 +21,18 @@ const logLines = [];
 const MAX_LOG = 5000;
 
 // ---------------------------------------------------------------- helpers
-function toast(message, isError = false) {
+function toast(message, isError = false, action = null) {
   const t = $('toast');
   t.textContent = message;
-  t.className = 'toast' + (isError ? ' error' : '');
+  t.className = 'toast' + (isError ? ' error' : '') + (action ? ' with-action' : '');
+  if (action) {
+    const b = el('button', 'toast-action', action.label);
+    b.onclick = () => { t.hidden = true; action.run(); };
+    t.appendChild(b);
+  }
   t.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { t.hidden = true; }, isError ? 6000 : 2800);
+  toast.timer = setTimeout(() => { t.hidden = true; }, action ? 12000 : isError ? 6000 : 2800);
 }
 
 const errText = err => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -39,9 +44,10 @@ async function call(fn, ...args) {
  * Modal form. fields: [{name, label, type: 'text' | 'select', value, options: [{value, label}], note(fn)}]
  * Resolves with {name: value} or null.
  */
-function dialog({ title, text = '', fields, ok = 'OK', validate }) {
+function dialog({ title, text = '', fields, ok = 'OK', validate, content = null, wide = false }) {
   return new Promise(resolve => {
     const modal = $('modal');
+    $('modalForm').classList.toggle('preview', wide);
     $('modalTitle').textContent = title;
     $('modalText').textContent = text;
     $('modalText').hidden = !text;
@@ -74,6 +80,7 @@ function dialog({ title, text = '', fields, ok = 'OK', validate }) {
       }
       box.appendChild(label);
     }
+    if (content) box.appendChild(content);
     modal.hidden = false;
     const first = box.querySelector('input,select');
     setTimeout(() => { first && first.focus(); first && first.select && first.select(); }, 30);
@@ -380,6 +387,7 @@ const editor = new window.LuaEditor({
     if (!script.name) return;
     if (!script.dirty) { script.dirty = true; markDirty(); }
     $('savedHint').textContent = '';
+    checkSyntaxSoon();
   },
   onRun: () => runScript(),
 });
@@ -416,6 +424,33 @@ async function loadScripts() {
   if (!files.length) ul.appendChild(el('li', 'folder', current.luaSupported ? 'No scripts yet' : 'Lua needs ' + state.luaVersion));
   if (script.name && !files.some(f => f.name === script.name)) closeEditor();
 }
+// ---------------------------------------------------------------- live syntax check (Lua with luaparse, Python with the translator's parser)
+let syntaxTimer = null;
+function checkSyntaxSoon(delay = 450) {
+  clearTimeout(syntaxTimer);
+  syntaxTimer = setTimeout(checkSyntax, delay);
+}
+function checkSyntax() {
+  const box = $('syntaxStatus');
+  const lang = script.name && !script.blocks ? langOf(script.name) : null;
+  if (!lang || !editor.value.trim()) { box.hidden = true; editor.setError(0); return; }
+  let line = 0, msg = '';
+  try {
+    if (lang === 'python') window.CodeTranslate.pyToLua(editor.value);
+    else window.luaparse.parse(editor.value, { luaVersion: '5.1' });
+  } catch (err) {
+    const text = errText(err);
+    const m = text.match(/^\[(\d+):(\d+)\]\s*(.*)$/) || text.match(/^Python line (\d+):\s*(.*)$/);
+    if (m) { line = Number(m[1]); msg = m[3] !== undefined ? m[3] : m[2]; } else msg = text;
+  }
+  box.hidden = false;
+  box.className = 'syntax-status ' + (msg ? 'bad' : 'ok');
+  box.textContent = msg ? (line ? `Line ${line}: ` : '') + msg : '✓ No syntax errors';
+  box.title = msg ? 'Click to go to the line' : (lang === 'python' ? 'Python' : 'Lua 5.1') + ' syntax is fine';
+  box.onclick = line ? () => editor.gotoLine(line) : null;
+  editor.setError(line, msg);
+}
+
 function markDirty() {
   document.querySelectorAll('#scriptList li').forEach(li => li.classList.toggle('dirty', li.dataset.name === script.name && script.dirty));
 }
@@ -435,6 +470,7 @@ function closeEditor() {
   script = { name: null, dirty: false };
   editor.value = '';
   editor.disabled = true;
+  checkSyntaxSoon(0);
   $('editorName').textContent = 'Choose a script';
   $('savedHint').textContent = '';
   updateEditorButtons();
@@ -454,6 +490,7 @@ async function openScript(name) {
     script.dirty = false;
   }
   editor.measureChar();
+  checkSyntaxSoon(0);
   $('editorName').textContent = name;
   $('savedHint').textContent = '';
   updateEditorButtons();
@@ -614,12 +651,14 @@ async function switchLanguage(to) {
   if (to === 'blocks' && !(await ensureAddon('scratchcode', 'ScratchCode'))) return;
   if (to === 'python' && !(await ensureAddon('pycode', 'PyCode'))) return;
   const T = window.CodeTranslate;
+  if (from === 'blocks') oldBlocksText = window.ScratchCode.serialize(script.name);
   // the code as it is now in the editor, as Lua (blocks and Python first become Lua)
   let text, raw = 0;
   try {
-    const lua = from === 'blocks' ? T.cleanBlocksLua(window.ScratchCode.toLua(script.name)) : from === 'python' ? T.pyToLua(editor.value) : editor.value;
+    const full = from === 'blocks' ? window.ScratchCode.toLua(script.name) : null;
+    const lua = from === 'blocks' ? T.cleanBlocksLua(full) : from === 'python' ? T.pyToLua(editor.value) : editor.value;
     if (to === 'lua') text = lua;
-    else if (to === 'python') text = T.luaToPy(lua);
+    else if (to === 'python') text = T.luaToPy(full || lua);  // the whole blocks text: luaToPy drops the 'local a, b' line itself
     else {
       const r = T.luaToBlocks(lua);
       raw = r.raw;
@@ -639,8 +678,21 @@ async function switchLanguage(to) {
     if (to === 'blocks') { setBlockMode(Boolean(script.blocks)); if (script.blocks) await openScript(script.name); }
     return;
   }
-  if (to === 'blocks') text = window.ScratchCode.serialize(file);
   const old = script.name;
+  const oldText = from === 'blocks' ? oldBlocksText : editor.value;
+  if (to === 'blocks') text = window.ScratchCode.serialize(file);
+  // look before changing: the old code next to the new one
+  const shown = to === 'blocks' ? T.cleanBlocksLua(text) : text;
+  const ok = await dialog({
+    title: `Translate to ${LANG_NAME[to]}?`, wide: true, ok: 'Change',
+    text: `${old} becomes ${file}. The old file goes to the Recycle Bin, and "Undo" brings it back.`
+      + (to === 'blocks' ? ` Right: the Lua the blocks make${raw ? ` (${raw} part${raw === 1 ? '' : 's'} stay as Lua code blocks)` : ''}.` : ''),
+    fields: [], content: previewPanes(old, from, oldText, file, to, shown),
+  });
+  if (!ok) {
+    if (to === 'blocks') setBlockMode(false);
+    return;
+  }
   $('langSwitch').classList.add('busy');
   try {
     await call(api.writeScript, current.id, file, text);
@@ -649,7 +701,33 @@ async function switchLanguage(to) {
     await loadScripts();
     await openScript(file);
   } finally { $('langSwitch').classList.remove('busy'); }
-  toast(`Translated to ${LANG_NAME[to]}: ${file}` + (raw ? ` (${raw} part${raw === 1 ? '' : 's'} stayed as Lua code blocks)` : '') + `. The old ${old} is in the Recycle Bin`);
+  toast(`Translated to ${LANG_NAME[to]}: ${file}. The old ${old} is in the Recycle Bin`, false, {
+    label: 'Undo',
+    run: async () => {
+      await call(api.writeScript, current.id, old, oldText);
+      if (file !== old) await call(api.deleteScript, current.id, file);
+      script.dirty = false;
+      await loadScripts();
+      await openScript(old);
+      toast(`Back to ${old}`);
+    },
+  });
+}
+let oldBlocksText = '';
+
+function previewPanes(oldName, from, oldText, newName, to, newText) {
+  const pane = (name, lang, code) => {
+    const box = el('div', 'tr-pane');
+    box.appendChild(el('div', 'tr-name', name));
+    const pre = el('pre', 'tr-code');
+    const light = lang === 'python' ? window.highlightPy : window.highlightLua;
+    pre.innerHTML = light ? light(code) : code.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    box.appendChild(pre);
+    return box;
+  };
+  const wrap = el('div', 'tr-preview');
+  wrap.append(pane(oldName, from, from === 'blocks' ? window.CodeTranslate.cleanBlocksLua(oldText) : oldText), pane(newName, to, newText));
+  return wrap;
 }
 document.querySelectorAll('#langSwitch button').forEach(b => { b.onclick = () => switchLanguage(b.dataset.lang); });
 

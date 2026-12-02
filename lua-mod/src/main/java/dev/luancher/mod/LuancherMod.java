@@ -41,18 +41,20 @@ public final class LuancherMod implements ClientModInitializer {
             while (stopAll.consumeClick()) ScriptManager.reset();
             ScriptManager.tick(mc);
             ServicesApi.tick(mc);
+            Swarm.tick();
             SelfTest.tick(mc);
         });
 
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-            if (!overlay) ScriptManager.broadcast("chat", message.getString(), "system");
+            if (!overlay) ScriptManager.broadcast("chat", message.getString(), "system", ChatMessages.describe(message, "system", 0));
         });
         ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) ->
-            ScriptManager.broadcast("chat", message.getString(), sender == null ? "" : sender.name()));
+            ScriptManager.broadcast("chat", message.getString(), sender == null ? "" : sender.name(), ChatMessages.describe(message, "player", 0)));
         ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) -> ScriptManager.broadcast("join"));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
             Controls.releaseAll();
             ServicesApi.onLeave();
+            ChatMessages.onLeave();
             ScriptManager.broadcast("leave");
         });
 

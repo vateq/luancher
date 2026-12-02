@@ -541,3 +541,18 @@ input[type=range] { accent-color: var(--accent); }
 .blocklyTreeRow { border-radius: 6px; margin: 1px 6px !important; height: 30px !important; line-height: 30px !important; }
 .blocklyTreeLabel { font-family: "Segoe UI", system-ui, sans-serif !important; font-size: 13px !important; }
 .blocklyWidgetDiv .blocklyMenu, .blocklyDropDownDiv { font-family: "Segoe UI", system-ui, sans-serif; }
+
+/* language switch: preview and Undo */
+.modal-box.preview { width: min(1100px, 92vw); }
+.tr-preview { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tr-pane { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tr-name { font-size: 12px; color: var(--muted); }
+.tr-code { margin: 0; height: min(58vh, 520px); overflow: auto; background: #0f1218; border: 1px solid var(--border-2); border-radius: 8px;
+  padding: 10px; font: 12px/1.45 Consolas, 'Cascadia Mono', monospace; white-space: pre; color: #d7dbe6; }
+.toast.with-action { display: flex; align-items: center; gap: 14px; }
+.toast-action { background: var(--accent); color: #08110c; border: 0; border-radius: 7px; padding: 5px 12px; font-weight: 600; cursor: pointer; }
+/* live syntax check */
+.syntax-status { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46%; cursor: default; }
+.syntax-status.ok { color: var(--accent); }
+.syntax-status.bad { color: var(--danger); cursor: pointer; }
+.gutter-err { color: #fff; background: var(--danger); border-radius: 3px; padding: 0 3px; }

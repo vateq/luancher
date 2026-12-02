@@ -13,6 +13,11 @@ final class CameraMods {
 
     static volatile boolean freecam, freelook, noHurtCam, noBob, clip;
     static volatile double freecamSpeed = 1;
+    // Freecam options (CameraService.SetFreecam(true, {...})): the crosshair targets from the camera, the player turns
+    // to what the camera targets, the mouse wheel changes the speed, and freecam turns off on damage / death.
+    static volatile boolean freecamRotate = true, freecamToggleOnDamage, freecamToggleOnDeath = true;
+    static volatile double freecamScroll = 0.25;
+    private static int lastHurt;
     static volatile double zoom = 1, distance = -1;
     static volatile LuaScript owner;
     // freecam position (this tick and last tick, for smooth movement) and the free yaw/pitch
@@ -49,6 +54,20 @@ final class CameraMods {
     static void tick(Minecraft mc) {
         if (!freecam) return;
         if (mc.player == null) { freecam = false; return; }
+        var pl = mc.player;
+        if (freecamToggleOnDeath && pl.isDeadOrDying()) { freecam = false; return; }
+        if (freecamToggleOnDamage && pl.hurtTime > 0 && lastHurt == 0) { freecam = false; lastHurt = pl.hurtTime; return; }
+        lastHurt = pl.hurtTime;
+        if (freecamRotate && mc.hitResult != null && mc.hitResult.getType() != net.minecraft.world.phys.HitResult.Type.MISS) {
+            // the player looks at what the camera targets, so using and hitting it works like Meteor's "rotate"
+            Vec3 eye = pl.getEyePosition(), t = mc.hitResult.getLocation();
+            double dx = t.x - eye.x, dy = t.y - eye.y, dz = t.z - eye.z;
+            float ry = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
+            float rx = (float) -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+            pl.setYRot(ry);
+            pl.setXRot(Mth.clamp(rx, -90f, 90f));
+            pl.setYHeadRot(ry);
+        }
         ox = x; oy = y; oz = z;
         if (mc.gui.screen() != null) return;
         var o = mc.options;
@@ -64,6 +83,42 @@ final class CameraMods {
         y += (fy * f + u) * speed;
         z += (fz * f + sz * s) * speed;
     }
+
+    /** The mouse wheel in freecam changes the speed. True when it was used. */
+    static boolean scroll(double amount) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!freecam || freecamScroll <= 0 || mc.gui.screen() != null || amount == 0) return false;
+        freecamSpeed = Math.max(0.05, Math.min(10, freecamSpeed + Math.signum(amount) * freecamScroll * Math.max(0.2, freecamSpeed)));
+        return true;
+    }
+
+    /** The crosshair target seen from the free camera (blocks and entities), like the normal one from the eyes. */
+    static net.minecraft.world.phys.HitResult freecamPick(double blockRange, double entityRange, float partial) {
+        Minecraft mc = Minecraft.getInstance();
+        var pl = mc.player;
+        Vec3 from = freecamPos(partial);
+        Vec3 look = net.minecraft.world.entity.Entity.calculateViewVector(pitch, yaw);
+        double range = Math.max(blockRange, entityRange);
+        Vec3 to = from.add(look.scale(range));
+        net.minecraft.world.phys.HitResult block = mc.level.clip(new net.minecraft.world.level.ClipContext(from, to,
+            net.minecraft.world.level.ClipContext.Block.OUTLINE, net.minecraft.world.level.ClipContext.Fluid.NONE, pl));
+        double best = block.getLocation().distanceToSqr(from);
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(from, from).expandTowards(look.scale(range)).inflate(1);
+        var ent = net.minecraft.world.entity.projectile.ProjectileUtil.getEntityHitResult(pl, from, to, box,
+            e -> !e.isSpectator() && e.isPickable() && e != pl, best);
+        if (ent != null && ent.getLocation().distanceToSqr(from) < best) {
+            return ent.getLocation().distanceToSqr(from) > entityRange * entityRange ? miss(ent.getLocation(), from) : ent;
+        }
+        if (block.getType() != net.minecraft.world.phys.HitResult.Type.MISS && best > blockRange * blockRange) return miss(block.getLocation(), from);
+        return block;
+    }
+
+    private static net.minecraft.world.phys.HitResult miss(Vec3 at, Vec3 from) {
+        Vec3 d = from.subtract(at);
+        return net.minecraft.world.phys.BlockHitResult.miss(at, net.minecraft.core.Direction.getApproximateNearest(d.x, d.y, d.z), net.minecraft.core.BlockPos.containing(at));
+    }
+
+    static void setFreecamPosition(double nx, double ny, double nz) { x = ox = nx; y = oy = ny; z = oz = nz; }
 
     static Vec3 freecamPos(float partial) {
         return new Vec3(Mth.lerp(partial, ox, x), Mth.lerp(partial, oy, y), Mth.lerp(partial, oz, z));

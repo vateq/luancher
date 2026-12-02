@@ -685,13 +685,17 @@
   }
 
   // strip what the block editor adds (its header and the saved blocks) before translating
-  function cleanBlocksLua(src) {
-    return src.replace(/--\[==\[SCRATCHCODE[\s\S]*$/, '')
+  // the Lua of a block script without its header, and (dropLocals) without the "local a, b" line of the variables
+  function cleanBlocksLua(src, dropLocals) {
+    const blocks = /^-- .*: made with ScratchCode blocks/.test(src);
+    src = src.replace(/--\[==\[SCRATCHCODE[\s\S]*$/, '')
       .replace(/^-- .*: made with ScratchCode blocks.*\n-- Edit the blocks there.*\n\n?/, '')
       .replace(/^-- variables: .*\n/m, '');
+    if (blocks && dropLocals) src = src.replace(/^local [A-Za-z_][\w]*(, [A-Za-z_][\w]*)*\n/, '');
+    return src;
   }
 
-  T.luaToPy = function (src, opts) { return new Lua2Py(cleanBlocksLua(src), opts).run(); };
+  T.luaToPy = function (src, opts) { return new Lua2Py(cleanBlocksLua(src, true), opts).run(); };
   T.cleanBlocksLua = cleanBlocksLua;
   T.luaStrValue = luaStrValue;
   T.pyStr = pyStr;

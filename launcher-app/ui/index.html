@@ -168,6 +168,7 @@
             <div class="editor-head">
               <span class="editor-name"><svg><use href="#i-file"/></svg><span id="editorName">Choose a script</span></span>
               <div class="editor-actions">
+                <span class="syntax-status" id="syntaxStatus" hidden></span>
                 <span class="saved" id="savedHint"></span>
                 <button id="showLuaBtn" class="ghost-btn" hidden title="Show the Lua these blocks make"><svg><use href="#i-code"/></svg>Lua</button>
                 <button id="deleteScriptBtn" class="icon-btn" title="Move to Recycle Bin" disabled><svg><use href="#i-trash"/></svg></button>
@@ -352,6 +353,9 @@
   <script src="vendor/blockly/lua_compressed.js"></script>
   <script src="vendor/blockly/en.js"></script>
   <script src="vendor/luaparse/luaparse.js"></script>
+  <script src="translate/apiblocks.js"></script>
+  <script src="translate/blockdefs.js"></script>
+  <script src="translate/blockgen.js"></script>
   <script src="translate/lua2py.js"></script>
   <script src="translate/py2lua.js"></script>
   <script src="translate/lua2blocks.js"></script>

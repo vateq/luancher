@@ -348,9 +348,10 @@ Services.BindService.IsBound|(key) true when a bind of this script uses that key
 Services.BindService.WaitForKey|(timeout?) waits for the next key or mouse button you press and returns its Enum.KeyCode (or the key name); nil after timeout seconds. Handy for "press a key to set the bind".
 Services.Blocks|service
 Services.Blocks.GetBlock|(pos or x, y, z) Returns the block.
+Services.Blocks.PlaceBlock|(pos, options?) places the held block at pos, also in the air. Same options as block:Place().
 Services.Blocks.GetTargetBlock|() Returns the target block.
-Services.Blocks.GetBlocksInRadius|(radius?, filter?, limit) Returns the blocks in radius.
-Services.Blocks.FindBlocks|(block, radius?, limit?) FindBlocks(block or {blocks}, radius?, limit?): those blocks, nearest first. Up to 128 blocks away (loaded chunks), fast: parts of chunks without them are skipped.
+Services.Blocks.GetBlocksInRadius|(radius, filter?, limit?) filter is one block or a list of blocks.
+Services.Blocks.FindBlocks|(block, radius?, limit?) FindBlocks(block or {blocks}, radius?, limit?): those blocks, nearest first. As far as the render distance (loaded chunks), fast: parts of chunks without them are skipped.
 Services.Blocks.FindNearest|(block, radius?) Finds nearest (nil when there is none).
 Services.Blocks.ResetAllTransparency|() Resets all transparency.
 Services.Blocks.GetDeleted|() the blocks deleted with block:Delete() (client side), so they can be restored with :UnDelete().
@@ -383,7 +384,10 @@ Services.CameraService.IsMoving|() true when it is moving.
 Services.CameraService.SetPerspective|(p) Sets the perspective.
 Services.CameraService.SetFieldOfView|(f) Sets the field of view.
 Services.CameraService.GetInfo|() Returns the info.
-Services.CameraService.SetFreecam|(on?, speed) Freecam: the camera flies on its own (WASD, space/shift, sprint = faster), the player stays where it is.
+Services.CameraService.SetFreecam|(on?, opts) Freecam: the camera flies on its own (WASD, space/shift, sprint = faster), the player stays where it is. The crosshair targets from the camera, so you can break, place, use and hit what the camera looks at (the server still needs it to be in reach of the player). SetFreecam(true, 1.5) or SetFreecam(true, {Speed = 1, Rotate = true, ScrollSpeed = 0.25, ToggleOnDamage = false, ToggleOnDeath = true}).
+Services.CameraService.IsFreecam|() true when it is freecam.
+Services.CameraService.GetFreecamSpeed|() Returns the freecam speed.
+Services.CameraService.SetFreecamPosition|(pos, yaw?, pitch?) moves the free camera there, and turns it (freecam must be on).
 Services.CameraService.SetFreelook|(on) Freelook: look around (also in third person) without turning the player.
 Services.CameraService.SetZoom|(z?) Zoom: 1 = normal, 4 = four times closer. Does not touch the FOV setting.
 Services.CameraService.SetDistance|(8) third-person camera distance (nil = normal, 4). clip = true: goes through walls.
@@ -402,6 +406,7 @@ Services.ChatService.GetCommands|() Returns the commands.
 Services.ChatService.Show|(...) Shows it.
 Services.ChatService.ActionBar|(...) Action bar.
 Services.ChatService.RunCommand|(cmd) Run command.
+Services.ChatService.GetMessages|(100) the last 100 chat messages, oldest first (messages[#messages] is the newest). Each one: {Text, Source, Age, Interactions}. messages[1].Interactions[1].Click() clicks its first clickable part.
 Services.ChatService.MessageReceived|event: :Connect(function(...) end)
 Services.ChatService.IsChatting|() ChatService.IsChatting(): the chat (T or /) is open.
 Services.ChatService.GetChatText|() GetChatText(): the text typed in the open chat box, or nil when the chat is closed.
@@ -513,7 +518,11 @@ Services.GameService.GetMenuIds|() {main_menu = "Main menu", ...}: every id with
 Services.GameService.GetServer|() {InGame, Singleplayer, Address, Name, Dimension, Players}
 Services.GameService.ResetGame|() undoes what code changed (player mods, hitboxes, glow, xray, packet blocks...). The Reset button does this too.
 Services.GameService.CloseMenu|() closes the open menu (pause, chest, inventory...). Returns true if one was open.
+Services.GameService.AcceptResourcePack|() clicks "Yes" on the server's resource pack question (the game downloads and loads it). AcceptResourcePack(false): tells the server the pack was accepted and loaded, without downloading it. Returns true when there was a pack to accept.
+Services.GameService.GetResourcePackRequests|() packs the server asked for that got no answer yet: {{Url, Hash, Required, Id}, ...}
 Services.GameService.OnMenuChange|event: :Connect(function(...) end)
+Services.GameService.OnResourcePackRequest|event: :Connect(function(...) end)
+Services.GameService.OnResourcePackAcceptSuccess|event: :Connect(function(...) end)
 Services.GameService.OnGameJoin|event: :Connect(function(...) end)
 Services.GameService.OnGameLeave|event: :Connect(function(...) end)
 Services.GameService.Leave|() GameService: joining and leaving worlds and servers. Leave(): leaves the world or server (to the main menu). Returns false when you are not in one.
@@ -609,6 +618,7 @@ Services.InventoryService.GetSelectedSlot|() Returns the selected slot.
 Services.InventoryService.EquipItem|(q, hotbarSlot) finds an item, moves it to the hotbar if needed and selects it.
 Services.InventoryService.SlotClick|(slot, clickType) InventoryService.SlotClick(slot, clickType?): clicks a slot of the open menu (chest, furnace, your inventory...). clickType: Enum.InventoryClickType.M1 (default), M2, ShiftM1, ShiftM2, Middle, Drop, DropAll, DoubleClick, Key1-Key9 (swap with that hotbar slot), Offhand; or its name as a string ("ShiftM1"). slot -1 = outside the window.
 Services.ItemService|service
+Services.ItemService.WriteBook|(pages, title?) writes the book and quill in your hand ({"page 1", "page 2", ...}, up to 100 pages of 1024 characters). With a title (up to 32 characters) the book is signed. Returns the number of pages.
 Services.ItemService.GetItem|(slot) Returns the item.
 Services.ItemService.GetHeldItem|() Returns the held item.
 Services.ItemService.FindItems|(q) Finds items (nil when there is none).
@@ -694,6 +704,13 @@ Services.PlayerService.SetNoFall|(on) true / number turns it on, false / nil tur
 Services.PlayerService.SetCriticals|(on) SetCriticals(true): every attack packet you send (clicks, KillAura, Entity:Attack) is preceded by two tiny position packets, so the server counts the hit as a critical while you stand on the ground.
 Services.PlayerService.SetAutoSprint|(on) true / number turns it on, false / nil turns it off
 Services.PlayerService.SetFastPlace|(on) SetFastPlace(true): holding right click places blocks / uses items every tick, without the normal 4-tick wait.
+Services.PlayerService.SetKnockback|(h, v) scales the knockback the server gives you (hits, explosions). 0, 0 = none, nil = normal.
+Services.PlayerService.SetNoSlow|(on) SetNoSlow(true): eating, bows, shields, soul sand, honey, cobwebs and berry bushes do not slow you down.
+Services.PlayerService.SetSlippy|(0.98) every block is that slippery (ice 0.98, blue ice 0.989, normal 0.6). nil = normal.
+Services.PlayerService.GetVehicle|() what you ride {Id, Type, Position, Velocity, OnGround, Yaw}, or nil.
+Services.PlayerService.SetVehicleVelocity|(Vector3) moves what you ride (boats, horses, pigs, minecarts). Returns false when you ride nothing.
+Services.PlayerService.SetJesus|(on) SetJesus(true): walk on water and lava (sneak to go in).
+Services.PlayerService.SetTimer|(2) the game ticks for you faster (2 = twice as fast, 0.5 = slower). nil or 1 = normal.
 Services.PlayerService.SetStepHeight|(h?) Sets the step height.
 Services.PlayerService.SetJumpPower|(p?) Sets the jump power.
 Services.PlayerService.SetGravity|(g?) Sets the gravity.
@@ -779,8 +796,12 @@ Services.Players.GetPlayer|(name) Returns the player.
 Services.Players.GetNearestPlayer|(radius?) Returns the nearest player.
 Services.Players.PlayerAdded|event: :Connect(function(...) end)
 Services.Players.PlayerRemoving|event: :Connect(function(...) end)
-Services.RenderService|---------------------------------------…
+Services.RenderService|service
 Services.RenderService.SetFullbright|(on) Sets the fullbright.
+Services.RenderService.SetItemPhysics|(true) items on the ground lie flat and stop bobbing and spinning.
+Services.RenderService.GetBlocks|(block?, limit, fromCamera?) GetBlocks(block or {blocks}, limit?, fromCamera?): those blocks in every loaded chunk (all the game can draw, the whole render distance), nearest to the camera first (also in freecam). fromCamera = false: nearest to the player first. for _, b in ipairs(Services.RenderService.GetBlocks({"diamond_ore", "deepslate_diamond_ore"})) do b:Highlight() end
+Services.RenderService.GetEntities|(limit?, fromCamera?) every entity your game knows and can draw (not only near you), nearest first.
+Services.RenderService.SetNoRender|(what, on?) SetNoRender("Fire", true) or SetNoRender({Fire = true, Pumpkin = true, ...}): hides screen effects. Parts: Fire, Water (overlays), Totem (animation), Pumpkin (also powder snow), Vignette, Portal, Nausea.
 Services.RenderService.Highlight|(obj, color) Highlight.
 Services.RenderService.Unhighlight|(obj) Unhighlight.
 Services.RenderService.ClearHighlights|() Clears highlights.
@@ -840,6 +861,10 @@ Services.StorageService.Set|(key, value?) Sets the .
 Services.StorageService.Get|(key, default) Returns the value.
 Services.StorageService.Delete|(key) Delete.
 Services.StorageService.Keys|() Keys.
+Services.SwarmService|service
+Services.SwarmService.Send|(text, channel?) to every other game. channel (default "main") lets several swarms run apart.
+Services.SwarmService.GetId|() this game's id in the swarm (changes every start).
+Services.SwarmService.OnMessage|event: :Connect(function(...) end)
 Services.TextureService|service
 Services.TextureService.SetTexture|(item, look) look = another item (Enum.Items.X or an id) or a picture (file "x.png" or a URL). Returns a rule: rule:Remove().
 Services.TextureService.SetItemTexture|(item, otherItem) the item looks like the other item everywhere.
@@ -893,6 +918,7 @@ Services.WaypointService.GetAll|() list of {Name, Position, Distance}, nearest f
 Services.WaypointService.Show|(name, color) Show(name, color) / Hide(name): highlights the waypoint block.
 Services.WaypointService.Hide|(name) Hides it.
 Services.WorldService|---------------------------------------…
+Services.WorldService.GetExplosionDamage|(pos, power?, entity?) the damage an explosion at pos does to the entity (default: you), worked out like the server: distance, blocks in the way, difficulty, armor, protection and resistance. power: end crystal 6 (default), respawn anchor and bed 5, TNT 4, creeper 3. For CrystalAura: place where it hurts the target, not you.
 Services.WorldService.GetTime|() Returns the time.
 Services.WorldService.GetDay|() Returns the day.
 Services.WorldService.IsDay|() true when it is day.
@@ -918,7 +944,12 @@ Block:Refresh|()
 Block:Highlight|(color) 
 Block:Unhighlight|() 
 Block:Interact|() 
-Block:Place|() 
+Block:GetBreakTime|() block:GetBreakTime(): seconds to mine it with the held item (nil = can't be mined).
+Block:PacketMine|() block:PacketMine(extraTicks?): mines with packets only (start, wait the mining time, stop). The client does not show cracks and you can look elsewhere meanwhile. Returns true when the block is gone.
+Block:PacketMineStart|() block:PacketMineStart() / block:PacketMineStop() / block:PacketMineAbort(): the mining packets one by one.
+Block:PacketMineStop|() 
+Block:PacketMineAbort|() 
+Block:Place|(opts) block:Place(options?): places the held block here. Against a neighbouring block, or right in the air when there is none (airplace). options: {Face = "up" / "down" / "north" / "south" / "east" / "west", Offhand = true, Airplace = false (only against a block), Swing = false (no hand swing)}. The server still checks the reach.
 Block:Break|(timeout) 
 Block:DistanceTo|(o) 
 Color3.new|(r, g, b) 
@@ -936,7 +967,8 @@ Entity:Interact|()
 Entity:LookAt|(speed) 
 Entity:Highlight|(color) 
 Entity:Unhighlight|() 
-Entity:Glow|(on) 
+Entity:Glow|(on, color) entity:Glow(on, color?): the glow outline, seen through walls. With a color (Color3) the outline has that color (Chams).
+Entity:GetExplosionDamage|(pos, power) entity:GetExplosionDamage(pos, power): damage an explosion at pos would do to this entity (see WorldService).
 Entity:DistanceTo|(o) 
 Event:Cancel|() event:Cancel() / event:UnCancel() / event:IsCancelled(): the same as the EventService functions.
 Event:UnCancel|() 

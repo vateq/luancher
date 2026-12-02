@@ -172,7 +172,16 @@ final class ActionApi {
         });
 
         // ------------------------------------------------------------ camera
-        n.put("camFreecam", (sc, l) -> { player(); CameraMods.setFreecam(sc, l.toBoolean(1), l.isNoneOrNil(2) ? 1 : Math.max(0.05, Math.min(10, l.toNumber(2)))); return NONE; });
+        n.put("camFreecam", (sc, l) -> {
+            player();
+            CameraMods.setFreecam(sc, l.toBoolean(1), l.isNoneOrNil(2) ? CameraMods.freecamSpeed : Math.max(0.05, Math.min(10, l.toNumber(2))));
+            if (!l.isNoneOrNil(3)) CameraMods.freecamRotate = l.toBoolean(3);
+            if (!l.isNoneOrNil(4)) CameraMods.freecamScroll = Math.max(0, Math.min(2, l.toNumber(4)));
+            if (!l.isNoneOrNil(5)) CameraMods.freecamToggleOnDamage = l.toBoolean(5);
+            if (!l.isNoneOrNil(6)) CameraMods.freecamToggleOnDeath = l.toBoolean(6);
+            return NONE;
+        });
+        n.put("camFreecamPos", (sc, l) -> { CameraMods.setFreecamPosition(l.toNumber(1), l.toNumber(2), l.toNumber(3)); if (!l.isNoneOrNil(4)) CameraMods.yaw = (float) l.toNumber(4); if (!l.isNoneOrNil(5)) CameraMods.pitch = (float) Math.max(-90, Math.min(90, l.toNumber(5))); return NONE; });
         n.put("camFreelook", (sc, l) -> { player(); CameraMods.setFreelook(sc, l.toBoolean(1)); return NONE; });
         n.put("camZoom", (sc, l) -> { CameraMods.zoom = Math.max(0.1, Math.min(50, l.toNumber(1))); CameraMods.owner = sc; return NONE; });
         n.put("camDistance", (sc, l) -> {
@@ -187,6 +196,8 @@ final class ActionApi {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("freecam", CameraMods.freecam);
             m.put("freelook", CameraMods.freelook);
+            m.put("freecamSpeed", CameraMods.freecamSpeed);
+            if (CameraMods.freecam) { m.put("fx", CameraMods.x); m.put("fy", CameraMods.y); m.put("fz", CameraMods.z); }
             m.put("zoom", CameraMods.zoom);
             m.put("distance", CameraMods.distance);
             m.put("clip", CameraMods.clip);

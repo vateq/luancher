@@ -250,9 +250,32 @@
     refresh() {
       this.hl.innerHTML = this.lang === 'python' ? highlightPy(this.ta.value) : highlight(this.ta.value);
       const lines = this.ta.value.split('\n').length;
-      let s = '';
-      for (let i = 1; i <= lines; i++) s += i + '\n';
-      this.gutter.textContent = s;
+      if (this.errorLine && this.errorLine <= lines) {
+        let s = '';
+        for (let i = 1; i <= lines; i++) s += i === this.errorLine ? `<span class="gutter-err" title="${this.errorMsg.replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';')}">${i}</span>\n` : i + '\n';
+        this.gutter.innerHTML = s;
+      } else {
+        let s = '';
+        for (let i = 1; i <= lines; i++) s += i + '\n';
+        this.gutter.textContent = s;
+      }
+      this.syncScroll();
+    }
+    // the line with a syntax error (0 = none): its number turns red
+    setError(line, msg) {
+      if (this.errorLine === line && this.errorMsg === msg) return;
+      this.errorLine = line || 0;
+      this.errorMsg = msg || '';
+      this.refresh();
+    }
+    gotoLine(line) {
+      const lines = this.ta.value.split('\n');
+      let pos = 0;
+      for (let i = 0; i < Math.min(line - 1, lines.length); i++) pos += lines[i].length + 1;
+      this.ta.focus();
+      this.ta.setSelectionRange(pos, pos + (lines[line - 1] || '').length);
+      const lh = parseFloat(getComputedStyle(this.ta).lineHeight) || 18;
+      this.ta.scrollTop = Math.max(0, (line - 6) * lh);
       this.syncScroll();
     }
     syncScroll() {

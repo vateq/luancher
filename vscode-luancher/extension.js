@@ -6,6 +6,56 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const os = require('os');
+const vm = require('vm');
+
+// ---- Lua <-> Python translation (the launcher's own translators, loaded once into a sandbox)
+let translator = null;
+function getTranslator(context) {
+  if (translator) return translator;
+  const sandbox = {};
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  for (const f of ['luaparse.js', 'lua2py.js', 'py2lua.js']) {
+    vm.runInContext(fs.readFileSync(path.join(context.extensionPath, 'translate', f), 'utf8'), sandbox, { filename: f });
+  }
+  translator = sandbox.CodeTranslate;
+  return translator;
+}
+
+// Translate the open script: Lua -> Python (PyCode) or Python -> Lua. The result opens next to it as a new file
+// (my_script.lua -> my_script.py); the old file stays until you delete it.
+async function translateFile(context, to) {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed) return;
+  const doc = ed.document;
+  const from = doc.languageId === 'python' || /\.py$/i.test(doc.fileName) ? 'python' : 'lua';
+  if (from === to) return;
+  if (/\.blocks\.lua$/i.test(doc.fileName) && to === 'lua') return;
+  let out;
+  try {
+    const T = getTranslator(context);
+    out = to === 'python' ? T.luaToPy(doc.getText()) : T.pyToLua(doc.getText());
+  } catch (e) {
+    const msg = String(e && e.message || e).replace(/^\[(\d+):(\d+)\]/, 'line $1:');
+    vscode.window.showErrorMessage(`Luancher: could not translate to ${to === 'python' ? 'Python' : 'Lua'}: ${msg}. Fix it first.`);
+    return;
+  }
+  if (doc.isUntitled) {
+    const nd = await vscode.workspace.openTextDocument({ language: to, content: out });
+    await vscode.window.showTextDocument(nd, vscode.ViewColumn.Beside);
+    return;
+  }
+  const base = doc.fileName.replace(/(\.blocks)?\.lua$|\.py$/i, '');
+  const file = base + (to === 'python' ? '.py' : '.lua');
+  if (fs.existsSync(file)) {
+    const pick = await vscode.window.showWarningMessage(`${path.basename(file)} already exists. Replace it?`, { modal: true }, 'Replace');
+    if (pick !== 'Replace') return;
+  }
+  fs.writeFileSync(file, out, 'utf8');
+  const nd = await vscode.workspace.openTextDocument(file);
+  await vscode.window.showTextDocument(nd, vscode.ViewColumn.Beside);
+  vscode.window.setStatusBarMessage(`Luancher: translated to ${path.basename(file)}. Read it over: translation is a best effort`, 5000);
+}
 
 let output;
 let status;
@@ -113,7 +163,8 @@ async function runFile() {
       vscode.window.setStatusBarMessage('Luancher: ' + name + ' is running in game', 3000);
     } else {
       // A file outside the instance: run its text in the console state (like the F9 console).
-      await request(b, 'POST', '/eval', { code: doc.getText() });
+      const code = doc.languageId === 'python' ? getTranslator(extContext).pyToLua(doc.getText()) : doc.getText();
+      await request(b, 'POST', '/eval', { code });
       vscode.window.setStatusBarMessage('Luancher: code sent to the game console', 3000);
     }
   } catch (e) { vscode.window.showErrorMessage('Luancher: ' + e.message); }
@@ -122,7 +173,11 @@ async function runFile() {
 async function runSelection() {
   const ed = vscode.window.activeTextEditor;
   if (!ed) return;
-  const code = ed.selection.isEmpty ? ed.document.lineAt(ed.selection.active.line).text : ed.document.getText(ed.selection);
+  let code = ed.selection.isEmpty ? ed.document.lineAt(ed.selection.active.line).text : ed.document.getText(ed.selection);
+  // the game console runs Lua: Python is translated first
+  if (ed.document.languageId === 'python') {
+    try { code = getTranslator(extContext).pyToLua(code); } catch (e) { vscode.window.showErrorMessage('Luancher: ' + (e.message || e)); return; }
+  }
   const b = needBridge(ed.document.fileName);
   if (!b) return;
   showLog(false);
@@ -200,7 +255,7 @@ function exampleFor(c) {
 
 // ---------------------------------------------------------------- diagnostics: unknown services and functions
 function lint(doc) {
-  if (doc.languageId !== 'lua' || !completions.length) return;
+  if ((doc.languageId !== 'lua' && !(doc.languageId === 'python' && /[\\/]scripts[\\/]/.test(doc.fileName))) || !completions.length) return;
   if (!vscode.workspace.getConfiguration('luancher').get('diagnostics', true)) { diagnostics.delete(doc.uri); return; }
   const keys = new Set(completions.map(c => c.key.toLowerCase()));
   const out = [];
@@ -466,7 +521,9 @@ function openDoc(context, file) {
   return vscode.commands.executeCommand('markdown.showPreview', vscode.Uri.file(path.join(context.extensionPath, 'data', file)));
 }
 
+let extContext = null;
 function activate(context) {
+  extContext = context;
   output = vscode.window.createOutputChannel('Luancher');
   // Status bar, bottom left: connection (click = choose instance), Execute, Reset.
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 52);
@@ -508,14 +565,19 @@ function activate(context) {
     vscode.commands.registerCommand('luancher.pickInstance', pickInstance),
     vscode.commands.registerCommand('luancher.openDocs', () => openDoc(context, 'LUA-API.md')),
     vscode.commands.registerCommand('luancher.openGuide', () => openDoc(context, 'guide.md')),
-    vscode.languages.registerCompletionItemProvider({ language: 'lua' }, completionProvider, '.', ':'),
-    vscode.languages.registerHoverProvider({ language: 'lua' }, hoverProvider),
-    vscode.languages.registerSignatureHelpProvider({ language: 'lua' }, signatureProvider, '(', ','),
+    vscode.languages.registerCompletionItemProvider(LANGS, completionProvider, '.', ':'),
+    vscode.languages.registerHoverProvider(LANGS, hoverProvider),
+    vscode.languages.registerSignatureHelpProvider(LANGS, signatureProvider, '(', ','),
+    vscode.commands.registerCommand('luancher.toPython', () => translateFile(context, 'python')),
+    vscode.commands.registerCommand('luancher.toLua', () => translateFile(context, 'lua')),
   );
   logTimer = setInterval(tick, 1000);
   context.subscriptions.push({ dispose: () => clearInterval(logTimer) });
   tick();
 }
+
+// Lua files everywhere; Python only inside a Luancher instance's scripts folder (other Python projects stay untouched).
+const LANGS = [{ language: 'lua' }, { language: 'python', pattern: '**/scripts/**/*.py' }];
 
 function deactivate() {}
 

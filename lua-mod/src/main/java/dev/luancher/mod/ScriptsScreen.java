@@ -28,7 +28,7 @@ public final class ScriptsScreen extends ScaledScreen {
     private static final int SIDE_W = 172, ROW = 12, TAB_H = 14, BAR_H = 18, TITLE_H = 14, PAD = 6;
 
     // Workspace state kept between openings of the panel.
-    private static final List<CodeEditor> TABS = new ArrayList<>();
+    private static final List<ScriptTab> TABS = new ArrayList<>();
     private static int activeTab = -1;
     private static final Set<String> EXPANDED = new HashSet<>();
     private static String selected = "";
@@ -59,6 +59,24 @@ public final class ScriptsScreen extends ScaledScreen {
 
     private record Node(String path, String name, boolean folder, int depth) {}
 
+    // Language switch (top right of the editor): mBlock / mLua / mPy translates the open script, like in the launcher.
+    private static final String[] LANGS = {"blocks", "lua", "python"};
+    private static final String[] LANG_LABELS = {"mBlock", "mLua", "mPy"};
+    private static final String[] LANG_NAMES = {"blocks", "Lua", "Python"};
+    private static final String[] LANG_EXT = {".blocks.lua", ".lua", ".py"};
+    private java.util.concurrent.CompletableFuture<String> translating;
+    private ScriptTab translatingTab;
+    private int translatingTo;
+    private String confirmReplace = "";
+    private long confirmReplaceUntil;
+
+    static int langOf(String name) {
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        return n.endsWith(".blocks.lua") ? 0 : n.endsWith(".py") ? 2 : 1;
+    }
+
+    private int langX(int i) { return width - 4 - (3 - i) * 42; }
+
     private ScriptsScreen(Screen parent) {
         super(Component.literal("Luancher: Lua scripts"));
         this.parent = parent;
@@ -72,7 +90,7 @@ public final class ScriptsScreen extends ScaledScreen {
     /** Opens a file in a tab (or focuses its tab) and shows the workspace. */
     static void openFile(String rel) {
         for (int i = 0; i < TABS.size(); i++) if (TABS.get(i).fileName.equals(rel)) { activeTab = i; open(); return; }
-        TABS.add(new CodeEditor(rel));
+        TABS.add(ScriptTab.open(rel));
         activeTab = TABS.size() - 1;
         selected = rel;
         open();
@@ -83,6 +101,7 @@ public final class ScriptsScreen extends ScaledScreen {
 
     @Override
     protected void onInit() {
+        JsBridge.warmUp();
         ScriptManager.refresh();
         rebuildTree();
     }
@@ -95,7 +114,7 @@ public final class ScriptsScreen extends ScaledScreen {
         g.fill(0, 0, width, height, minecraft.level == null ? 0xFF0D1016 : 0x88000000);
     }
 
-    private CodeEditor editor() { return activeTab >= 0 && activeTab < TABS.size() ? TABS.get(activeTab) : null; }
+    private ScriptTab editor() { return activeTab >= 0 && activeTab < TABS.size() ? TABS.get(activeTab) : null; }
 
     // ------------------------------------------------------------------ tree
 
@@ -107,7 +126,8 @@ public final class ScriptsScreen extends ScaledScreen {
     private void addChildren(Path dir, int depth) {
         List<Path> kids = new ArrayList<>();
         try (Stream<Path> s = Files.list(dir)) {
-            s.filter(p -> Files.isDirectory(p) || Addons.runnable(p.getFileName().toString())).forEach(kids::add);
+            s.filter(p -> Files.isDirectory(p) ? !p.getFileName().toString().startsWith(".") : Addons.runnable(p.getFileName().toString()))
+                .forEach(kids::add);
         } catch (IOException e) {
             return;
         }
@@ -171,7 +191,7 @@ public final class ScriptsScreen extends ScaledScreen {
         List<Tab> out = new ArrayList<>();
         int x = editorX();
         int maxW = Math.max(60, (width - editorX() - 4) / Math.max(1, TABS.size()));
-        for (CodeEditor e : TABS) {
+        for (ScriptTab e : TABS) {
             int w = Math.min(maxW, Math.min(130, Ui.width(font, nameOf(e.fileName)) + 26));
             out.add(new Tab(x, w));
             x += w + 2;
@@ -275,10 +295,10 @@ public final class ScriptsScreen extends ScaledScreen {
     }
 
     private void drawEditorArea(GuiGraphicsExtractor g, int mx, int my) {
-        CodeEditor ed = editor();
+        ScriptTab ed = editor();
         List<Tab> tabs = tabLayout();
         for (int i = 0; i < TABS.size(); i++) {
-            CodeEditor e = TABS.get(i);
+            ScriptTab e = TABS.get(i);
             Tab t = tabs.get(i);
             boolean active = i == activeTab;
             g.fill(t.x, tabsY(), t.x + t.w, tabsY() + TAB_H, active ? 0xFF1E2535 : 0xFF141821);
@@ -304,8 +324,18 @@ public final class ScriptsScreen extends ScaledScreen {
         Ui.button(g, font, b.save, y, 48, BAR_H - 2, "Save", Ui.inside(mx, my, b.save, y, 48, BAR_H - 2), 0);
         String path = ed.fileName;
         int px = b.close + 4;
-        if (System.currentTimeMillis() < flashUntil) Ui.text(g, font, Ui.fit(font, flash, width - px - 6), px, y + 4, Ui.WARN);
-        else Ui.text(g, font, Ui.fit(font, path, width - px - 6), px, y + 4, Ui.MUTED);
+        int pathW = langX(0) - px - 6;
+        if (translating != null) Ui.text(g, font, Ui.fit(font, "Translating to " + LANG_NAMES[translatingTo] + "...", pathW), px, y + 4, Ui.ACCENT);
+        else if (System.currentTimeMillis() < flashUntil) Ui.text(g, font, Ui.fit(font, flash, pathW), px, y + 4, Ui.WARN);
+        else Ui.text(g, font, Ui.fit(font, path, pathW), px, y + 4, Ui.MUTED);
+        int cur = langOf(ed.fileName);
+        for (int i = 0; i < LANGS.length; i++) {
+            boolean off = !langAvailable(i);
+            boolean hover = Ui.inside(mx, my, langX(i), y, 40, BAR_H - 2);
+            Ui.button(g, font, langX(i), y, 40, BAR_H - 2, LANG_LABELS[i], hover && !off, i == cur ? Ui.ACCENT : 0);
+            if (off) g.fill(langX(i), y, langX(i) + 40, y + BAR_H - 2, 0x88000000);
+        }
+        pollTranslation();
         ed.setBounds(editorX(), editorY(), width - editorX() - 4, height - editorY() - 4);
         ed.render(g, mx, my);
     }
@@ -324,6 +354,15 @@ public final class ScriptsScreen extends ScaledScreen {
         }
         if (editor() != null && Ui.inside(mx, my, bar().run, barY(), 60, BAR_H - 2)) return "Save and run this code (F5). Each click is a new run";
         if (editor() != null && Ui.inside(mx, my, bar().reload, barY(), 60, BAR_H - 2)) return "Reset: end all running code and undo what it changed in the game (End)";
+        if (editor() != null) {
+            for (int i = 0; i < LANGS.length; i++) {
+                if (Ui.inside(mx, my, langX(i), barY(), 40, BAR_H - 2)) {
+                    return langOf(editor().fileName) == i ? "This script is in " + LANG_NAMES[i]
+                        : langAvailable(i) ? "Translate this script to " + LANG_NAMES[i]
+                        : LANG_NAMES[i] + " needs the " + (i == 0 ? "ScratchCode" : "PyCode") + " addon (launcher, Addons tab)";
+                }
+            }
+        }
         return null;
     }
 
@@ -331,6 +370,78 @@ public final class ScriptsScreen extends ScaledScreen {
         LuaScript last = null;
         for (LuaScript s : ScriptManager.executions()) if (s.name.equals(rel)) last = s;
         return last;
+    }
+
+    private static boolean langAvailable(int i) {
+        return i == 1 || (i == 0 && Addons.enabled("scratchcode")) || (i == 2 && Addons.enabled("pycode"));
+    }
+
+    private static String langBase(String rel) {
+        return rel.replaceAll("(?i)(\\.blocks)?\\.lua$|\\.py$", "");
+    }
+
+    /** Starts translating the open script to another language (on the JavaScript thread). */
+    private void switchLanguage(ScriptTab ed, int to) {
+        int from = langOf(ed.fileName);
+        if (to == from || translating != null) return;
+        if (!langAvailable(to)) {
+            say((to == 0 ? "ScratchCode" : "PyCode") + " is off: turn it on in the launcher, Addons tab");
+            return;
+        }
+        String target = langBase(ed.fileName) + LANG_EXT[to];
+        if (Files.exists(ScriptManager.resolveSafe(target))
+                && !(target.equals(confirmReplace) && System.currentTimeMillis() < confirmReplaceUntil)) {
+            confirmReplace = target;
+            confirmReplaceUntil = System.currentTimeMillis() + 4000;
+            say(nameOf(target) + " already exists. Click " + LANG_LABELS[to] + " again to replace it");
+            return;
+        }
+        confirmReplace = "";
+        if (ed.modified()) ed.save();
+        translatingTab = ed;
+        translatingTo = to;
+        translating = JsBridge.call("translate", ed.code(), LANGS[from], LANGS[to], nameOf(target));
+    }
+
+    /** When the translation is done: writes the new file, moves the old one to scripts/.old and opens the new one. */
+    private void pollTranslation() {
+        if (translating == null || !translating.isDone()) return;
+        var f = translating;
+        ScriptTab old = translatingTab;
+        int to = translatingTo;
+        translating = null;
+        translatingTab = null;
+        String json;
+        try {
+            json = f.join();
+        } catch (Exception ex) {
+            say("Could not translate to " + LANG_NAMES[to] + ": " + JsBridge.error(ex) + ". Nothing was changed");
+            return;
+        }
+        try {
+            var o = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            String text = o.get("text").getAsString();
+            int raw = o.has("raw") ? o.get("raw").getAsInt() : 0;
+            String oldRel = old.fileName;
+            String newRel = langBase(oldRel) + LANG_EXT[to];
+            Path newFile = ScriptManager.resolveSafe(newRel);
+            Files.writeString(newFile, text.replace("\n", System.lineSeparator()), java.nio.charset.StandardCharsets.UTF_8);
+            Path oldFile = ScriptManager.resolveSafe(oldRel);
+            Path keep = ScriptManager.scriptsDir().resolve(".old");
+            Files.createDirectories(keep);
+            Files.move(oldFile, keep.resolve(nameOf(oldRel)), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            int idx = TABS.indexOf(old);
+            ScriptTab fresh = ScriptTab.open(newRel);
+            if (idx >= 0) TABS.set(idx, fresh); else { TABS.add(fresh); activeTab = TABS.size() - 1; }
+            selected = newRel;
+            ScriptManager.refresh();
+            rebuildTree();
+            say("Translated to " + LANG_NAMES[to] + ": " + nameOf(newRel)
+                + (raw > 0 ? " (" + raw + " part" + (raw == 1 ? "" : "s") + " stay as Lua code blocks)" : "")
+                + ". The old file is in scripts/.old");
+        } catch (Exception ex) {
+            say("Could not save the translation: " + ex.getMessage());
+        }
     }
 
     private void say(String msg) {
@@ -360,7 +471,7 @@ public final class ScriptsScreen extends ScaledScreen {
                     Path p = ScriptManager.resolveSafe(rel);
                     if (Files.exists(p)) { promptError = "A file with this name already exists"; return; }
                     Files.createDirectories(p.getParent());
-                    Files.writeString(p, CodeEditor.template(name), java.nio.charset.StandardCharsets.UTF_8);
+                    Files.writeString(p, ScriptTab.isBlockFile(name) ? BlockEditor.emptyFile(name) : CodeEditor.template(name), java.nio.charset.StandardCharsets.UTF_8);
                     if (!targetFolder().isEmpty()) EXPANDED.add(targetFolder());
                     ScriptManager.refresh();
                     prompt = null;
@@ -392,9 +503,9 @@ public final class ScriptsScreen extends ScaledScreen {
 
     /** Moves a file or folder and keeps open tabs pointing at the new place. */
     private void moveEntry(String from, String to) throws IOException {
-        for (CodeEditor e : TABS) if ((e.fileName.equals(from) || e.fileName.startsWith(from + "/")) && e.modified()) e.save();
+        for (ScriptTab e : TABS) if ((e.fileName.equals(from) || e.fileName.startsWith(from + "/")) && e.modified()) e.save();
         ScriptManager.move(from, to);
-        for (CodeEditor e : TABS) {
+        for (ScriptTab e : TABS) {
             if (e.fileName.equals(from)) e.fileName = to;
             else if (e.fileName.startsWith(from + "/")) e.fileName = to + e.fileName.substring(from.length());
         }
@@ -420,7 +531,7 @@ public final class ScriptsScreen extends ScaledScreen {
     }
 
     private void closeTab(int i, boolean force) {
-        CodeEditor e = TABS.get(i);
+        ScriptTab e = TABS.get(i);
         if (e.modified() && !force) e.save();
         TABS.remove(i);
         if (activeTab >= TABS.size()) activeTab = TABS.size() - 1;
@@ -453,13 +564,16 @@ public final class ScriptsScreen extends ScaledScreen {
                 return true;
             }
         }
-        CodeEditor ed = editor();
+        ScriptTab ed = editor();
         if (ed == null) return true;
         Bar b = bar();
         int y = barY();
         if (Ui.inside(mx, my, b.run, y, 60, BAR_H - 2)) { ed.run(); return true; }
         if (Ui.inside(mx, my, b.reload, y, 60, BAR_H - 2)) { ScriptManager.reset(); say("Reset: code ended, game changes undone"); return true; }
         if (Ui.inside(mx, my, b.save, y, 48, BAR_H - 2)) { ed.save(); return true; }
+        for (int i = 0; i < LANGS.length; i++) {
+            if (Ui.inside(mx, my, langX(i), y, 40, BAR_H - 2)) { switchLanguage(ed, i); return true; }
+        }
         return ed.mouseClicked(e);
     }
 
@@ -509,7 +623,7 @@ public final class ScriptsScreen extends ScaledScreen {
             if (Math.abs(e.x() - dragStartX) + Math.abs(e.y() - dragStartY) > 4) dragMoved = true;
             return true;
         }
-        CodeEditor ed = editor();
+        ScriptTab ed = editor();
         return ed != null && ed.mouseDragged(e);
     }
 
@@ -545,7 +659,7 @@ public final class ScriptsScreen extends ScaledScreen {
             rebuildTree();
             return true;
         }
-        CodeEditor ed = editor();
+        ScriptTab ed = editor();
         return ed != null && ed.mouseReleased(e);
     }
 
@@ -556,7 +670,7 @@ public final class ScriptsScreen extends ScaledScreen {
             treeScroll = (int) Math.max(0, Math.min(max, treeScroll - sy * 12));
             return true;
         }
-        CodeEditor ed = editor();
+        ScriptTab ed = editor();
         return ed != null && ed.mouseScrolled(mx, my, sy);
     }
 
@@ -591,7 +705,7 @@ public final class ScriptsScreen extends ScaledScreen {
             return true;
         }
         if (key == InputConstants.KEY_ESCAPE) { onClose(); return true; }
-        CodeEditor ed = editor();
+        ScriptTab ed = editor();
         if (ed != null) {
             if (ed.keyPressed(e)) return true;
         } else {
@@ -614,7 +728,7 @@ public final class ScriptsScreen extends ScaledScreen {
             if (focusedText.input.length() < 256) focusedText.input += e.codepointAsString();
             return true;
         }
-        CodeEditor ed = editor();
+        ScriptTab ed = editor();
         return ed != null && ed.charTyped(e);
     }
 
@@ -628,7 +742,7 @@ public final class ScriptsScreen extends ScaledScreen {
 
     @Override
     public void onClose() {
-        for (CodeEditor ed : TABS) if (ed.modified()) ed.save();
+        for (ScriptTab ed : TABS) if (ed.modified()) ed.save();
         minecraft.gui.setScreen(parent instanceof ConsoleScreen || parent instanceof SettingsScreen ? null : parent);
     }
 
@@ -643,7 +757,9 @@ public final class ScriptsScreen extends ScaledScreen {
     /** Center of the run button of the active tab (self-test). */
     double[] testRunCenter() { return editor() == null ? null : new double[]{bar().run + 30, barY() + 8}; }
 
-    CodeEditor testEditor() { return editor(); }
+    ScriptTab testEditor() { return editor(); }
+
+    double[] testLangCenter(int i) { return editor() == null ? null : new double[]{langX(i) + 20, barY() + 8}; }
 
     // ------------------------------------------------------------------ legacy gui.window windows
 

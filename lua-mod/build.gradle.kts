@@ -22,6 +22,9 @@ dependencies {
     include("party.iroiro.luajava:luajava:$luajava")
     include("party.iroiro.luajava:lua51:$luajava")
     include("party.iroiro.luajava:lua51-platform:$luajava:natives-desktop")
+    // Rhino runs the launcher's JavaScript translators (Lua <-> Python <-> blocks) in game.
+    implementation("org.mozilla:rhino:1.8.0")
+    include("org.mozilla:rhino:1.8.0")
     implementation("com.badlogicgames.gdx:gdx-jnigen-loader:2.5.2")
     include("com.badlogicgames.gdx:gdx-jnigen-loader:2.5.2")
 }

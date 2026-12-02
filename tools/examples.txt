@@ -1684,3 +1684,58 @@ print(Services.BillboardService.Count(), "billboards from this script")
 @@ RenderService.GetDrawingCount
 print(Services.RenderService.GetDrawingCount(), "drawings")
 Services.RenderService.ClearDrawings()
+
+@@ ChatService.GetMessages
+-- The last 20 chat lines, oldest first. Messages with links or commands can be clicked.
+for _, m in ipairs(Services.ChatService.GetMessages(20)) do
+  print(m.Source, m.Text)
+  if m.Interactions[1] then print("  clickable:", m.Interactions[1].Action, m.Interactions[1].Value) end
+end
+
+@@ ItemService.WriteBook
+-- Hold a book and quill first. Writes two pages; with a title the book is signed.
+Services.ChatService.RunCommand("give @s writable_book")
+wait(1.2)
+Services.ItemService.SelectItem("minecraft:writable_book")
+waitTicks(2)
+print("pages:", Services.ItemService.WriteBook({ "Hello!", "Page two" }))
+
+@@ PlayerService.SetSlippy
+-- Everything is as slippery as ice for 5 seconds.
+Services.PlayerService.SetSlippy(0.98)
+wait(5)
+Services.PlayerService.SetSlippy(nil)
+
+@@ PlayerService.SetVehicleVelocity
+-- Boat fly: hold space to go up while riding a boat or a horse.
+Services.RunService.Heartbeat:Connect(function()
+  if Services.PlayerService.GetVehicle() and Services.UserInputService.IsKeyDown(Enum.KeyCode.Space) then
+    Services.PlayerService.SetVehicleVelocity(Vector3.new(0, 0.4, 0))
+  end
+end)
+
+@@ PlayerService.SetTimer
+-- The game runs 1.5 times faster for you for 3 seconds.
+Services.PlayerService.SetTimer(1.5)
+wait(3)
+Services.PlayerService.SetTimer(nil)
+
+@@ RenderService.SetItemPhysics
+-- Items on the ground lie flat. Drop something to see it.
+Services.RenderService.SetItemPhysics(true)
+wait(10)
+Services.RenderService.SetItemPhysics(false)
+
+@@ RenderService.SetNoRender
+-- No fire overlay, no pumpkin overlay and no nausea wobble.
+Services.RenderService.SetNoRender({ Fire = true, Pumpkin = true, Nausea = true })
+wait(10)
+Services.RenderService.SetNoRender({ Fire = false, Pumpkin = false, Nausea = false })
+
+@@ Entity:GetExplosionDamage
+-- How much an end crystal on top of the block you look at would hurt the nearest player.
+local target = Services.Players.GetNearestPlayer(16)
+local b = Services.Blocks.GetTargetBlock()
+if target and b then
+  print(target.Name, target:GetExplosionDamage(b.Position + Vector3.new(0.5, 1, 0.5), 6))
+end

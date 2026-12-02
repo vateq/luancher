@@ -286,17 +286,19 @@ Pathing.Mine(Enum.Blocks.Iron_Ore, 5)
 
 ## 4b. Addons: ScratchCode (blocks) and PyCode (Python)
 
+Step-by-step guides: [blocks.md](blocks.md) (ScratchCode) and [python.md](python.md) (PyCode).
+
 Addons change how you write scripts. Turn them on per instance in the launcher's **Addons** tab; the choice is saved in
 `<instance>/config/luancher-addons.json` (`{"scratchcode": true, "pycode": true}`) and the game reads it too, so no restart
 is needed.
 
 ### Switching language: mBlock, mLua, mPy
 
-The top right of the launcher's script editor has three buttons: **mBlock** (ScratchCode blocks), **mLua** (Lua) and
+The top right of the script editor (in the launcher and in the game's script panel) has three buttons: **mBlock** (ScratchCode blocks), **mLua** (Lua) and
 **mPy** (Python). Pick another one and the open script is translated to that language at once: the file gets the new
 ending (`aura.lua` → `aura.py` → `aura.blocks.lua`), the editor changes to fit (Python colours, 4-space indents and `#`
-comments, or the block canvas), and the old file goes to the Recycle Bin. If the addon for the new language is off, the
-launcher asks to turn it on first.
+comments, or the block canvas), and the old file goes to the Recycle Bin (in game: to `scripts/.old`). If the addon for
+the new language is off, the launcher asks to turn it on first.
 
 The translation writes code the way a person would, not word for word:
 
@@ -1527,7 +1529,7 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 
 ## Services
 
-[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
+[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [SwarmService](#servicesswarmservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
 
 ### Services.AccountService
 
@@ -1590,9 +1592,10 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 ### Services.Blocks
 
 - `GetBlock(pos or x, y, z)`: Returns the block.
+- `PlaceBlock(pos, options?)`: places the held block at pos, also in the air. Same options as block:Place().
 - `GetTargetBlock()`: Returns the target block.
-- `GetBlocksInRadius(radius?, filter?, limit)`: Returns the blocks in radius.
-- `FindBlocks(block, radius?, limit?)`: FindBlocks(block or {blocks}, radius?, limit?): those blocks, nearest first. Up to 128 blocks away (loaded chunks), fast: parts of chunks without them are skipped.
+- `GetBlocksInRadius(radius, filter?, limit?)`: filter is one block or a list of blocks.
+- `FindBlocks(block, radius?, limit?)`: FindBlocks(block or {blocks}, radius?, limit?): those blocks, nearest first. As far as the render distance (loaded chunks), fast: parts of chunks without them are skipped.
 - `FindNearest(block, radius?)`: Finds nearest (nil when there is none).
 - `ResetAllTransparency()`: Resets all transparency.
 - `GetDeleted()`: the blocks deleted with block:Delete() (client side), so they can be restored with :UnDelete().
@@ -1629,7 +1632,10 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 - `SetPerspective(p)`: Sets the perspective.
 - `SetFieldOfView(f)`: Sets the field of view.
 - `GetInfo()`: Returns the info.
-- `SetFreecam(on?, speed)`: Freecam: the camera flies on its own (WASD, space/shift, sprint = faster), the player stays where it is.
+- `SetFreecam(on?, opts)`: Freecam: the camera flies on its own (WASD, space/shift, sprint = faster), the player stays where it is. The crosshair targets from the camera, so you can break, place, use and hit what the camera looks at (the server still needs it to be in reach of the player). SetFreecam(true, 1.5) or SetFreecam(true, {Speed = 1, Rotate = true, ScrollSpeed = 0.25, ToggleOnDamage = false, ToggleOnDeath = true}). Rotate: the player turns to what the camera targets. ScrollSpeed: how much the mouse wheel changes the speed (0 = the wheel picks hotbar slots as usual).
+- `IsFreecam()`: true when it is freecam.
+- `GetFreecamSpeed()`: Returns the freecam speed.
+- `SetFreecamPosition(pos, yaw?, pitch?)`: moves the free camera there, and turns it (freecam must be on).
 - `SetFreelook(on)`: Freelook: look around (also in third person) without turning the player.
 - `SetZoom(z?)`: Zoom: 1 = normal, 4 = four times closer. Does not touch the FOV setting.
 - `SetDistance(8)`: third-person camera distance (nil = normal, 4). clip = true: goes through walls.
@@ -1650,6 +1656,7 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 - `Show(...)`: Shows it.
 - `ActionBar(...)`: Action bar.
 - `RunCommand(cmd)`: Run command.
+- `GetMessages(100)`: the last 100 chat messages, oldest first (messages[#messages] is the newest). Each one: {Text, Source, Age, Interactions}. messages[1].Interactions[1].Click() clicks its first clickable part.
 - `MessageReceived` (event)
 - `IsChatting()`: ChatService.IsChatting(): the chat (T or /) is open.
 - `GetChatText()`: GetChatText(): the text typed in the open chat box, or nil when the chat is closed.
@@ -1784,7 +1791,11 @@ ClipboardService: the system clipboard.
 - `GetServer()`: {InGame, Singleplayer, Address, Name, Dimension, Players}
 - `ResetGame()`: undoes what code changed (player mods, hitboxes, glow, xray, packet blocks...). The Reset button does this too.
 - `CloseMenu()`: closes the open menu (pause, chest, inventory...). Returns true if one was open.
+- `AcceptResourcePack()`: clicks "Yes" on the server's resource pack question (the game downloads and loads it). AcceptResourcePack(false): tells the server the pack was accepted and loaded, without downloading it. Returns true when there was a pack to accept.
+- `GetResourcePackRequests()`: packs the server asked for that got no answer yet: {{Url, Hash, Required, Id}, ...}
 - `OnMenuChange` (event)
+- `OnResourcePackRequest` (event): OnResourcePackRequest:Connect(function(url, required, id) end): the server asks to use a resource pack.
+- `OnResourcePackAcceptSuccess` (event): OnResourcePackAcceptSuccess:Connect(function(url, id) end): the client told the server the pack loaded fine.
 - `OnGameJoin` (event)
 - `OnGameLeave` (event)
 - `Leave()`: GameService: joining and leaving worlds and servers. Leave(): leaves the world or server (to the main menu). Returns false when you are not in one.
@@ -1896,6 +1907,7 @@ ClipboardService: the system clipboard.
 ### Services.ItemService
 
 - `GetItems` = `allItems`
+- `WriteBook(pages, title?)`: writes the book and quill in your hand ({"page 1", "page 2", ...}, up to 100 pages of 1024 characters). With a title (up to 32 characters) the book is signed. Returns the number of pages.
 - `GetItem(slot)`: Returns the item.
 - `GetHeldItem()`: Returns the held item.
 - `FindItem` = `findItem`
@@ -1994,6 +2006,13 @@ ClipboardService: the system clipboard.
 - `SetCriticals(on)`: SetCriticals(true): every attack packet you send (clicks, KillAura, Entity:Attack) is preceded by two tiny position packets, so the server counts the hit as a critical while you stand on the ground.
 - `SetAutoSprint(on)`: true / number turns it on, false / nil turns it off
 - `SetFastPlace(on)`: SetFastPlace(true): holding right click places blocks / uses items every tick, without the normal 4-tick wait.
+- `SetKnockback(h, v)`: scales the knockback the server gives you (hits, explosions). 0, 0 = none, nil = normal.
+- `SetNoSlow(on)`: SetNoSlow(true): eating, bows, shields, soul sand, honey, cobwebs and berry bushes do not slow you down.
+- `SetSlippy(0.98)`: every block is that slippery (ice 0.98, blue ice 0.989, normal 0.6). nil = normal.
+- `GetVehicle()`: what you ride {Id, Type, Position, Velocity, OnGround, Yaw}, or nil.
+- `SetVehicleVelocity(Vector3)`: moves what you ride (boats, horses, pigs, minecarts). Returns false when you ride nothing.
+- `SetJesus(on)`: SetJesus(true): walk on water and lava (sneak to go in).
+- `SetTimer(2)`: the game ticks for you faster (2 = twice as fast, 0.5 = slower). nil or 1 = normal.
 - `SetStepHeight(h?)`: Sets the step height.
 - `SetJumpPower(p?)`: Sets the jump power.
 - `SetGravity(g?)`: Sets the gravity.
@@ -2084,9 +2103,11 @@ ClipboardService: the system clipboard.
 
 ### Services.RenderService
 
---------------------------------------------------------------------------- Render, chat, HUD, notifications, sound
-
 - `SetFullbright(on)`: Sets the fullbright.
+- `SetItemPhysics(true)`: items on the ground lie flat and stop bobbing and spinning.
+- `GetBlocks(block?, limit, fromCamera?)`: GetBlocks(block or {blocks}, limit?, fromCamera?): those blocks in every loaded chunk (all the game can draw, the whole render distance), nearest to the camera first (also in freecam). fromCamera = false: nearest to the player first. for _, b in ipairs(Services.RenderService.GetBlocks({"diamond_ore", "deepslate_diamond_ore"})) do b:Highlight() end
+- `GetEntities(limit?, fromCamera?)`: every entity your game knows and can draw (not only near you), nearest first.
+- `SetNoRender(what, on?)`: SetNoRender("Fire", true) or SetNoRender({Fire = true, Pumpkin = true, ...}): hides screen effects. Parts: Fire, Water (overlays), Totem (animation), Pumpkin (also powder snow), Vignette, Portal, Nausea.
 - `Highlight(obj, color)`: Highlight.
 - `Unhighlight(obj)`: Unhighlight.
 - `ClearHighlights()`: Clears highlights.
@@ -2160,6 +2181,12 @@ ClipboardService: the system clipboard.
 - `Delete(key)`: Delete.
 - `Keys()`: Keys.
 
+### Services.SwarmService
+
+- `Send(text, channel?)`: to every other game. channel (default "main") lets several swarms run apart.
+- `GetId()`: this game's id in the swarm (changes every start).
+- `OnMessage` (event)
+
 ### Services.TextureService
 
 - `SetTexture(item, look)`: look = another item (Enum.Items.X or an id) or a picture (file "x.png" or a URL). Returns a rule: rule:Remove().
@@ -2228,6 +2255,7 @@ ClipboardService: the system clipboard.
 
 --------------------------------------------------------------------------- WorldService: time, weather, dimension, biome and light.
 
+- `GetExplosionDamage(pos, power?, entity?)`: the damage an explosion at pos does to the entity (default: you), worked out like the server: distance, blocks in the way, difficulty, armor, protection and resistance. power: end crystal 6 (default), respawn anchor and bed 5, TNT 4, creeper 3. For CrystalAura: place where it hurts the target, not you.
 - `GetTime()`: Returns the time.
 - `GetDay()`: Returns the day.
 - `IsDay()`: true when it is day.
@@ -2264,7 +2292,12 @@ ClipboardService: the system clipboard.
 - `obj:Highlight(color)`
 - `obj:Unhighlight()`
 - `obj:Interact()`
-- `obj:Place()`
+- `obj:GetBreakTime()`: block:GetBreakTime(): seconds to mine it with the held item (nil = can't be mined).
+- `obj:PacketMine()`: block:PacketMine(extraTicks?): mines with packets only (start, wait the mining time, stop). The client does not show cracks and you can look elsewhere meanwhile. Returns true when the block is gone.
+- `obj:PacketMineStart()`: block:PacketMineStart() / block:PacketMineStop() / block:PacketMineAbort(): the mining packets one by one.
+- `obj:PacketMineStop()`
+- `obj:PacketMineAbort()`
+- `obj:Place(opts)`: block:Place(options?): places the held block here. Against a neighbouring block, or right in the air when there is none (airplace). options: {Face = "up" | "down" | "north" | "south" | "east" | "west", Offhand = true, Airplace = false (only against a block), Swing = false (no hand swing)}. The server still checks the reach.
 - `obj:Break(timeout)`
 - `obj:DistanceTo(o)`
 
@@ -2288,7 +2321,8 @@ ClipboardService: the system clipboard.
 - `obj:LookAt(speed)`
 - `obj:Highlight(color)`
 - `obj:Unhighlight()`
-- `obj:Glow(on)`
+- `obj:Glow(on, color)`: entity:Glow(on, color?): the glow outline, seen through walls. With a color (Color3) the outline has that color (Chams).
+- `obj:GetExplosionDamage(pos, power)`: entity:GetExplosionDamage(pos, power): damage an explosion at pos would do to this entity (see WorldService).
 - `obj:DistanceTo(o)`
 
 ### Event

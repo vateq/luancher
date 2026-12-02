@@ -348,8 +348,10 @@ final class ServicesApi {
             String filter = l.isNoneOrNil(2) ? "" : str(l, 2);
             int limit = l.isNoneOrNil(3) ? 4096 : (int) l.toNumber(3);
             LocalPlayer p = player();
-            // With block kinds given ("a;b;c"): a fast scan of the loaded chunks (sections without them are skipped), up to 128 blocks away.
-            if (!filter.isEmpty()) return of(findBlocks(p, filter, Math.min(128, Math.max(0, l.toNumber(1))), limit));
+            // With block kinds given ("a;b;c"): a fast scan of the loaded chunks (sections without them are skipped),
+            // as far as the client has chunks (the whole render distance).
+            if (!filter.isEmpty()) return of(findBlocks(p.position().add(0, p.getEyeHeight() * 0.5, 0), filter,
+                Math.min(loadedRange(), Math.max(0, l.toNumber(1))), limit));
             double r = Math.min(24, Math.max(0, l.toNumber(1)));
             Vec3 c = p.position().add(0, p.getEyeHeight() * 0.5, 0);
             List<BlockPos> found = new ArrayList<>();
@@ -367,6 +369,27 @@ final class ServicesApi {
             found.sort(Comparator.comparingDouble(bp -> Vec3.atCenterOf(bp).distanceToSqr(c)));
             List<Object> out = new ArrayList<>();
             for (int i = 0; i < Math.min(limit, found.size()); i++) out.add(blockMap(found.get(i)));
+            return of(out);
+        });
+        // renderBlocks(filter, limit?, fromCamera?): blocks of these kinds in every loaded chunk (everything the game can
+        // render), nearest to the camera (or the player) first.
+        n.put("renderBlocks", (sc, l) -> {
+            LocalPlayer p = player();
+            String filter = str(l, 1);
+            int limit = l.isNoneOrNil(2) ? 4096 : (int) l.toNumber(2);
+            Vec3 c = (l.isNoneOrNil(3) || l.toBoolean(3)) ? renderCenter(p) : p.position();
+            return of(findBlocks(c, filter, loadedRange() * 2, limit));
+        });
+        // renderEntities(limit?, fromCamera?): every entity the client knows (all it can render), nearest first.
+        n.put("renderEntities", (sc, l) -> {
+            LocalPlayer p = player();
+            int limit = l.isNoneOrNil(1) ? 4096 : (int) l.toNumber(1);
+            Vec3 c = (l.isNoneOrNil(2) || l.toBoolean(2)) ? renderCenter(p) : p.position();
+            List<Entity> list = new ArrayList<>();
+            for (Entity e : mc().level.entitiesForRendering()) if (e != p && e.isAlive()) list.add(e);
+            list.sort(Comparator.comparingDouble(e -> e.position().distanceToSqr(c)));
+            List<Object> out = new ArrayList<>();
+            for (int i = 0; i < Math.min(limit, list.size()); i++) out.add(entityMap(list.get(i), p));
             return of(out);
         });
         n.put("blockTarget", (sc, l) -> {
@@ -409,20 +432,62 @@ final class ServicesApi {
             p.swing(InteractionHand.MAIN_HAND, p.getMainHandItem().getAttackAnimation(), false);
             return of(mc().level.getBlockState(bp).isAir());
         });
+        // blockPacketMine(x, y, z, action, face?): sends only the mining packet (start / stop / abort) for that block.
+        // The client does not mine it; the server breaks it when "stop" comes after enough time.
+        n.put("blockPacketMine", (sc, l) -> {
+            LocalPlayer p = LuaApi.actionPlayer();
+            BlockPos bp = pos(l, 1);
+            String action = LuaApi.str(l, 4);
+            Direction face = l.isNoneOrNil(5) ? faceTowards(p, bp) : Direction.byName(LuaApi.str(l, 5).toLowerCase(java.util.Locale.ROOT));
+            if (face == null) face = Direction.UP;
+            var a = switch (action) {
+                case "start" -> net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK;
+                case "stop" -> net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK;
+                case "abort" -> net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK;
+                default -> throw new IllegalArgumentException("PacketMine: action is start, stop or abort");
+            };
+            p.connection.send(new net.minecraft.network.protocol.game.ServerboundPlayerActionPacket(a, bp, face));
+            if (!action.equals("abort")) p.swing(InteractionHand.MAIN_HAND, p.getMainHandItem().getAttackAnimation(), false);
+            return NONE;
+        });
+        // blockBreakTicks(x, y, z): how many ticks mining this block takes with the held item (vanilla formula).
+        n.put("blockBreakTicks", (sc, l) -> {
+            LocalPlayer p = player();
+            BlockPos bp = pos(l, 1);
+            var st = mc().level.getBlockState(bp);
+            float perTick = st.getDestroyProgress(p, mc().level, bp);
+            return of(perTick <= 0 ? -1 : Math.ceil(1.0 / perTick));
+        });
         n.put("blockStopBreak", (sc, l) -> { if (mc().gameMode != null) mc().gameMode.stopDestroyBlock(); return NONE; });
+        // blockPlace(x, y, z, face?, offhand?, airplace?, swing?): places the held block at x, y, z.
+        // Against a neighbouring block when there is one; otherwise (airplace, the default) right in the air:
+        // the click goes to the empty spot itself, which the game fills because air can be replaced.
         n.put("blockPlace", (sc, l) -> {
             LocalPlayer p = LuaApi.actionPlayer();
             BlockPos bp = pos(l, 1);
+            Direction want = l.isNoneOrNil(4) ? null : Direction.byName(LuaApi.str(l, 4).toLowerCase(java.util.Locale.ROOT));
+            InteractionHand hand = !l.isNoneOrNil(5) && l.toBoolean(5) ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+            boolean air = l.isNoneOrNil(6) || l.toBoolean(6);
+            boolean swing = l.isNoneOrNil(7) || l.toBoolean(7);
+            if (!mc().level.getBlockState(bp).canBeReplaced()) return of(false, "There is already a block there");
+            BlockHitResult hitResult = null;
             for (Direction d : Direction.values()) {
+                if (want != null && d != want.getOpposite()) continue;
                 BlockPos against = bp.relative(d);
-                if (mc().level.getBlockState(against).isAir()) continue;
+                if (mc().level.getBlockState(against).canBeReplaced()) continue;
                 Direction face = d.getOpposite();
                 Vec3 hit = Vec3.atCenterOf(against).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
-                var r = mc().gameMode.useItemOn(p, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, against, false));
-                if (r.consumesAction()) p.swing(InteractionHand.MAIN_HAND, p.getMainHandItem().getInteractAnimation(), false);
-                return LuaApi.result(r);
+                hitResult = new BlockHitResult(hit, face, against, false);
+                break;
             }
-            return of(false, "No block next to it to place against");
+            if (hitResult == null) {
+                if (!air) return of(false, "No block next to it to place against");
+                Direction face = want != null ? want : faceTowards(p, bp);
+                hitResult = new BlockHitResult(Vec3.atCenterOf(bp), face, bp, false);
+            }
+            var r = mc().gameMode.useItemOn(p, hand, hitResult);
+            if (r.consumesAction() && swing) p.swing(hand, (hand == InteractionHand.MAIN_HAND ? p.getMainHandItem() : p.getOffhandItem()).getInteractAnimation(), false);
+            return LuaApi.result(r);
         });
         n.put("blockInteract", (sc, l) -> {
             LocalPlayer p = LuaApi.actionPlayer();
@@ -496,7 +561,7 @@ final class ServicesApi {
         // ------------------------------------------------------------ EntityService / Players
         n.put("entities", (sc, l) -> {
             LocalPlayer p = player();
-            double r = Math.min(128, l.isNoneOrNil(1) ? 32 : l.toNumber(1));
+            double r = Math.min(loadedRange(), l.isNoneOrNil(1) ? 32 : l.toNumber(1));
             String filter = l.isNoneOrNil(2) ? "" : str(l, 2);
             boolean playersOnly = filter.equals("players");
             boolean livingOnly = filter.equals("living");
@@ -832,7 +897,18 @@ final class ServicesApi {
     }
 
     /** Inventory index to InventoryMenu slot number. */
-    static List<Object> findBlocks(LocalPlayer p, String filter, double r, int limit) {
+    /** How far the client has chunks: the render distance (at least 128 blocks). */
+    static double loadedRange() {
+        return Math.max(128, (mc().options.getEffectiveRenderDistance() + 1) * 16 * 1.42);
+    }
+
+    /** The camera position (freecam included), or the player's eyes before the first frame. */
+    static Vec3 renderCenter(LocalPlayer p) {
+        var cam = mc().gameRenderer.mainCamera();
+        return cam.isInitialized() ? cam.position() : p.getEyePosition();
+    }
+
+    static List<Object> findBlocks(Vec3 c, String filter, double r, int limit) {
         java.util.Set<Block> want = new java.util.HashSet<>();
         for (String f : filter.split(";")) {
             if (f.isBlank()) continue;
@@ -840,8 +916,7 @@ final class ServicesApi {
             if (b == net.minecraft.world.level.block.Blocks.AIR && !f.contains("air")) throw new IllegalArgumentException("Unknown block: " + f.trim());
             want.add(b);
         }
-        var level = p.level();
-        Vec3 c = p.position().add(0, p.getEyeHeight() * 0.5, 0);
+        var level = mc().level;
         int ri = (int) Math.ceil(r);
         BlockPos base = BlockPos.containing(c);
         double r2 = r * r;

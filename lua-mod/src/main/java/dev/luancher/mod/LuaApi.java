@@ -234,6 +234,9 @@ final class LuaApi {
         Render3D.register(n);
         EntityData.register(n);
         GameState.register(n);
+        ChatMessages.register(n);
+        Swarm.register(n);
+        Combat.register(n);
         PacketSpy.register(n);
         PacketHookApi.register(n);
         Events.register(n);
