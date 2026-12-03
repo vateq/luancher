@@ -73,6 +73,10 @@ function safeScriptName(name) {
   return name;
 }
 
+// Examples rewritten in a newer Luancher: name -> revision. An instance with an older copy gets the new one;
+// the old copy is kept as <name>.old.lua when it differs.
+const UPDATED_EXAMPLES = { 'packetspy.lua': 2 };
+
 // Copies bundled example scripts into the instance. Each example is copied once (tracked in .examples),
 // so examples added in a newer Luancher appear, and ones the user deleted do not come back.
 async function seedScripts(instanceId) {
@@ -109,6 +113,18 @@ async function seedScripts(instanceId) {
     const target = path.join(dir, name);
     try { await fsp.copyFile(path.join(exampleScriptsDir, name), target, fs.constants.COPYFILE_EXCL); } catch { /* exists */ }
     copied.add(name);
+  }
+  for (const [name, rev] of Object.entries(UPDATED_EXAMPLES)) {
+    const tag = name + '@' + rev;
+    if (copied.has(tag) || !examples.includes(name)) continue;
+    const target = path.join(dir, name);
+    try {
+      const fresh = await fsp.readFile(path.join(exampleScriptsDir, name));
+      const old = await fsp.readFile(target).catch(() => null);
+      if (old && !old.equals(fresh)) await fsp.writeFile(path.join(dir, name.replace(/\.lua$/, '.old.lua')), old);
+      await fsp.writeFile(target, fresh);
+    } catch { /* leave it */ }
+    copied.add(tag);
   }
   await fsp.writeFile(markerPath, [...copied].join('\n') + '\n');
 }

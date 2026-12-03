@@ -731,9 +731,20 @@ h:Unhook()                            -- or h:SetEnabled(false); hooks.UnhookAll
 goes: `HookService.HookPacket(Enum.Packet.Attack, fn)`, `PacketService.Block(Enum.Packet.Attack)`.
 `HookPacket("*", fn)` hooks every packet.
 
-The **packetspy.lua** script shows every packet type with its count (`move_player_pos x120`); click one to see each
-time it was sent, click that to see its fields and Resend it, Block / Unblock the type, copy Lua code or the fields,
-or hide the type.
+The **packetspy.lua** script is a packet spy window in the theme colour (K hides it, M frees the mouse):
+
+* **● Record** starts capturing, **Pause** freezes the list while capturing goes on, **Clear** empties it.
+* **All / Out / In** pick the direction; the filter box filters by name or class while you type. **Ticks** also shows
+  packets sent every tick (keep_alive, client_tick_end, ping).
+* The header shows how many packets you send and receive per second.
+* Tabs: **Live** lists every packet, newest first, with its time and main fields. **Types** has one row per packet
+  type with its count and rate; click one to see only that type in Live (click the chip to show all again).
+  **Blocked** lists blocked and hidden types; click one to undo.
+* Click a packet: its fields appear on the right as boxes. Change values and press **Send edited** to send a changed
+  copy; **Undo edits** puts the values back. **Resend** sends it again as it was (an incoming packet is handled by the
+  game again). **Block type** / **Hide type** work on every packet of that type. **Copy code** copies Lua code that
+  sends the packet, **Copy fields** all its fields, **Copy class** the Java class name.
+* Closing the window unblocks what it blocked.
 
 ## 6e. Java code (JavaService)
 
