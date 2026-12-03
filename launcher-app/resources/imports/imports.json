@@ -1,5 +1,14 @@
 [
   {
+    "id": "tools",
+    "name": "Tools",
+    "file": "tools.lua",
+    "tagline": "Packet spy and game explorer windows in one line",
+    "description": "Tools.packetspy.load() opens the packet spy: packet types on the left (newest at the top, with counts), every packet of the clicked type in the middle, its fields on the right (edit them and send a changed copy, resend, block or hide the type, copy Lua code). Tools.explorer.load() opens the game explorer: the game tree, the Services and the open menu with every property. load() returns at once, so your script keeps running.",
+    "icon": "eye",
+    "example": "local Tools = require(\"tools\")\nTools.packetspy.load()   -- K hides it, M frees the mouse\nTools.explorer.load()    -- J hides it"
+  },
+  {
     "id": "pathing",
     "name": "Pathing",
     "file": "pathing.lua",

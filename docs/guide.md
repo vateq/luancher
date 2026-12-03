@@ -194,7 +194,7 @@ Inventory slots: 1-9 hotbar, 10-36 main inventory, 37-40 armor, 41 offhand.
 ## 3b. The game tree
 
 `game` is the live game as a tree. Every node has `Name`, `ClassName`, `GetChildren()` and `FindFirstChild(name)`;
-"." and ":" calls both work. The explorer (`explorer.lua`) shows this tree.
+"." and ":" calls both work. The explorer (`require("tools").explorer.load()`) shows this tree.
 
 | Node | Children and members |
 |---|---|
@@ -683,8 +683,9 @@ local p = packets.Create("ServerboundSetCarriedItemPacket", { slot = 2 })
 ```
 
 Also `StartCapture/StopCapture/ClearCapture/GetPackets(filter)`, `GetFieldTypes`, `ToString`, `Process`, `GetKnownPackets`.
-The **`packetspy.lua`** script is a ready remote spy: run it, press **K** to show the window and **M** for the mouse.
-It records, filters, shows fields, resends, blocks and copies code.
+The packet spy is in the **tools** library (Addons tab, Libraries): `require("tools").packetspy.load()` opens it,
+**K** hides / shows the window and **M** frees the mouse. It records, filters, shows fields, edits and resends, blocks
+and copies code.
 
 ### Hooks: see, change or drop a packet (HookService)
 
@@ -731,7 +732,7 @@ h:Unhook()                            -- or h:SetEnabled(false); hooks.UnhookAll
 goes: `HookService.HookPacket(Enum.Packet.Attack, fn)`, `PacketService.Block(Enum.Packet.Attack)`.
 `HookPacket("*", fn)` hooks every packet.
 
-The **packetspy.lua** script is a packet spy window in the theme colour (K hides it, M frees the mouse):
+The packet spy window (`require("tools").packetspy.load()`, in the theme colour; K hides it, M frees the mouse):
 
 * **Left**: every packet type seen, the newest at the top, with its count and rate. Close your inventory and
   `→ container_close x1` jumps to the top.
@@ -1162,8 +1163,16 @@ D.Clear()
 
 ## 6d. Explorer
 
-**`explorer.lua`** shows the `game` tree (Entities, Players, Blocks, Inventory, World, Camera, LocalPlayer and the
-explorer's own UserInterface), the Services and the open menu, with a properties panel and a Copy button. Run it, press **J** to show it and **M** for the mouse.
+`require("tools").explorer.load()` (the **tools** library) opens the explorer: the `game` tree (Entities, Players,
+Blocks, Inventory, World, Camera, LocalPlayer and the explorer's own UserInterface), the Services and the open menu,
+with a properties panel and a Copy button. **J** hides / shows it and **M** frees the mouse.
+
+```lua
+local Tools = require("tools")
+Tools.explorer.load()                              -- returns at once, your script keeps running
+Tools.packetspy.load({ Key = Enum.KeyCode.P })     -- another key to hide / show the window
+print(Tools.packetspy.IsOpen)
+```
 
 ## 7. Camera, including human-like aim
 
