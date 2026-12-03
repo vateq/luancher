@@ -1,7 +1,7 @@
 {
   "name": "luancher",
   "productName": "Luancher",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Minecraft launcher with Lua scripting",
   "main": "main/main.js",
   "author": "xvateq",

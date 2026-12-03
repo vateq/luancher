@@ -1,17 +1,13 @@
 -- packetspy.lua: see, block, edit and resend Minecraft packets.
 --
---   Record          starts / stops capturing (the list keeps what was captured)
---   All / Out / In  which direction to show; the filter box filters by name or class while you type
---   Ticks           also show packets sent every tick (keep_alive, client_tick_end, ping...)
---   Pause           freezes the list while recording goes on
+--   Left:    packet types, the newest at the top, with how many were seen (close inventory -> container_close x1).
+--   Middle:  click a type: every packet of that type, newest first. Click one.
+--   Right:   its fields. Change any value and press "Send edited" to send a changed copy. Resend sends it again as
+--            it was (incoming: the game handles it again). Block / Hide work on the whole type.
 --
---   Tabs:  Live     every packet, newest first, with its main fields
---          Types    one row per packet type with its count and rate; click one to see only that type in Live
---          Blocked  the types you blocked; click one to unblock it
---
---   Click a packet: its fields appear on the right. Change any value and press "Send edited" to send a changed copy.
---   Resend sends it again as it was (incoming: the game handles it again). Block / Hide work on the whole type.
---   Code copies Lua code that sends this packet, Fields copies all fields.
+--   Record starts / stops capturing, Pause freezes the lists, Clear empties them. All / Out / In picks the direction,
+--   the filter box filters by name or class while you type, Ticks also shows every-tick packets (keep_alive...),
+--   Blocked lists blocked and hidden types (click one to undo).
 --
 -- K hides / shows the window, M frees the mouse, the × button ends the script.
 local Create = Services.InstanceService.Create
@@ -30,7 +26,7 @@ local NOISE = { client_tick_end = true, keep_alive = true, ping = true, pong = t
 local gui = Create("LocalGui")
 gui.ShowOn = Enum.ShowOn.Everywhere
 
-local W, H = 720, 360
+local W, H = 800, 370
 local win = Create("Frame", gui)
 win.Size = UDim2.fromOffset(W, H)
 win.Position = UDim2.fromOffset(16, 16)
@@ -100,25 +96,29 @@ filter.TextSize = 7
 Create("Corner", filter).CornerRadius = UDim.new(0, 4)
 local noiseBtn = button(win, "Ticks", 422, TY, 40)
 
--- tabs
-local tabs, tab = {}, "Live"
-for i, t in ipairs({ "Live", "Types", "Blocked" }) do tabs[t] = button(win, t, 8 + (i - 1) * 60, TY + 22, 56, 16) end
-local typeChip = button(win, "", 190, TY + 22, 200, 16)
-typeChip.Visible = false
+local blockedBtn = button(win, "Blocked", 466, TY, 50)
 
--- left list
-local LX, LY, LW = 8, TY + 42, 396
+-- the two lists: packet types (left) and the packets of the selected type (middle)
+local LY = TY + 40
 local LH = H - LY - 8
-local listBox = Create("ScrollingFrame", win)
-listBox.Position = UDim2.fromOffset(LX, LY)
-listBox.Size = UDim2.fromOffset(LW, LH)
-listBox.BackgroundColor = PANEL
-listBox.BorderSize = 0
-Create("Corner", listBox).CornerRadius = UDim.new(0, 5)
-Create("ListLayout", listBox).Padding = UDim.new(0, 1)
+local function list(x, w, title)
+  local head = label(win, x + 2, TY + 22, w, title, DIM, 7)
+  local box = Create("ScrollingFrame", win)
+  box.Position = UDim2.fromOffset(x, LY)
+  box.Size = UDim2.fromOffset(w, LH)
+  box.BackgroundColor = PANEL
+  box.BorderSize = 0
+  Create("Corner", box).CornerRadius = UDim.new(0, 5)
+  Create("ListLayout", box).Padding = UDim.new(0, 1)
+  return box, head
+end
+local TW, IW = 220, 240
+local typeBox, typeHead = list(8, TW, "Packets (newest first)")
+local instBox, instHead = list(8 + TW + 6, IW, "Click a packet type")
+local LW = TW
 
 -- right pane
-local RX = LX + LW + 8
+local RX = 8 + TW + 6 + IW + 6
 local RW = W - RX - 8
 local right = frame(win, RX, TY + 22, RW, H - TY - 30, PANEL)
 local pTitle = label(right, 8, 6, RW - 16, "Click a packet", TEXT, 9)
@@ -143,7 +143,8 @@ local kept = {}
 local lastId = 0
 local recording, paused, showNoise = false, false, false
 local dirMode = "All"
-local onlyType = nil            -- "Outgoing|move_player_pos" shown alone in Live
+local selType = nil             -- "Outgoing|container_close": the type shown in the middle
+local showBlocked = false
 local selected = nil            -- the packet summary on the right
 local fieldVals, fieldBoxes = {}, {}
 local blocked, hidden = {}, {}
@@ -180,7 +181,12 @@ local function summary(p)
   if not ok or type(f) ~= "table" then s = "" else
     local keys = {}
     for k, v in pairs(f) do if type(v) ~= "table" or getmetatable(v) == Vector3 then keys[#keys + 1] = k end end
-    table.sort(keys)
+    -- numbers, text and vectors first (x=, slot=, message=), true/false flags last
+    table.sort(keys, function(a, b)
+      local ba, bb = type(f[a]) == "boolean", type(f[b]) == "boolean"
+      if ba ~= bb then return bb end
+      return a < b
+    end)
     local parts = {}
     for i = 1, math.min(4, #keys) do parts[#parts + 1] = keys[i] .. "=" .. fmt(f[keys[i]]) end
     s = table.concat(parts, "  ")
@@ -200,34 +206,46 @@ local function matches(p)
 end
 
 -- ---------------------------------------------------------------- rows (made once, reused)
-local rows, rowData, rowCols = {}, {}, {}
-local COLS = { { 4, 46 }, { 52, 150 }, { 206, LW - 214 } }   -- x and width of the three columns
-local function row(i)
-  if not rows[i] then
-    local b = Create("TextButton", listBox)
-    b.Size = UDim2.new(1, -4, 0, 13)
-    b.LayoutOrder = i
-    b.Text = ""
-    b.AutoButtonColor = true
-    b.MouseButton1Click:Connect(function()
-      local d = rowData[i]
-      if d and d.click then d.click() end
-    end)
-    local cols = {}
-    for c, xw in ipairs(COLS) do
-      local t = Create("TextLabel", b)
-      t.Position = UDim2.fromOffset(xw[1], 0)
-      t.Size = UDim2.fromOffset(xw[2], 13)
-      t.TextXAlignment = Enum.TextXAlignment.Left
-      t.TextSize = 7
-      t.Active = false
-      t.ClipsDescendants = true
-      cols[c] = t
+-- pool(box, columns): rows with up to three text columns {x, width}; returns add(n, texts, color, bg, click) and hide(from)
+local function pool(box, cols, width)
+  local rows, data, labels = {}, {}, {}
+  local function add(n, texts, color, bg, click)
+    if not rows[n] then
+      local b = Create("TextButton", box)
+      b.Size = UDim2.new(1, -4, 0, 13)
+      b.LayoutOrder = n
+      b.Text = ""
+      b.AutoButtonColor = true
+      b.MouseButton1Click:Connect(function() local d = data[n] if d then d() end end)
+      local ls = {}
+      for c, xw in ipairs(cols) do
+        local t = Create("TextLabel", b)
+        t.Position = UDim2.fromOffset(xw[1], 0)
+        t.Size = UDim2.fromOffset(xw[2], 13)
+        t.TextXAlignment = c == 1 and Enum.TextXAlignment.Left or (xw[3] or Enum.TextXAlignment.Left)
+        t.TextSize = 7
+        t.Active = false
+        t.ClipsDescendants = true
+        ls[c] = t
+      end
+      rows[n], labels[n] = b, ls
     end
-    rows[i], rowCols[i] = b, cols
+    local b, ls = rows[n], labels[n]
+    if type(texts) == "string" then texts = { texts } end
+    b.Visible = true
+    b.BackgroundColor = bg or (n % 2 == 0 and ROW2 or ROW)
+    for c = 1, #cols do
+      ls[c].Text = texts[c] or ""
+      ls[c].TextColor = c == 1 and color or DIM
+    end
+    ls[1].Size = UDim2.fromOffset(texts[2] and cols[1][2] or width - 12, 13)
+    data[n] = click
   end
-  return rows[i], rowCols[i]
+  local function hide(from) for i = from, #rows do rows[i].Visible = false; data[i] = nil end end
+  return add, hide, rows
 end
+local addType, hideTypes, typeRows = pool(typeBox, { { 4, 150 }, { 150, 62, Enum.TextXAlignment.Right } }, TW)
+local addInst, hideInsts, instRows = pool(instBox, { { 4, 44 }, { 50, IW - 58 } }, IW)
 
 -- ---------------------------------------------------------------- right pane
 local function clearFields()
@@ -292,10 +310,9 @@ local function edits()
   return changes, n
 end
 
--- ---------------------------------------------------------------- list
+-- ---------------------------------------------------------------- lists
 local function groupsOf()
   local groups, order = {}, {}
-  local now = os.clock()
   for _, p in ipairs(kept) do
     if matches(p) then
       local k = keyOf(p)
@@ -306,71 +323,66 @@ local function groupsOf()
       if p.Blocked then g.blocked = true end
     end
   end
-  table.sort(order, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.name < b.name end)
-  return order
+  table.sort(order, function(a, b) return a.last > b.last end)   -- the type seen most recently at the top
+  return order, groups
 end
 
 local function rebuild()
   dirty = false
-  for t, b in pairs(tabs) do setOn(b, t == tab) end
   for d, b in pairs(dirBtns) do setOn(b, d == dirMode) end
   setOn(noiseBtn, showNoise)
   setOn(pauseBtn, paused)
-  typeChip.Visible = tab == "Live" and onlyType ~= nil
-  if onlyType then typeChip.Text = "only " .. onlyType:gsub("^.-|", "") .. "   ×" end
+  setOn(blockedBtn, showBlocked)
   local n = 0
-  -- add({col1, col2, col3}, color, background, onClick); a string is one long line
-  local function add(texts, color, bg, click)
-    n = n + 1
-    if n > MAX_ROWS then return end
-    local b, cols = row(n)
-    if type(texts) == "string" then texts = { "", texts, "" } end
-    b.Visible = true
-    b.BackgroundColor = bg or (n % 2 == 0 and ROW2 or ROW)
-    for c = 1, 3 do
-      cols[c].Text = texts[c] or ""
-      cols[c].TextColor = c == 3 and TEXT or (c == 1 and DIM or color)
-    end
-    cols[2].Size = UDim2.fromOffset(texts[3] == "" and LW - 60 or COLS[2][2], 13)
-    rowData[n] = { click = click }
-  end
-  if tab == "Live" then
-    for i = #kept, 1, -1 do
-      local p = kept[i]
-      if matches(p) and (not onlyType or keyOf(p) == onlyType) then
-        local sel = selected and selected.Id == p.Id
-        add({ string.format("%.2fs", p.Time), arrow(p.Direction) .. " " .. p.Name, n < MAX_ROWS and summary(p) or "" },
-          p.Blocked and RED or (p.Direction == "Outgoing" and OUT_C or IN_C), sel and SEL or nil, function()
-            showPacket(p); dirty = true
-          end)
-        if n >= MAX_ROWS then break end
-      end
-    end
-    if n == 0 then add(recording and "  Waiting for packets..." or "  Press ● Record to start capturing", DIM, nil, nil) end
-  elseif tab == "Types" then
-    for _, g in ipairs(groupsOf()) do
-      local r = #(rate[g.dir][g.name] or {})
-      add({ "x" .. g.n, arrow(g.dir) .. " " .. g.name, r > 0 and (r .. " per second") or "-" },
-        (blocked[g.key] or g.blocked) and RED or (g.dir == "Outgoing" and OUT_C or IN_C), nil, function()
-          onlyType, tab = g.key, "Live"; dirty = true
-        end)
-    end
-    if n == 0 then add("  No packets yet", DIM, nil, nil) end
-  else
+  local order, groups = groupsOf()
+  if showBlocked then
+    typeHead.Text = "Blocked and hidden (click to undo)"
     for key in pairs(blocked) do
       local dir, name = key:match("^(.-)|(.*)$")
-      add({ "blocked", arrow(dir) .. " " .. name, "click to unblock" }, RED, nil, function()
+      n = n + 1
+      addType(n, { arrow(dir) .. " " .. name, "blocked" }, RED, nil, function()
         packets.Unblock(name, dir == "Outgoing" and Enum.PacketDirection.Outgoing or Enum.PacketDirection.Incoming)
         blocked[key] = nil; say("Unblocked " .. name); dirty = true
       end)
     end
     for key in pairs(hidden) do
       local dir, name = key:match("^(.-)|(.*)$")
-      add({ "hidden", arrow(dir) .. " " .. name, "click to show again" }, DIM, nil, function() hidden[key] = nil; dirty = true end)
+      n = n + 1
+      addType(n, { arrow(dir) .. " " .. name, "hidden" }, DIM, nil, function() hidden[key] = nil; dirty = true end)
     end
-    if n == 0 then add("  Nothing blocked or hidden", DIM, nil, nil) end
+    if n == 0 then n = 1; addType(1, "  Nothing blocked or hidden", DIM) end
+  else
+    typeHead.Text = string.format("Packets (newest first)  ·  %d types", #order)
+    for _, g in ipairs(order) do
+      n = n + 1
+      if n > MAX_ROWS then break end
+      local r = #(rate[g.dir][g.name] or {})
+      addType(n, { arrow(g.dir) .. " " .. g.name, "x" .. g.n .. (r > 0 and ("  " .. r .. "/s") or "") },
+        (blocked[g.key] or g.blocked) and RED or (g.dir == "Outgoing" and OUT_C or IN_C),
+        selType == g.key and SEL or nil, function() selType = g.key; dirty = true end)
+    end
+    if n == 0 then n = 1; addType(1, recording and "  Waiting for packets..." or "  Press ● Record to start", DIM) end
   end
-  for i = math.min(n, MAX_ROWS) + 1, #rows do rows[i].Visible = false; rowData[i] = nil end
+  hideTypes(math.min(n, MAX_ROWS) + 1)
+
+  -- every packet of the selected type, newest first
+  local m = 0
+  if selType then
+    local g = groups[selType]
+    instHead.Text = g and string.format("%s %s  ·  x%d", arrow(g.dir), g.name, g.n) or "(none left)"
+    for i = #kept, 1, -1 do
+      local p = kept[i]
+      if keyOf(p) == selType then
+        m = m + 1
+        addInst(m, { string.format("%.2fs", p.Time), summary(p) },
+          p.Blocked and RED or TEXT, (selected and selected.Id == p.Id) and SEL or nil, function() showPacket(p); dirty = true end)
+        if m >= MAX_ROWS then break end
+      end
+    end
+  else
+    instHead.Text = "Click a packet type"
+  end
+  hideInsts(m + 1)
 end
 
 -- ---------------------------------------------------------------- capture
@@ -421,13 +433,12 @@ recBtn.MouseButton1Click:Connect(function()
 end)
 pauseBtn.MouseButton1Click:Connect(function() paused = not paused; dirty = true end)
 clearBtn.MouseButton1Click:Connect(function()
-  kept, summaries, onlyType = {}, {}, nil
+  kept, summaries, selType = {}, {}, nil
   showPacket(nil)
   dirty = true
 end)
 for d, b in pairs(dirBtns) do b.MouseButton1Click:Connect(function() dirMode = d; dirty = true end) end
-for t, b in pairs(tabs) do b.MouseButton1Click:Connect(function() tab = t; dirty = true end) end
-typeChip.MouseButton1Click:Connect(function() onlyType = nil; dirty = true end)
+blockedBtn.MouseButton1Click:Connect(function() showBlocked = not showBlocked; dirty = true end)
 noiseBtn.MouseButton1Click:Connect(function() showNoise = not showNoise; dirty = true end)
 
 local function need()
@@ -458,14 +469,14 @@ blockBtn.MouseButton1Click:Connect(function()
   if blocked[key] then
     packets.Unblock(name, dir); blocked[key] = nil; say("Unblocked " .. name); blockBtn.Text = "Block type"
   else
-    packets.Block(name, dir); blocked[key] = true; say("Blocked " .. name .. " (tab Blocked to undo)"); blockBtn.Text = "Unblock type"
+    packets.Block(name, dir); blocked[key] = true; say("Blocked " .. name .. " (Blocked to undo)"); blockBtn.Text = "Unblock type"
   end
   dirty = true
 end)
 hideBtn.MouseButton1Click:Connect(function()
   if not need() then return end
   hidden[keyOf(selected)] = true
-  say("Hidden " .. selected.Name .. " (tab Blocked to show it again)")
+  say("Hidden " .. selected.Name .. " (Blocked to show it again)")
   showPacket(nil)
   dirty = true
 end)
