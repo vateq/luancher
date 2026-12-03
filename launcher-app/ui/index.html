@@ -45,7 +45,18 @@
 
   <header class="titlebar">
     <div class="brand">
-      <img class="logo" src="icon-64.png" alt="">
+      <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+        <defs>
+          <linearGradient id="logoPlanet" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color: var(--accent-light)"/><stop offset="1" style="stop-color: var(--accent-dark)"/></linearGradient>
+          <pattern id="logoGrid" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M8 0H0V8" fill="none" style="stroke: var(--accent)" stroke-width=".6" opacity=".35"/></pattern>
+        </defs>
+        <rect x="2" y="2" width="60" height="60" rx="15" style="fill: var(--bg-2)"/>
+        <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#logoGrid)"/>
+        <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.5" fill="none" style="stroke: var(--accent)" stroke-width="1.5" opacity=".45"/>
+        <circle cx="29" cy="35" r="16.5" fill="url(#logoPlanet)"/>
+        <circle cx="36" cy="28" r="4.6" style="fill: var(--bg-2)"/>
+        <circle cx="49.5" cy="14.5" r="5.2" style="fill: var(--accent)"/>
+      </svg>
       <span class="brand-name">Luancher</span>
       <span class="ver" id="appVersion"></span>
     </div>
@@ -287,17 +298,32 @@
 
       <!-- Settings -->
       <section class="panel" id="tab-settings">
-        <div class="settings launcher-settings">
-          <h3 class="settings-title">Launcher</h3>
-          <div class="field">
-            <span>Theme</span>
-            <div class="theme-swatches" id="themeSwatches"></div>
+        <div class="settings-grid">
+        <div class="settings launcher-settings appearance">
+          <div class="settings-head">
+            <h3 class="settings-title">Appearance</h3>
+            <button type="button" class="ghost-btn small" id="lookReset">Reset look</button>
           </div>
+          <div class="look-preview" aria-hidden="true">
+            <div class="lp-side"><div class="lp-inst on"><i></i></div><div class="lp-inst"><i></i></div><div class="lp-inst"><i></i></div></div>
+            <div class="lp-main"><div class="lp-hero"><div class="lp-title"></div><div class="lp-play"></div></div>
+              <div class="lp-cards"><div class="lp-card"></div><div class="lp-card"></div><div class="lp-card"></div></div></div>
+          </div>
+          <div class="look-group"><span class="look-label">Theme colour</span><div class="theme-swatches" id="themeSwatches"></div></div>
+          <div class="look-group"><span class="look-label">Second colour</span><div class="theme-swatches" id="secondSwatches"></div></div>
+          <div class="look-group"><span class="look-label">Background</span><div class="tiles" id="toneTiles"></div></div>
+          <div class="look-group"><span class="look-label">Pattern</span><div class="tiles" id="patternTiles"></div></div>
+          <div class="look-sliders" id="lookSliders"></div>
+          <div class="look-toggles" id="lookToggles"></div>
+          <p class="hint">The look is for the whole launcher. The theme colour also goes to the game (Luancher menus), at once if the game runs.</p>
+        </div>
+        <div class="settings-col">
+        <div class="settings">
+          <h3 class="settings-title">Launcher</h3>
           <label class="field lang-field">
             <span>Language</span>
             <select id="uiLang" class="select"></select>
           </label>
-          <p class="hint">The theme and the language are for the whole launcher. The theme colour also goes to the game (Luancher menus).</p>
         </div>
         <form id="settingsForm" class="settings">
           <h3 class="settings-title">This instance</h3>
@@ -328,6 +354,8 @@
           </div>
           <p class="hint" id="dataDir"></p>
         </form>
+        </div>
+        </div>
       </section>
     </main>
   </div>

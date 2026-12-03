@@ -1801,3 +1801,20 @@ Services.ItemService.GiveItem('minecraft:stick[minecraft:custom_name="Wand",mine
 Services.RenderService.SetLogo(false)
 wait(3)
 Services.RenderService.SetLogo(true)
+
+@@ VersionService.SetVersion
+-- Servers see 1.20.1 (protocol 763), the title screen too. Reset() goes back to the real version.
+Services.VersionService.SetVersion("1.20.1")
+print(Services.VersionService.GetVersion().Protocol)
+
+@@ VersionService.GetVersion
+local v = Services.VersionService.GetVersion()
+print(v.Name, v.Protocol, "real:", v.RealName, v.RealProtocol, "spoofed:", v.Spoofed)
+
+@@ VersionService.SetBrand
+-- The client brand shown on F3 and sent to servers.
+Services.VersionService.SetBrand("vanilla")
+
+@@ RenderService.SetThemeColor
+-- The in-game UI, logo and notifications turn orange (saved for the next start).
+Services.RenderService.SetThemeColor("#ff9b3d")

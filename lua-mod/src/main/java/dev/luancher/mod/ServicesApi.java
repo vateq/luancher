@@ -831,6 +831,7 @@ final class ServicesApi {
         PacketHooks.clearBlocks();
         PacketHooks.resetMoves();
         ExtraApi.resetGame();
+        VersionSpoof.reset();
         HudApi.resetGame();
         EntityData.resetAll();
         WorldEdits.restoreAll();

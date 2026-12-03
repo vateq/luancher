@@ -105,7 +105,7 @@ function confirmBox(title, text, ok = 'OK') { return dialog({ title, text, field
 const fmtGb = mb => (mb / 1024).toFixed(mb % 1024 ? 1 : 0) + ' GB';
 const fmtNum = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
 function versionColors(v) {
-  if (/^26\./.test(v)) return ['#46c87a', '#1d7444'];
+  if (/^26\./.test(v)) return ['var(--accent)', 'var(--accent-dark)'];
   if (/^25\./.test(v)) return ['#4fb8d9', '#1d5f7a'];
   if (/^1\.21\.(9|10|11)/.test(v)) return ['#7b8cff', '#3a3f9a'];
   if (/^1\.21\.[5-8]/.test(v)) return ['#b07bff', '#5a2f9a'];
@@ -1278,54 +1278,194 @@ document.querySelectorAll('[data-folder]').forEach(b => { b.onclick = () => call
 document.querySelectorAll('[data-win]').forEach(b => { b.onclick = () => api.window(b.dataset.win); });
 window.addEventListener('beforeunload', e => { if (script.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
-// ---------------------------------------------------------------- theme and language (whole launcher)
+// ---------------------------------------------------------------- look (theme) and language (whole launcher)
 const THEMES = [
   ['Green', '#3ddc84'], ['Yellow', '#f5c542'], ['Orange', '#ff9447'], ['Red', '#ff5d6c'], ['Pink', '#ff6fb5'],
   ['Purple', '#a77bff'], ['Blue', '#4d9fff'], ['Cyan', '#2ed3e6'], ['White', '#e8ebf2'],
 ];
+const SECONDS = [['Blue', '#5b8cff'], ['Purple', '#9b6bff'], ['Cyan', '#2ed3e6'], ['Pink', '#ff6fb5'], ['Orange', '#ff9447'], ['Green', '#3ddc84'], ['Grey', '#8b93a7']];
+// Background tones: bg, bg-2, panel, panel-2, panel-3, border, border-2, line, code, hover
+const TONES = {
+  midnight: ['Midnight', ['#0b0d12', '#0f1218', '#151922', '#1b2030', '#222839', '#252b3a', '#313a50', '#161b26', '#0e1117', '#151a24']],
+  graphite: ['Graphite', ['#0e0e10', '#131316', '#1a1a1e', '#222227', '#2a2a30', '#2a2a31', '#3a3a43', '#1c1c21', '#111114', '#1c1c21']],
+  navy: ['Navy', ['#08101f', '#0b1528', '#101c33', '#162540', '#1c2d4d', '#1f2f4f', '#2b3f66', '#132140', '#0a1324', '#12203a']],
+  forest: ['Forest', ['#08100c', '#0b1611', '#111e17', '#17271e', '#1e3127', '#20342a', '#2c4638', '#13211a', '#0a130e', '#14221a']],
+  wine: ['Wine', ['#120a0e', '#170d13', '#20131a', '#2a1922', '#34202b', '#38222d', '#4c2f3d', '#241520', '#140b10', '#24151d']],
+  oled: ['Black', ['#000000', '#050506', '#0c0c0e', '#141417', '#1b1b1f', '#1d1d22', '#2a2a31', '#111114', '#050506', '#121215']],
+  tinted: ['Tinted', null],
+};
+const PATTERNS = { grid: 'Grid', blueprint: 'Blueprint', dots: 'Dots', diagonal: 'Lines', none: 'None' };
+const LOOK_DEFAULT = { accent: '#3ddc84', secondary: '#5b8cff', tone: 'midnight', pattern: 'grid', patternStrength: 35, patternSize: 32,
+  radius: 12, scale: 100, glow: true, motion: true, gridCards: true };
+
 function hexRgb(hex) { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
 function rgbHex(r, g, b) { return '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join(''); }
 function mix(hex, to, t) { const a = hexRgb(hex), b = hexRgb(to); return rgbHex(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t); }
-// Sets every accent variable from one colour (lighter for gradients, darker for pressed parts, very dark for text on it).
-function applyTheme(hex) {
-  if (!/^#[0-9a-f]{6}$/i.test(hex || '')) hex = '#3ddc84';
-  const r = document.documentElement.style;
+const okHex = h => /^#[0-9a-f]{6}$/i.test(h || '');
+
+let look = Object.assign({}, LOOK_DEFAULT, (() => { try { return JSON.parse(localStorage.getItem('luancher.look') || '{}'); } catch { return {}; } })());
+
+// The background image of a pattern, with alpha a (0-1) and the size in pixels.
+function patternCss(kind, a, size, rgb) {
+  const c = `rgba(${rgb}, ${a})`, c2 = `rgba(${rgb}, ${Math.min(1, a * 2.2)})`;
+  switch (kind) {
+    case 'blueprint': return [`linear-gradient(${c2} 1px, transparent 1px), linear-gradient(90deg, ${c2} 1px, transparent 1px), linear-gradient(${c} 1px, transparent 1px), linear-gradient(90deg, ${c} 1px, transparent 1px)`,
+      `${size * 4}px ${size * 4}px, ${size * 4}px ${size * 4}px, ${size}px ${size}px, ${size}px ${size}px`];
+    case 'dots': return [`radial-gradient(circle at 1px 1px, ${c2} 1.1px, transparent 1.6px)`, `${size / 2}px ${size / 2}px`];
+    case 'diagonal': return [`repeating-linear-gradient(135deg, ${c} 0 1px, transparent 1px ${size / 2}px)`, 'auto'];
+    case 'none': return ['none', 'auto'];
+    default: return [`linear-gradient(${c} 1px, transparent 1px), linear-gradient(90deg, ${c} 1px, transparent 1px)`, `${size}px ${size}px`];
+  }
+}
+
+// Applies the whole look: colours, background tone, pattern, corners, size, glow and animations.
+function applyLook(l) {
+  l = Object.assign({}, LOOK_DEFAULT, l || {});
+  if (!okHex(l.accent)) l.accent = LOOK_DEFAULT.accent;
+  if (!okHex(l.secondary)) l.secondary = LOOK_DEFAULT.secondary;
+  look = l;
+  const r = document.documentElement.style, hex = l.accent;
   r.setProperty('--accent', hex);
   r.setProperty('--accent-rgb', hexRgb(hex).join(', '));
   r.setProperty('--accent-light', mix(hex, '#ffffff', 0.18));
   r.setProperty('--accent-2', mix(hex, '#000000', 0.18));
   r.setProperty('--accent-dark', mix(hex, '#000000', 0.45));
   r.setProperty('--on-accent', mix(hex, '#000000', 0.86));
+  r.setProperty('--second', l.secondary);
+  r.setProperty('--second-rgb', hexRgb(l.secondary).join(', '));
+  let t = (TONES[l.tone] || TONES.midnight)[1];
+  if (!t) t = TONES.midnight[1].map((c, i) => mix(c, hex, i < 2 ? 0.05 : i < 5 ? 0.07 : 0.1));
+  const names = ['--bg', '--bg-2', '--panel', '--panel-2', '--panel-3', '--border', '--border-2', '--line', '--code-bg', '--hover'];
+  names.forEach((n, i) => r.setProperty(n, t[i]));
+  r.setProperty('--bg-rgb', hexRgb(t[0]).join(', '));
+  r.setProperty('--panel-rgb', hexRgb(t[2]).join(', '));
+  r.setProperty('--glass', `rgba(${hexRgb(t[2]).join(', ')}, .92)`);
+  const a = (l.patternStrength / 100) * 0.1, size = l.patternSize;
+  const tint = mix('#ffffff', hex, 0.25);
+  const [img, sz] = patternCss(l.pattern, a.toFixed(4), size, hexRgb(tint).join(', '));
+  const [imgStrong] = patternCss(l.pattern, Math.min(0.5, a * 3.2).toFixed(4), size, hexRgb(mix('#ffffff', hex, 0.5)).join(', '));
+  r.setProperty('--pattern', img);
+  r.setProperty('--pattern-strong', imgStrong);
+  r.setProperty('--pattern-size', sz);
+  r.setProperty('--radius', l.radius + 'px');
+  document.body && applyBodyLook(l);
+  localStorage.setItem('luancher.look', JSON.stringify(l));
   localStorage.setItem('luancher.theme', hex);
   try { editor.refresh(); } catch { /* the editor is not made yet */ }
 }
-applyTheme(localStorage.getItem('luancher.theme') || '#3ddc84');
+function applyBodyLook(l) {
+  document.body.classList.toggle('no-glow', !l.glow);
+  document.body.classList.toggle('no-motion', !l.motion);
+  document.body.classList.toggle('grid-cards', !!l.gridCards);
+  document.body.style.zoom = String(l.scale / 100);
+}
+applyLook(look);
 
-function renderThemeSettings() {
-  const box = $('themeSwatches');
+let lookSaveTimer = null;
+async function setLook(change, rerender = true) {
+  const accentBefore = look.accent;
+  applyLook(Object.assign({}, look, change));
+  if (rerender) renderThemeSettings();
+  clearTimeout(lookSaveTimer);
+  lookSaveTimer = setTimeout(async () => {
+    try {
+      if (look.accent !== (state.theme || '').toLowerCase() || accentBefore !== look.accent) state = await call(api.setOption, 'theme', look.accent);
+      state = await call(api.setOption, 'look', look);
+    } catch { /* shown by call */ }
+  }, 200);
+}
+
+function swatchRow(box, list, cur, onPick, withCustom) {
   box.innerHTML = '';
-  const cur = (state.theme || '#3ddc84').toLowerCase();
-  const pick = async hex => {
-    applyTheme(hex);
-    state = await call(api.setOption, 'theme', hex);
-    renderThemeSettings();
-  };
-  for (const [name, hex] of THEMES) {
-    const b = el('button', 'swatch' + (hex === cur ? ' active' : ''));
+  for (const [name, hex] of list) {
+    const b = el('button', 'swatch' + (box.id === 'secondSwatches' ? ' small' : '') + (hex === cur ? ' active' : ''));
     b.type = 'button';
     b.title = name;
     b.style.background = `linear-gradient(160deg, ${mix(hex, '#ffffff', 0.15)}, ${mix(hex, '#000000', 0.2)})`;
-    b.onclick = () => pick(hex);
+    b.onclick = () => onPick(hex);
     box.appendChild(b);
   }
-  const custom = el('label', 'swatch swatch-custom' + (THEMES.some(t => t[1] === cur) ? '' : ' active'));
-  custom.title = 'Custom colour';
-  const input = el('input');
-  input.type = 'color';
-  input.value = cur;
-  input.onchange = () => pick(input.value.toLowerCase());
-  custom.appendChild(input);
-  box.appendChild(custom);
+  if (withCustom) {
+    const custom = el('label', 'swatch swatch-custom' + (box.id === 'secondSwatches' ? ' small' : '') + (list.some(t => t[1] === cur) ? '' : ' active'));
+    custom.title = 'Custom colour';
+    const input = el('input');
+    input.type = 'color';
+    input.value = cur;
+    input.oninput = () => applyLook(Object.assign({}, look, box.id === 'secondSwatches' ? { secondary: input.value } : { accent: input.value }));
+    input.onchange = () => onPick(input.value.toLowerCase());
+    custom.appendChild(input);
+    box.appendChild(custom);
+  }
+}
+
+function renderThemeSettings() {
+  swatchRow($('themeSwatches'), THEMES, look.accent, hex => setLook({ accent: hex }), true);
+  swatchRow($('secondSwatches'), SECONDS, look.secondary, hex => setLook({ secondary: hex }), true);
+
+  const tones = $('toneTiles');
+  tones.innerHTML = '';
+  for (const [id, [name, c]] of Object.entries(TONES)) {
+    const b = el('button', 'tile' + (look.tone === id ? ' active' : ''));
+    b.type = 'button';
+    const sw = el('span', 'tile-swatch');
+    const cols = c || TONES.midnight[1].map(x => mix(x, look.accent, 0.08));
+    sw.style.background = `linear-gradient(90deg, ${cols[1]} 0 30%, ${cols[0]} 30% 100%)`;
+    sw.style.boxShadow = `inset 0 -10px 0 ${cols[2]}`;
+    b.append(sw, el('span', null, name));
+    b.onclick = () => setLook({ tone: id });
+    tones.appendChild(b);
+  }
+
+  const pats = $('patternTiles');
+  pats.innerHTML = '';
+  for (const [id, name] of Object.entries(PATTERNS)) {
+    const b = el('button', 'tile' + (look.pattern === id ? ' active' : ''));
+    b.type = 'button';
+    const sw = el('span', 'tile-swatch');
+    const [img, sz] = patternCss(id, 0.22, 12, hexRgb(mix('#ffffff', look.accent, 0.4)).join(', '));
+    sw.style.backgroundColor = 'var(--bg)';
+    sw.style.backgroundImage = img;
+    sw.style.backgroundSize = sz;
+    b.append(sw, el('span', null, name));
+    b.onclick = () => setLook({ pattern: id });
+    pats.appendChild(b);
+  }
+
+  const sliders = $('lookSliders');
+  sliders.innerHTML = '';
+  const slider = (label, key, min, max, step, fmt) => {
+    const g = el('label', 'look-group');
+    const head = el('span', 'look-label');
+    const val = el('b', null, fmt(look[key]));
+    head.append(el('span', null, label), val);
+    const input = el('input');
+    input.type = 'range'; input.min = min; input.max = max; input.step = step; input.value = look[key];
+    input.oninput = () => { val.textContent = fmt(Number(input.value)); applyLook(Object.assign({}, look, { [key]: Number(input.value) })); };
+    input.onchange = () => setLook({ [key]: Number(input.value) }, false);
+    g.append(head, input);
+    sliders.appendChild(g);
+  };
+  slider('Pattern strength', 'patternStrength', 0, 100, 5, v => v + '%');
+  slider('Pattern size', 'patternSize', 16, 64, 4, v => v + ' px');
+  slider('Corner roundness', 'radius', 0, 20, 1, v => v + ' px');
+  slider('Launcher size', 'scale', 80, 130, 5, v => v + '%');
+
+  const toggles = $('lookToggles');
+  toggles.innerHTML = '';
+  const toggle = (label, key) => {
+    const l = el('label', 'check');
+    const input = el('input');
+    input.type = 'checkbox';
+    input.checked = !!look[key];
+    input.onchange = () => setLook({ [key]: input.checked }, false);
+    l.append(input, document.createTextNode(' ' + label));
+    toggles.appendChild(l);
+  };
+  toggle('Glow', 'glow');
+  toggle('Animations', 'motion');
+  toggle('Pattern on cards', 'gridCards');
+  $('lookReset').onclick = () => setLook(Object.assign({}, LOOK_DEFAULT));
+
   const sel = $('uiLang');
   if (!sel.options.length) {
     for (const [id, name] of Object.entries(window.I18N.LANGS)) {
@@ -1341,7 +1481,9 @@ function renderThemeSettings() {
 // ---------------------------------------------------------------- start
 (async () => {
   state = await api.getState();
-  applyTheme(state.theme);
+  // the saved look (config) wins over this window's copy; an older config only has the theme colour
+  applyLook(Object.assign({}, look, state.look || {}, okHex(state.theme) ? { accent: state.theme } : {}));
+  applyBodyLook(look);
   renderThemeSettings();
   render();
   redrawLog();

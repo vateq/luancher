@@ -106,7 +106,7 @@ local function defaults(cls)
       or cls == "Slider" or cls == "Dropdown" or cls == "ItemIcon" then
     d.Text, d.TextColor, d.TextSize, d.TextTransparency, d.TextWrapped = "", C(0xE8EBF2), 8, 0, false
     d.TextXAlignment, d.TextYAlignment = Enum.TextXAlignment.Center, Enum.TextYAlignment.Center
-    d.AccentColor = C(0x3DDC84)
+    d.AccentColor = C(native.themeGet and native.themeGet() or 0x3DDC84)
     if cls == "TextLabel" then d.Size, d.BackgroundTransparency, d.BorderSize = UDim2.fromOffset(100, 16), 1, 0 end
     if cls == "TextButton" then d.Size, d.BackgroundColor, d.AutoButtonColor, d.Text = UDim2.fromOffset(100, 18), C(0x2B3346), true, "Button" end
     if cls == "TextBox" then

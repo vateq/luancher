@@ -25,6 +25,16 @@ final class Ui {
         return 0xFF3DDC84;
     }
 
+    /** Changes the theme colour at once (the launcher sends it when you pick another theme) and saves it. */
+    static void setAccent(int rgb, boolean save) {
+        ACCENT = 0xFF000000 | (rgb & 0xFFFFFF);
+        ACCENT_DARK = darker(ACCENT);
+        if (save) {
+            ClientConfig.get().accent = String.format("#%06X", rgb & 0xFFFFFF);
+            ClientConfig.get().save();
+        }
+    }
+
     private static int darker(int c) {
         int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
         return 0xFF000000 | (r * 5 / 10) << 16 | (g * 5 / 10) << 8 | (b * 5 / 10);

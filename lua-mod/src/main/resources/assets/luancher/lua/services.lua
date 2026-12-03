@@ -196,7 +196,7 @@ function Block:Delete() local d = rawget(self, "_d"); local ok = native.blockDel
 function Block:UnDelete() local d = rawget(self, "_d"); local ok = native.blockUndelete(d.x, d.y, d.z); d.deleted = false; return ok end
 Block.Undelete = Block.UnDelete
 function Block:Refresh() rawset(self, "_d", native.blockGet(self.X, self.Y, self.Z)); rawset(self, "_v", nil); return self end
-function Block:Highlight(color) native.blockHighlight(self.X, self.Y, self.Z, color3int(color, 0x3DDC84)) end
+function Block:Highlight(color) native.blockHighlight(self.X, self.Y, self.Z, color3int(color, native.themeGet())) end
 function Block:Unhighlight() native.blockHighlight(self.X, self.Y, self.Z, -1) end
 function Block:Interact() return native.blockInteract(self.X, self.Y, self.Z) end
 -- block:GetBreakTime(): seconds to mine it with the held item (nil = can't be mined).
@@ -2624,7 +2624,7 @@ service("NotificationService", {
   Notify = function(opts, text, duration, color)
     if type(opts) ~= "table" then opts = { title = opts, text = text, duration = duration, color = color } end
     native.notify(tostring(opts.title or opts.Title or I.NAME), tostring(opts.text or opts.Text or ""),
-      opts.duration or opts.Duration or 4, color3int(opts.color or opts.Color, 0x3DDC84))
+      opts.duration or opts.Duration or 4, color3int(opts.color or opts.Color, native.themeGet()))
   end,
 })
 
@@ -3317,6 +3317,45 @@ end
 I.extend(Services.RenderService, {
   SetLogo = function(on) native.logoSet(on ~= false) end,
   IsLogoShown = function() return native.logoGet() end,
+  -- SetThemeColor(Color3 or "#RRGGBB"): the Luancher theme colour in game (menus, logo, notifications, new Lua UI).
+  -- The launcher calls it by itself when you pick another theme. Saved: it stays after a restart.
+  SetThemeColor = function(c)
+    if type(c) == "string" then c = Color3.fromHex(c) end
+    native.themeSet(I.color3int(c))
+  end,
+  -- GetThemeColor(): the theme colour as a Color3 (use it to give your own UI the launcher's colour).
+  GetThemeColor = function() return Color3.fromInt(native.themeGet()) end,
+})
+
+-- VersionService: which Minecraft version and client brand servers see. Reset (End) puts back the real ones.
+service("VersionService", {
+  -- SetVersion("1.21.1", protocol?, pingOnly?): servers see this version. The protocol number is looked up from the
+  -- name (GetVersionList); give it for other versions. pingOnly = true changes only the server list ping, joining
+  -- uses the real version. SetVersion(nil) puts back the real version.
+  -- A server without ViaVersion refuses a version it does not run; a server with ViaVersion sends that version's
+  -- packets, which this game cannot read for other versions, so joining with a fake version mostly fails.
+  SetVersion = function(name, protocol, pingOnly)
+    if name ~= nil then name = tostring(name) end
+    native.versionSet(name, protocol, pingOnly == true)
+  end,
+  -- GetVersion(): {Name, Protocol, RealName, RealProtocol, Spoofed, PingOnly, Brand}
+  GetVersion = function()
+    local v = native.versionGet()
+    return { Name = v.name, Protocol = v.protocol, RealName = v.realName, RealProtocol = v.realProtocol,
+      Spoofed = v.spoofed, PingOnly = v.pingOnly, Brand = v.brand }
+  end,
+  -- GetRealVersion(): the real version name and protocol, e.g. "26.3", 775.
+  GetRealVersion = function() local v = native.versionGet() return v.realName, v.realProtocol end,
+  -- SetBrand("vanilla"): the client brand servers see (normally "fabric"). SetBrand(nil) puts back the real one.
+  SetBrand = function(brand) native.versionBrand(brand ~= nil and tostring(brand) or nil) end,
+  -- GetBrand(): the brand servers see now.
+  GetBrand = function() return native.versionGet().brand end,
+  -- GetProtocol("1.20.1"): the protocol number of a version (763), or nil.
+  GetProtocol = function(name) return native.versionProtocol(tostring(name)) end,
+  -- GetVersionList(): {["1.8.9"] = 47, ...} every version with a known protocol number.
+  GetVersionList = function() return native.versionList() end,
+  -- Reset(): the real version and brand again.
+  Reset = function() native.versionSet(nil) native.versionBrand(nil) end,
 })
 
 service("StorageService", {

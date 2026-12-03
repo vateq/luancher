@@ -240,6 +240,7 @@ final class LuaApi {
         ModsApi.register(n);
         ItemEditor.register(n);
         FilesApi.register(n);
+        VersionSpoof.register(n);
         PacketSpy.register(n);
         PacketHookApi.register(n);
         Events.register(n);

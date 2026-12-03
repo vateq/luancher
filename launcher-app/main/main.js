@@ -125,6 +125,7 @@ async function stateFor() {
     selected: config.selected,
     closeOnLaunch: config.closeOnLaunch,
     theme: config.theme || '#3ddc84',
+    look: config.look || null,
     instances,
     running: games.size ? [...games.values()][games.size - 1].instanceId : null,
     busy,
@@ -222,7 +223,11 @@ ipcMain.handle('account:microsoft', async () => {
 
 ipcMain.handle('option:set', (_e, key, value) => {
   if (key === 'closeOnLaunch') config.closeOnLaunch = Boolean(value);
-  if (key === 'theme' && /^#[0-9a-f]{6}$/i.test(String(value))) config.theme = String(value).toLowerCase();
+  if (key === 'theme' && /^#[0-9a-f]{6}$/i.test(String(value))) {
+    config.theme = String(value).toLowerCase();
+    pushThemeToGames();
+  }
+  if (key === 'look' && value && typeof value === 'object') config.look = cleanLook(value);
   store.save(config);
   return stateFor();
 });
@@ -469,6 +474,36 @@ async function writeGameTheme(id) {
     await fsp.mkdir(path.dirname(file), { recursive: true });
     await fsp.writeFile(file, JSON.stringify(cfg, null, 2), 'utf8');
   } catch (err) { send('log', { level: 'WARN', text: `[Luancher] Could not save the game theme: ${err.message}` }); }
+}
+
+// The appearance settings of the launcher (Settings, Appearance). Only known keys and safe values are kept.
+function cleanLook(v) {
+  const hex = x => (/^#[0-9a-f]{6}$/i.test(String(x)) ? String(x).toLowerCase() : undefined);
+  const pick = (x, list) => (list.includes(x) ? x : undefined);
+  const num = (x, a, b) => (Number.isFinite(Number(x)) ? Math.min(b, Math.max(a, Number(x))) : undefined);
+  const out = {
+    accent: hex(v.accent), secondary: hex(v.secondary),
+    tone: pick(v.tone, ['midnight', 'graphite', 'navy', 'oled', 'tinted', 'forest', 'wine']),
+    pattern: pick(v.pattern, ['grid', 'blueprint', 'dots', 'diagonal', 'hex', 'none']),
+    patternStrength: num(v.patternStrength, 0, 100), patternSize: num(v.patternSize, 16, 64),
+    radius: num(v.radius, 0, 20), scale: num(v.scale, 80, 130),
+    glow: typeof v.glow === 'boolean' ? v.glow : undefined, motion: typeof v.motion === 'boolean' ? v.motion : undefined,
+    gridCards: typeof v.gridCards === 'boolean' ? v.gridCards : undefined,
+  };
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
+}
+
+// A new theme colour goes to the games that run now, through the bridge (the in-game menus change at once).
+let pushTimer = null;
+function pushThemeToGames() {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => {
+    const accent = config.theme || '#3ddc84';
+    for (const g of games.values()) {
+      bridge.evalCode(gameDirOf(g.instanceId), `Services.RenderService.SetThemeColor("${accent}")`, g.pid).catch(() => {});
+    }
+  }, 250);
 }
 
 // ---------------------------------------------------------------- play

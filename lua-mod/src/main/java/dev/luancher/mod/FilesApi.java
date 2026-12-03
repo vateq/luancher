@@ -38,6 +38,9 @@ final class FilesApi {
     static void register(Map<String, LuaApi.Native> n) {
         n.put("logoSet", (sc, l) -> { ClientConfig.get().showLogo = l.toBoolean(1); ClientConfig.get().save(); return NONE; });
         n.put("logoGet", (sc, l) -> of(ClientConfig.get().showLogo));
+        // themeSet(rgb): the Luancher theme colour in game (menus, logo, Lua UI defaults). themeGet() -> rgb.
+        n.put("themeSet", (sc, l) -> { Ui.setAccent((int) l.toNumber(1), true); return NONE; });
+        n.put("themeGet", (sc, l) -> of(Ui.ACCENT & 0xFFFFFF));
         n.put("fileRead", (sc, l) -> {
             Path p = resolve(str(l, 1));
             if (!Files.isRegularFile(p)) return NIL;

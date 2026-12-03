@@ -2,7 +2,7 @@
   "name": "luancher-lua",
   "displayName": "Luancher Lua",
   "description": "Write Luancher Lua and Python (PyCode) scripts with completions, hovers with examples, signatures and API checks, see and run the instance's scripts from the side bar, and run code in Minecraft from VS Code. Translate scripts between Lua and Python.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "publisher": "luancher",
   "license": "MIT",
   "repository": {

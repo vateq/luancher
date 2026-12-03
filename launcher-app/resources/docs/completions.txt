@@ -926,6 +926,15 @@ Services.UserInputService.Release|(input) Release.
 Services.UserInputService.ReleaseAll|() Release all.
 Services.UserInputService.InputBegan|event: :Connect(function(...) end)
 Services.UserInputService.InputEnded|event: :Connect(function(...) end)
+Services.VersionService|VersionService: which Minecraft version…
+Services.VersionService.SetVersion|(name?, protocol, pingOnly) SetVersion("1.21.1", protocol?, pingOnly?): servers see this version. The protocol number is looked up from the name (GetVersionList); give it for other versions. pingOnly = true changes only the server list ping, joining uses the real version. SetVersion(nil) puts back the real version. A server without ViaVersion refuses a version it does not run; a server with ViaVersion sends that version's pa
+Services.VersionService.GetVersion|() {Name, Protocol, RealName, RealProtocol, Spoofed, PingOnly, Brand}
+Services.VersionService.GetRealVersion|() the real version name and protocol, e.g. "26.3", 775.
+Services.VersionService.SetBrand|(brand?) SetBrand("vanilla"): the client brand servers see (normally "fabric"). SetBrand(nil) puts back the real one.
+Services.VersionService.GetBrand|() the brand servers see now.
+Services.VersionService.GetProtocol|(name) GetProtocol("1.20.1"): the protocol number of a version (763), or nil.
+Services.VersionService.GetVersionList|() {["1.8.9"] = 47, ...} every version with a known protocol number.
+Services.VersionService.Reset|() the real version and brand again.
 Services.VillagerService|service
 Services.VillagerService.FindVillagers|(radius?, profession?) Finds villagers (nil when there is none).
 Services.VillagerService.GetNearest|(radius, profession) Returns the nearest.

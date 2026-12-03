@@ -2,6 +2,11 @@
 
 Write Luancher Lua scripts in VS Code and run them in Minecraft.
 
+## New in 1.3
+
+* The new API of MLua 1.0.6: `VersionService` (the version and brand servers see: `SetVersion`, `GetVersion`,
+  `SetBrand`, `GetVersionList`, `Reset`) and `RenderService.SetThemeColor` / `GetThemeColor`.
+
 ## New in 1.2
 
 * The new API of MLua 1.0.5: `ModService` (call the Java code of other mods), `FileService` (files and configs in

@@ -43,7 +43,7 @@ into an AI assistant and ask it to write scripts.
    * [Addons: ScratchCode (blocks) and PyCode (Python)](#4b-addons-scratchcode-blocks-and-pycode-python)
 5. [User interface](#5-user-interface)
 6. [ESP and billboards](#6-esp-and-billboards)
-   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Explorer](#6d-explorer)
+   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [Explorer](#6d-explorer)
 7. [Camera, including human-like aim](#7-camera-including-human-like-aim)
 8. [Cookbook: complete scripts](#8-cookbook-complete-scripts)
 9. [HTTP](#9-http)
@@ -1043,6 +1043,40 @@ Services.RenderService.SetLogo(false)
 print(Services.RenderService.IsLogoShown())
 ```
 
+## 6r. Theme colour
+
+The in-game UI (script panel, windows, the logo, notifications, highlights) uses the theme colour. Changing the colour
+in the launcher (Settings, Appearance) changes it in every running game at once. From code:
+
+```lua
+Services.RenderService.SetThemeColor(Color3.fromRGB(255, 200, 60))   -- or "#ffc83c"; saved for the next start
+print(Services.RenderService.GetThemeColor())                          -- Color3
+```
+
+`NotificationService.Notify` and `Block:Highlight` use the theme colour when no colour is given.
+
+## 6s. Game version seen by servers (VersionService)
+
+`VersionService` changes the version the game reports: the protocol number in the handshake sent to a server, the
+version on the title screen and F3, and the client brand.
+
+```lua
+local V = Services.VersionService
+V.SetVersion("1.20.1")                -- servers see protocol 763; the title screen shows 1.20.1
+V.SetVersion("1.8.9", nil, true)      -- pingOnly: only the server list ping shows 1.8.9, joining uses the real version
+V.SetVersion("custom", 999)           -- a version that is not in the list needs its protocol number
+V.SetBrand("vanilla")                 -- the client brand (F3 and what servers are told)
+local v = V.GetVersion()              -- {Name, Protocol, RealName, RealProtocol, Spoofed, PingOnly, Brand}
+print(v.Name, v.Protocol, V.GetRealVersion(), V.GetProtocol("1.21.1"))
+for name, protocol in pairs(V.GetVersionList()) do print(name, protocol) end
+V.Reset()                             -- back to the real version and brand (Clear does this too)
+```
+
+Only the reported version changes: the game still speaks the 26.3 protocol. Use it to get past a server list or a
+plugin that checks the version number. Joining a server that really runs another version needs that server to speak
+26.3 (for example with ViaVersion); otherwise the connection fails after the handshake. `pingOnly` is the safe way to
+see how a server answers other versions.
+
 ## 6m. Discord status (DiscordPresenceService)
 
 Shows what you do in your Discord profile ("Playing ..."). It needs the Discord desktop app and an application id:
@@ -1640,7 +1674,7 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 
 ## Services
 
-[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FileService](#servicesfileservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [ModService](#servicesmodservice), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [SwarmService](#servicesswarmservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
+[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FileService](#servicesfileservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [ModService](#servicesmodservice), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [SwarmService](#servicesswarmservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VersionService](#servicesversionservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
 
 ### Services.AccountService
 
@@ -2370,6 +2404,19 @@ ClipboardService: the system clipboard.
 - `ReleaseAll()`: Release all.
 - `InputBegan` (event)
 - `InputEnded` (event)
+
+### Services.VersionService
+
+VersionService: which Minecraft version and client brand servers see. Reset (End) puts back the real ones.
+
+- `SetVersion(name?, protocol, pingOnly)`: SetVersion("1.21.1", protocol?, pingOnly?): servers see this version. The protocol number is looked up from the name (GetVersionList); give it for other versions. pingOnly = true changes only the server list ping, joining uses the real version. SetVersion(nil) puts back the real version. A server without ViaVersion refuses a version it does not run; a server with ViaVersion sends that version's packets, which this game cannot read for other versions, so joining with a fake version mostly fails.
+- `GetVersion()`: {Name, Protocol, RealName, RealProtocol, Spoofed, PingOnly, Brand}
+- `GetRealVersion()`: the real version name and protocol, e.g. "26.3", 775.
+- `SetBrand(brand?)`: SetBrand("vanilla"): the client brand servers see (normally "fabric"). SetBrand(nil) puts back the real one.
+- `GetBrand()`: the brand servers see now.
+- `GetProtocol(name)`: GetProtocol("1.20.1"): the protocol number of a version (763), or nil.
+- `GetVersionList()`: {["1.8.9"] = 47, ...} every version with a known protocol number.
+- `Reset()`: the real version and brand again.
 
 ### Services.VillagerService
 
