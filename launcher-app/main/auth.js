@@ -8,7 +8,7 @@ const CLIENT_ID = '00000000402b5328';
 const REDIRECT = 'https://login.live.com/oauth20_desktop.srf';
 const SCOPE = 'service::user.auth.xboxlive.com::MBI_SSL';
 
-const USER_AGENT = 'Luancher/0.5.0';
+const USER_AGENT = 'Luancher/0.5.1';
 
 async function post(url, body, form) {
   const res = await fetch(url, {

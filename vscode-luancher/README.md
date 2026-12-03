@@ -4,6 +4,10 @@ Write Luancher Lua scripts in VS Code and run them in Minecraft.
 
 ## New in 1.3
 
+* MLua 1.0.7: much more data on entities (attributes, ping, owner of projectiles, `PredictPosition`, `IsLookingAt`),
+  items (armour, potion effects, shulker contents, cooldown, `IsArmor`, `Equip`, `Drop`), blocks (biome, light,
+  sign text, redstone, `GetNeighbor`) and new `InventoryService` helpers (`GetFreeSlots`, `IsFull`, `GetArmor`,
+  `GetSummary`, `FindAll`).
 * The new API of MLua 1.0.6: `VersionService` (the version and brand servers see: `SetVersion`, `GetVersion`,
   `SetBrand`, `GetVersionList`, `ResetVersion`, `Reset`) and `RenderService.SetThemeColor` / `GetThemeColor`.
 

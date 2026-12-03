@@ -4189,4 +4189,91 @@ Services.GameService.GetAddress = function() return native.serverInfo().address 
 Services.GameService.IsSingleplayer = function() return native.serverInfo().singleplayer end
 -- Quit(): closes Minecraft like the Quit Game button.
 Services.GameService.Quit = function() return native.gameQuit() end
+
+-- ---------------------------------------------------------------- more helpers for items, inventory, blocks, entities
+-- Player slots: 1-9 hotbar, 10-36 backpack, 37 feet, 38 legs, 39 chest, 40 head, 41 offhand.
+I.extend(Services.InventoryService, {
+  -- GetFreeSlots(): the empty slot numbers of the hotbar and backpack (1-36).
+  GetFreeSlots = function()
+    local out = {}
+    for _, it in ipairs(allItems()) do if it.Slot <= 36 and it.Empty then out[#out + 1] = it.Slot end end
+    return out
+  end,
+  GetFreeSlotCount = function() return #Services.InventoryService.GetFreeSlots() end,
+  -- IsFull(): no empty slot in the hotbar and backpack.
+  IsFull = function() return #Services.InventoryService.GetFreeSlots() == 0 end,
+  -- GetHotbar(): items of slots 1-9 (empty slots are items with Empty = true).
+  GetHotbar = function() local all, out = allItems(), {} for i = 1, 9 do out[i] = all[i] end return out end,
+  -- GetBackpack(): items of slots 10-36.
+  GetBackpack = function() local all, out = allItems(), {} for i = 10, 36 do out[#out + 1] = all[i] end return out end,
+  -- GetArmor(): {Head, Chest, Legs, Feet}; a missing piece is nil.
+  GetArmor = function()
+    local all = allItems()
+    local function n(it) if it and not it.Empty then return it end end
+    return { Head = n(all[40]), Chest = n(all[39]), Legs = n(all[38]), Feet = n(all[37]) }
+  end,
+  GetOffhand = function() local it = allItems()[41] if it and not it.Empty then return it end end,
+  -- FindAll(q): every stack that matches (same queries as ItemService.FindItem).
+  FindAll = function(q) local out = {} for _, it in ipairs(allItems()) do if matches(it, q) then out[#out + 1] = it end end return out end,
+  -- GetSummary(): {[Key] = {Id, Name, Count}} with every kind of item you carry and its total count.
+  GetSummary = function()
+    local out = {}
+    for _, it in ipairs(allItems()) do
+      if not it.Empty then
+        local k = it.Key or it.Id
+        local e = out[k]
+        if e then e.Count = e.Count + it.Count else out[k] = { Id = it.Id, Name = it.Name, Count = it.Count } end
+      end
+    end
+    return out
+  end,
+})
+
+-- item:Drop(all?), item:Equip(hotbar?), item:MoveTo(slot, count?), item:CountAll() (same kind in the whole inventory),
+-- item:IsArmor(), item:IsFood(), item:IsTool(), item:IsWeapon() (item.IsBlock is a field).
+ItemMT.__index.Drop = function(it, all) return Services.InventoryService.Drop(it.Slot, all) end
+ItemMT.__index.Equip = function(it, hotbar) return Services.InventoryService.EquipItem(it, hotbar) end
+ItemMT.__index.MoveTo = function(it, slot, count) return Services.InventoryService.MoveItem(it.Slot, slot, count) end
+ItemMT.__index.CountAll = function(it) return Services.ItemService.CountItem(it) end
+ItemMT.__index.IsArmor = function(it) return it.EquipSlot ~= nil and it.EquipSlot ~= "MainHand" and it.EquipSlot ~= "OffHand" end
+ItemMT.__index.IsFood = function(it) return it.Food ~= nil end
+ItemMT.__index.IsTool = function(it) return it.ToolType ~= nil and it.ToolType ~= "none" end
+ItemMT.__index.IsWeapon = function(it) return it.Kind == "sword" or it.Kind == "bow" or it.Kind == "crossbow" or it.Kind == "trident" or it.Kind == "mace" or (it.AttackDamage or 0) > 1 end
+
+-- block:GetNeighbor(face) with face "up", "down", "north", "south", "east", "west" (or Enum.NormalId), block:GetNeighbors(),
+-- block:Above(), block:Below().
+local FACES = { up = { 0, 1, 0 }, top = { 0, 1, 0 }, down = { 0, -1, 0 }, bottom = { 0, -1, 0 }, north = { 0, 0, -1 }, front = { 0, 0, -1 },
+  south = { 0, 0, 1 }, back = { 0, 0, 1 }, east = { 1, 0, 0 }, right = { 1, 0, 0 }, west = { -1, 0, 0 }, left = { -1, 0, 0 } }
+function Block:GetNeighbor(face)
+  local f = FACES[tostring(I.isEnumItem(face) and face.Name or face):lower()]
+  check(f ~= nil, "GetNeighbor: face is up, down, north, south, east or west")
+  return Services.Blocks.GetBlock(self.X + f[1], self.Y + f[2], self.Z + f[3])
+end
+function Block:GetNeighbors()
+  local out = {}
+  for _, name in ipairs({ "up", "down", "north", "south", "east", "west" }) do out[name] = self:GetNeighbor(name) end
+  return out
+end
+function Block:Above() return self:GetNeighbor("up") end
+function Block:Below() return self:GetNeighbor("down") end
+
+-- entity:PredictPosition(seconds): where the entity will be if it keeps its velocity (for aiming at moving targets).
+function Entity:PredictPosition(seconds)
+  local v = self.Velocity
+  local t = (seconds or 0.05) * 20
+  return Vector3.new(self.X + v.X * t, self.Y + v.Y * t, self.Z + v.Z * t)
+end
+-- entity:IsLookingAt(target?, maxAngle?): true when the entity looks at target (a position, block or entity; you by
+-- default) within maxAngle degrees (default 15).
+function Entity:IsLookingAt(target, maxAngle)
+  local to
+  if target == nil then to = Services.PlayerService.GetPosition() + Vector3.new(0, 1.5, 0)
+  elseif I.isVector3(target) then to = target
+  elseif target.EyePosition then to = target.EyePosition
+  else to = target.Position + Vector3.new(0.5, 0.5, 0.5) end
+  local dir = (to - self.EyePosition).Unit
+  local look = self.LookVector
+  local dot = dir.X * look.X + dir.Y * look.Y + dir.Z * look.Z
+  return math.deg(math.acos(math.max(-1, math.min(1, dot)))) <= (maxAngle or 15)
+end
 end)()

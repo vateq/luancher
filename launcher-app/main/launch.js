@@ -42,7 +42,7 @@ function buildCommand(plan, instance, account) {
     version_type: 'Luancher',
     natives_directory: nativesDir,
     launcher_name: 'Luancher',
-    launcher_version: '0.5.0',
+    launcher_version: '0.5.1',
     classpath: classpath.join(sep),
     classpath_separator: sep,
     library_directory: paths.libraries,

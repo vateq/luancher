@@ -244,6 +244,7 @@ final class EntityData {
             m.put("ItemAge", ie.getAge());
         }
         if (e instanceof ExperienceOrb orb) m.put("XP", orb.getValue());
+        MoreData.entity(e, m);
     }
 
     private static String gamemodeOf(Player pl) {
@@ -315,6 +316,7 @@ final class EntityData {
             if (key != null) comps.add(key.getPath());
         }
         m.put("Components", comps);
+        MoreData.item(s, m);
     }
 
     /** Extra block fields for Blocks (keys are the Lua field names). */
@@ -345,5 +347,6 @@ final class EntityData {
                 m.put("CollisionBox", c);
             }
         }
+        MoreData.block(bp, st, m);
     }
 }

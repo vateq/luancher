@@ -1823,3 +1823,16 @@ Services.RenderService.SetThemeColor("#ff9b3d")
 -- Back to the real game version (a brand set with SetBrand stays).
 Services.VersionService.ResetVersion()
 print(Services.VersionService.GetVersion().Spoofed)   -- false
+
+@@ InventoryService.GetArmor
+local armor = Services.InventoryService.GetArmor()
+for _, part in ipairs({ "Head", "Chest", "Legs", "Feet" }) do
+  local it = armor[part]
+  print(part, it and (it.Name .. " " .. math.floor(it.DurabilityPercent or 100) .. "%") or "none")
+end
+
+@@ InventoryService.GetFreeSlots
+print("free slots:", #Services.InventoryService.GetFreeSlots(), "full:", Services.InventoryService.IsFull())
+
+@@ InventoryService.GetSummary
+for _, e in pairs(Services.InventoryService.GetSummary()) do print(e.Name, e.Count) end

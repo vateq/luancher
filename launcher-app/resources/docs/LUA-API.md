@@ -43,7 +43,7 @@ into an AI assistant and ask it to write scripts.
    * [Addons: ScratchCode (blocks) and PyCode (Python)](#4b-addons-scratchcode-blocks-and-pycode-python)
 5. [User interface](#5-user-interface)
 6. [ESP and billboards](#6-esp-and-billboards)
-   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [Explorer](#6d-explorer)
+   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [What entities, items and blocks tell you](#6t-what-entities-items-and-blocks-tell-you), [Explorer](#6d-explorer)
 7. [Camera, including human-like aim](#7-camera-including-human-like-aim)
 8. [Cookbook: complete scripts](#8-cookbook-complete-scripts)
 9. [HTTP](#9-http)
@@ -1077,6 +1077,62 @@ Only the reported version changes: the game still speaks the 26.3 protocol. Use 
 plugin that checks the version number. Joining a server that really runs another version needs that server to speak
 26.3 (for example with ViaVersion); otherwise the connection fails after the handshake. `pingOnly` is the safe way to
 see how a server answers other versions.
+
+## 6t. What entities, items and blocks tell you
+
+Every entity, item and block object carries a lot of data. These fields and methods are new in mLua 1.0.7.
+
+**Entities** (`Services.EntityService.GetEntities()`, `GetNearest`, events):
+
+```lua
+local z = Services.EntityService.GetEntities(32, "zombie")[1]
+print(z.Hostile, z.HealthPercent, z.Speed, z.HorizontalDistance, z.CanSee, z.Riding, z.Sleeping, z.FallFlying, z.Climbing)
+print(z.Attributes.MaxHealth, z.Attributes.MovementSpeed, z.Attributes.AttackDamage, z.Attributes.Armor,
+      z.Attributes.ArmorToughness, z.Attributes.KnockbackResistance, z.Attributes.Scale, z.Attributes.EntityReach)
+print(z.Aggressive, z.Leashed, z.Persistent)              -- mobs
+print(z.Tamed, z.Sitting, z.OwnedByMe)                    -- wolves, cats, parrots
+print(z.Ping, z.TabName, z.SkinModel, z.IsFriend, z.HeldSlot, z.IsLocalPlayer)  -- players
+print(z.OwnerId, z.OwnerName, z.MyProjectile)             -- arrows, tridents, pearls
+local aim = z:PredictPosition(0.25)                       -- where it will be in 0.25 s
+if z:IsLookingAt() then print("it looks at you") end      -- or z:IsLookingAt(otherEntity, 20)
+```
+
+**Items** (`ItemService`, `InventoryService`):
+
+```lua
+local it = Services.ItemService.GetHeldItem()
+print(it.DurabilityPercent, it.Unbreakable, it.Glint, it.Enchantable, it.RepairCost, it.Cooldown, it.CustomData)
+print(it.IsBlock, it.BlockId)                             -- blocks you can place
+print(it.EquipSlot, it.ArmorValue, it.ArmorToughness)     -- armour: "Head", "Chest", "Legs", "Feet"
+for _, fx in ipairs(it.Effects or {}) do print(fx.Id, fx.Level, fx.Duration) end   -- potions, tipped arrows
+for _, s in ipairs(it.Contents or {}) do print(s.Id, s.Count) end                  -- shulker boxes, bundles
+print(it:IsArmor(), it:IsFood(), it:IsTool(), it:IsWeapon(), it:CountAll())
+it:Equip()  it:MoveTo(10)  it:Drop(true)
+```
+
+**Inventory**:
+
+```lua
+local inv = Services.InventoryService
+print(inv.GetFreeSlotCount(), inv.IsFull())
+for _, slot in ipairs(inv.GetFreeSlots()) do print("empty", slot) end
+local armor = inv.GetArmor()                              -- {Head, Chest, Legs, Feet}, nil where nothing is worn
+print(armor.Chest and armor.Chest.DurabilityPercent)
+print(#inv.GetHotbar(), #inv.GetBackpack(), inv.GetOffhand())
+for _, stack in ipairs(inv.FindAll("arrow")) do print(stack.Slot, stack.Count) end
+for key, e in pairs(inv.GetSummary()) do print(e.Name, e.Count) end    -- every kind of item and its total
+```
+
+**Blocks**:
+
+```lua
+local b = Services.Blocks.GetTargetBlock()
+print(b.Biome, b.SkyLight, b.BlockLight, b.CanSeeSky, b.RedstonePower, b.Powered, b.Exposed)
+print(b.Item, b.DropsWithHeldItem, b.BlockEntity)
+if b.SignText then print(table.concat(b.SignText.Front, " / ")) end
+print(b:Above().Id, b:Below().Id, b:GetNeighbor("north").Id)
+for face, n in pairs(b:GetNeighbors()) do print(face, n.Id) end
+```
 
 ## 6m. Discord status (DiscordPresenceService)
 
@@ -2489,6 +2545,10 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `obj:Place(opts)`: block:Place(options?): places the held block here. Against a neighbouring block, or right in the air when there is none (airplace). options: {Face = "up" | "down" | "north" | "south" | "east" | "west", Offhand = true, Airplace = false (only against a block), Swing = false (no hand swing)}. The server still checks the reach.
 - `obj:Break(timeout)`
 - `obj:DistanceTo(o)`
+- `obj:GetNeighbor(face)`
+- `obj:GetNeighbors()`
+- `obj:Above()`
+- `obj:Below()`
 
 ### Color3
 
@@ -2513,6 +2573,8 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `obj:Glow(on, color)`: entity:Glow(on, color?): the glow outline, seen through walls. With a color (Color3) the outline has that color (Chams).
 - `obj:GetExplosionDamage(pos, power)`: entity:GetExplosionDamage(pos, power): damage an explosion at pos would do to this entity (see WorldService).
 - `obj:DistanceTo(o)`
+- `obj:PredictPosition(seconds)`: entity:PredictPosition(seconds): where the entity will be if it keeps its velocity (for aiming at moving targets).
+- `obj:IsLookingAt(target, maxAngle)`: entity:IsLookingAt(target?, maxAngle?): true when the entity looks at target (a position, block or entity; you by default) within maxAngle degrees (default 15).
 
 ### Event
 

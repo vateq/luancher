@@ -987,6 +987,10 @@ Block:PacketMineAbort|()
 Block:Place|(opts) block:Place(options?): places the held block here. Against a neighbouring block, or right in the air when there is none (airplace). options: {Face = "up" / "down" / "north" / "south" / "east" / "west", Offhand = true, Airplace = false (only against a block), Swing = false (no hand swing)}. The server still checks the reach.
 Block:Break|(timeout) 
 Block:DistanceTo|(o) 
+Block:GetNeighbor|(face) 
+Block:GetNeighbors|() 
+Block:Above|() 
+Block:Below|() 
 Color3.new|(r, g, b) 
 Color3.fromRGB|(r, g, b) 
 Color3.fromHex|(hex) 
@@ -1005,6 +1009,8 @@ Entity:Unhighlight|()
 Entity:Glow|(on, color) entity:Glow(on, color?): the glow outline, seen through walls. With a color (Color3) the outline has that color (Chams).
 Entity:GetExplosionDamage|(pos, power) entity:GetExplosionDamage(pos, power): damage an explosion at pos would do to this entity (see WorldService).
 Entity:DistanceTo|(o) 
+Entity:PredictPosition|(seconds) entity:PredictPosition(seconds): where the entity will be if it keeps its velocity (for aiming at moving targets).
+Entity:IsLookingAt|(target, maxAngle) entity:IsLookingAt(target?, maxAngle?): true when the entity looks at target (a position, block or entity; you by default) within maxAngle degrees (default 15).
 Event:Cancel|() event:Cancel() / event:UnCancel() / event:IsCancelled(): the same as the EventService functions.
 Event:UnCancel|() 
 Event:IsCancelled|() 
