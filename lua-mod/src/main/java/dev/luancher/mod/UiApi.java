@@ -42,7 +42,7 @@ final class UiApi {
         double pxs, pxo, pys, pyo;
         double sxs, sxo = 100, sys, syo = 100;
         double ax, ay;
-        int bg = 0x1A1F2B, border = 0x2E3648, textColor = 0xE8EBF2, accent = 0x3DDC84;
+        int bg = 0x1A1F2B, border = 0x2E3648, textColor = 0xE8EBF2, accent = Ui.ACCENT & 0xFFFFFF;
         double bgT, textT, textSize = 8;
         int borderPx = 1, z = 1, order;
         String text = "", placeholder = "", align = "center", valign = "center", selected = "";

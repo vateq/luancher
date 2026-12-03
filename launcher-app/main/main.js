@@ -78,6 +78,8 @@ function safeScriptName(name) {
 async function seedScripts(instanceId) {
   const dir = path.join(paths.instanceDir(instanceId), 'scripts');
   await fsp.mkdir(dir, { recursive: true });
+  // The fixed folders the game also makes: autorun (runs at start), workspace (files of scripts), libraries (require).
+  for (const f of ['autorun', 'workspace', 'libraries']) await fsp.mkdir(path.join(dir, f), { recursive: true });
   const markerPath = path.join(dir, '.examples');
   const oldMarker = path.join(dir, '.przyklady');
   let copied;
@@ -122,6 +124,7 @@ async function stateFor() {
     games: [...games.entries()].map(([runId, g]) => ({ runId, instanceId: g.instanceId, accountId: g.accountId, name: g.name, pid: g.pid })),
     selected: config.selected,
     closeOnLaunch: config.closeOnLaunch,
+    theme: config.theme || '#3ddc84',
     instances,
     running: games.size ? [...games.values()][games.size - 1].instanceId : null,
     busy,
@@ -219,6 +222,7 @@ ipcMain.handle('account:microsoft', async () => {
 
 ipcMain.handle('option:set', (_e, key, value) => {
   if (key === 'closeOnLaunch') config.closeOnLaunch = Boolean(value);
+  if (key === 'theme' && /^#[0-9a-f]{6}$/i.test(String(value))) config.theme = String(value).toLowerCase();
   store.save(config);
   return stateFor();
 });
@@ -271,7 +275,7 @@ ipcMain.handle('instance:delete', (_e, id) => {
 ipcMain.handle('versions:list', () => installer.listReleases());
 
 ipcMain.handle('folder:open', async (_e, id, sub) => {
-  const allowed = ['', 'mods', 'scripts', 'logs', 'screenshots', 'saves', 'scripts/imports', 'config'];
+  const allowed = ['', 'mods', 'scripts', 'logs', 'screenshots', 'saves', 'scripts/imports', 'scripts/libraries', 'scripts/autorun', 'scripts/workspace', 'config'];
   if (!allowed.includes(sub || '')) throw new Error('Folder not allowed');
   const dir = path.join(gameDirOf(id), sub || '');
   await fsp.mkdir(dir, { recursive: true });
@@ -359,13 +363,14 @@ ipcMain.handle('mods:remove', async (_e, id, file) => {
 async function importManifest() {
   try { return JSON.parse(await fsp.readFile(path.join(importsDir, 'imports.json'), 'utf8')); } catch { return []; }
 }
-const importsDirOf = id => path.join(gameDirOf(id), 'scripts', 'imports');
-const oldAddonsDirOf = id => path.join(gameDirOf(id), 'scripts', 'addons');   // where older versions installed them
+const importsDirOf = id => path.join(gameDirOf(id), 'scripts', 'libraries');
+// where older versions installed them (scripts/imports, and before that scripts/addons); still read by require
+const oldImportDirsOf = id => [path.join(gameDirOf(id), 'scripts', 'imports'), path.join(gameDirOf(id), 'scripts', 'addons')];
 ipcMain.handle('imports:list', async (_e, id) => {
   const list = await importManifest();
   return Promise.all(list.map(async a => {
     let installed = false, outdated = false;
-    for (const d of [importsDirOf(id), oldAddonsDirOf(id)]) {
+    for (const d of [importsDirOf(id), ...oldImportDirsOf(id)]) {
       try {
         const [mine, bundled] = await Promise.all([fsp.readFile(path.join(d, a.file), 'utf8'), fsp.readFile(path.join(importsDir, a.file), 'utf8')]);
         installed = true;
@@ -382,14 +387,16 @@ ipcMain.handle('imports:install', async (_e, id, importId) => {
   const dir = importsDirOf(id);
   await fsp.mkdir(dir, { recursive: true });
   await fsp.copyFile(path.join(importsDir, a.file), path.join(dir, a.file));
-  const old = path.join(oldAddonsDirOf(id), a.file);
-  if (fs.existsSync(old)) await shell.trashItem(old);
+  for (const d of oldImportDirsOf(id)) {
+    const old = path.join(d, a.file);
+    if (fs.existsSync(old)) await shell.trashItem(old);
+  }
   return true;
 });
 ipcMain.handle('imports:remove', async (_e, id, importId) => {
   const a = (await importManifest()).find(x => x.id === importId);
   if (!a) throw new Error('Unknown import');
-  for (const d of [importsDirOf(id), oldAddonsDirOf(id)]) {
+  for (const d of [importsDirOf(id), ...oldImportDirsOf(id)]) {
     const f = path.join(d, a.file);
     if (fs.existsSync(f)) await shell.trashItem(f);
   }
@@ -450,6 +457,20 @@ ipcMain.handle('bridge:eval', (_e, id, code, pid) => bridge.evalCode(gameDirOf(i
 ipcMain.handle('bridge:run', (_e, id, name, pid) => bridge.run(gameDirOf(id), safeScriptName(name), pid));
 ipcMain.handle('bridge:reset', (_e, id, pid) => bridge.reset(gameDirOf(id), pid));
 
+// The launcher theme colour also colours the Luancher menus in game (config/luancher-client.json, "accent").
+async function writeGameTheme(id) {
+  const file = path.join(gameDirOf(id), 'config', 'luancher-client.json');
+  let cfg = {};
+  try { cfg = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { /* new file */ }
+  const accent = config.theme || '#3ddc84';
+  if (cfg.accent === accent) return;
+  cfg.accent = accent;
+  try {
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, JSON.stringify(cfg, null, 2), 'utf8');
+  } catch (err) { send('log', { level: 'WARN', text: `[Luancher] Could not save the game theme: ${err.message}` }); }
+}
+
 // ---------------------------------------------------------------- play
 // game:play(instanceId, accountId?): starts a game. Several games can run at once (other accounts or instances).
 ipcMain.handle('game:play', async (_e, id, accId) => {
@@ -468,7 +489,10 @@ ipcMain.handle('game:play', async (_e, id, accId) => {
       report: (stage, label, done, total) => send('progress', { stage, label, done, total }),
     });
     store.save(config); // persists the resolved Fabric loader version
-    if (installer.luaSupported(instance)) await seedScripts(id);
+    if (installer.luaSupported(instance)) {
+      await seedScripts(id);
+      await writeGameTheme(id);
+    }
     const loaderText = instance.loader === 'fabric' ? `, Fabric ${instance.loaderVersion}` : '';
     send('log', { level: 'INFO', text: `[Luancher] Starting ${instance.name} (Minecraft ${instance.mcVersion}${loaderText}) as ${acc.name}` });
     if (!installer.luaSupported(instance)) {

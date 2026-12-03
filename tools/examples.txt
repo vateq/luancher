@@ -1739,3 +1739,65 @@ local b = Services.Blocks.GetTargetBlock()
 if target and b then
   print(target.Name, target:GetExplosionDamage(b.Position + Vector3.new(0.5, 1, 0.5), 6))
 end
+
+@@ ModService.GetMods
+-- Every installed mod with its id and version.
+for _, m in ipairs(Services.ModService.GetMods()) do print(m.Id, m.Version, m.Name) end
+
+@@ ModService.Call
+-- Call a static Java method of Minecraft or of another mod. Java objects come back as proxies.
+local mc = Services.ModService.Call("net.minecraft.client.Minecraft", "getInstance")
+print("FPS:", mc:getFps())
+print(Services.ModService.Call("java.lang.Math", "max", 3, 9))   -- 9
+
+@@ ModService.New
+-- Make a Java object and call its methods by name.
+local list = Services.ModService.New("java.util.ArrayList")
+list:add("a") list:add("b")
+print(list:size(), list:ToTable()[1])
+
+@@ FileService.LoadConfig
+-- A config in scripts/workspace/aura.json: the defaults fill in what the file is missing.
+local F = Services.FileService
+local cfg = F.LoadConfig("aura", { Range = 4, Enabled = true })
+cfg.Range = cfg.Range + 1
+F.SaveConfig("aura", cfg)
+print("range is now", cfg.Range)
+
+@@ FileService.WriteFile
+-- Write and read a text file in scripts/workspace.
+local F = Services.FileService
+F.WriteFile("notes/todo.txt", "find diamonds\n")
+F.AppendFile("notes/todo.txt", "build a house\n")
+print(F.ReadFile("notes/todo.txt"))
+
+@@ FileService.WriteJSON
+-- Save a table as JSON and read it back.
+Services.FileService.WriteJSON("stats.json", { kills = 3, friends = { "Steve" } })
+print(Services.FileService.ReadJSON("stats.json").kills)
+
+@@ ItemService.GetItemData
+-- Everything about the held item: name with & colours, lore, enchantments and /give data.
+local d = Services.ItemService.GetItemData()
+if d then
+  print(d.Id, d.Count, d.Name, d.Damage .. "/" .. d.MaxDamage)
+  for _, e in ipairs(d.Enchantments) do print(e.Id, e.Level) end
+  print(d.Give)
+end
+
+@@ ItemService.EditItem
+-- Rename the held item, add lore and enchantments (creative mode or singleplayer).
+print(Services.ItemService.EditItem({
+  Name = "&6&lFire Sword", Lore = { "&7Burns", "&#FF8800orange" },
+  Enchantments = { sharpness = 7, fire_aspect = 2 }, Unbreakable = true,
+}))
+
+@@ ItemService.GiveItem
+-- An item from /give data into the held slot (creative mode or singleplayer).
+Services.ItemService.GiveItem('minecraft:stick[minecraft:custom_name="Wand",minecraft:enchantment_glint_override=true] 1')
+
+@@ RenderService.SetLogo
+-- Hide the Luancher logo in the top left corner, and show it again after 3 seconds.
+Services.RenderService.SetLogo(false)
+wait(3)
+Services.RenderService.SetLogo(true)

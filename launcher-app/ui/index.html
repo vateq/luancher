@@ -228,9 +228,9 @@
         <h2 class="section-title">Addons</h2>
         <p class="lead">Addons change how you write scripts. Turn one on for this instance; it stays on until you turn it off.</p>
         <div id="addonList" class="addon-grid"></div>
-        <h2 class="section-title">Imports</h2>
-        <p class="lead">Imports are ready-made Lua modules. Installing copies one to <code>scripts/imports</code>; load it in a
-          script with <code>require("name")</code>.</p>
+        <h2 class="section-title">Libraries</h2>
+        <p class="lead">Libraries are ready-made Lua modules that turn long code into one line. Installing copies one to
+          <code>scripts/libraries</code>; load it in a script with <code>require("name")</code>.</p>
         <div id="importList" class="addon-grid"></div>
       </section>
 
@@ -287,7 +287,20 @@
 
       <!-- Settings -->
       <section class="panel" id="tab-settings">
+        <div class="settings launcher-settings">
+          <h3 class="settings-title">Launcher</h3>
+          <div class="field">
+            <span>Theme</span>
+            <div class="theme-swatches" id="themeSwatches"></div>
+          </div>
+          <label class="field lang-field">
+            <span>Language</span>
+            <select id="uiLang" class="select"></select>
+          </label>
+          <p class="hint">The theme and the language are for the whole launcher. The theme colour also goes to the game (Luancher menus).</p>
+        </div>
         <form id="settingsForm" class="settings">
+          <h3 class="settings-title">This instance</h3>
           <label class="field">
             <span>Instance name</span>
             <input name="name" maxlength="40">
@@ -362,6 +375,16 @@
   <script src="scratch.js"></script>
   <script src="lua-editor.js"></script>
   <script src="markdown.js"></script>
+  <script src="i18n.js"></script>
+  <script src="lang/de.js"></script>
+  <script src="lang/es.js"></script>
+  <script src="lang/fr.js"></script>
+  <script src="lang/it.js"></script>
+  <script src="lang/pt.js"></script>
+  <script src="lang/cs.js"></script>
+  <script src="lang/ru.js"></script>
+  <script src="lang/uk.js"></script>
+  <script src="lang/zh.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

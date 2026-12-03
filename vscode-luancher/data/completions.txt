@@ -501,6 +501,21 @@ Services.EventService.OnExplosion|event: :Connect(function(...) end)
 Services.EventService.OnTeleport|event: :Connect(function(...) end)
 Services.EventService.OnDeath|event: :Connect(function(...) end)
 Services.EventService.OnRespawn|event: :Connect(function(...) end)
+Services.FileService|service
+Services.FileService.ReadFile|(path) Read file.
+Services.FileService.WriteFile|(path, text) Write file.
+Services.FileService.AppendFile|(path, text) Append file.
+Services.FileService.Exists|(path) Exists.
+Services.FileService.IsFolder|(path) true when it is folder.
+Services.FileService.ListFiles|(folder?, recursive?) {Name, Path, IsFolder, Size, Modified}
+Services.FileService.MakeFolder|(path) Make folder.
+Services.FileService.Delete|(path) Delete.
+Services.FileService.Move|(from, to) Move.
+Services.FileService.ReadJSON|(path, default) the decoded value, or default when the file is missing or broken.
+Services.FileService.WriteJSON|(path, value) Write json.
+Services.FileService.LoadConfig|(name, defaults) workspace/name.json, with every missing key taken from defaults.
+Services.FileService.SaveConfig|(name, t) Save config.
+Services.FileService.GetFolder|() Returns the folder.
 Services.FishService|service
 Services.FishService.GetHook|() nil without a cast rod, otherwise {Position, InWater, Biting, Hooked}.
 Services.FishService.IsBiting|() true when it is biting.
@@ -669,6 +684,16 @@ Services.MinecraftSettings|service
 Services.MinecraftSettings.Set|(name, value) Sets the .
 Services.MinecraftSettings.Get|(name) Returns the value.
 Services.MinecraftSettings.List|() List.
+Services.ModService|service
+Services.ModService.GetMods|() every mod in this instance (Fabric, Minecraft and Java count too): {Id, Name, Version, Description, Authors}.
+Services.ModService.GetMod|(id) Returns the mod.
+Services.ModService.IsLoaded|(id) true when it is loaded.
+Services.ModService.GetClass|(name) GetClass("full.class.Name"): the class, to call static methods (Cls:method()) and read static fields (Cls:Get("X")).
+Services.ModService.Call|(cls, method, ...) Call("full.class.Name", "staticMethod", args...): calls a static method.
+Services.ModService.New|(cls, ...) New("full.class.Name", args...): makes a new object.
+Services.ModService.Get|(cls, field) Get / Set a static field: Get("full.class.Name", "FIELD").
+Services.ModService.Set|(cls, field, value) Sets the .
+Services.ModService.GetEntrypoints|(key?) GetEntrypoints("client"): the objects mods registered for a Fabric entrypoint ("main", "client", "modmenu"...): {Mod = "modid", Object = proxy}.
 Services.NotificationService|service
 Services.NotificationService.Notify|(opts?, text?, duration?, color?) Notify.
 Services.PacketService|service

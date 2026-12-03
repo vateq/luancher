@@ -757,7 +757,7 @@ final class ServicesApi {
             double seconds = l.isNoneOrNil(3) ? 4 : Math.max(0.5, Math.min(30, l.toNumber(3)));
             synchronized (NOTIFICATIONS) {
                 if (NOTIFICATIONS.size() >= 6) NOTIFICATIONS.remove(0);
-                NOTIFICATIONS.add(new Notification(str(l, 1), str(l, 2), l.isNoneOrNil(4) ? 0x3DDC84 : (int) l.toNumber(4),
+                NOTIFICATIONS.add(new Notification(str(l, 1), str(l, 2), l.isNoneOrNil(4) ? (Ui.ACCENT & 0xFFFFFF) : (int) l.toNumber(4),
                     now + (long) (seconds * 1000), now));
             }
             return NONE;

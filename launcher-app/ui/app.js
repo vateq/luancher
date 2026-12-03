@@ -872,7 +872,7 @@ async function installMod(h) {
 }
 
 // ---------------------------------------------------------------- addons and imports
-// Addons (ScratchCode, PyCode) are switched on per instance. Imports are Lua modules copied to scripts/imports.
+// Addons (ScratchCode, PyCode) are switched on per instance. Imports are Lua modules copied to scripts/libraries.
 let addonOn = {};
 async function refreshAddonState() {
   try {
@@ -940,7 +940,7 @@ async function loadImports() {
     }
     if (!a.installed || a.outdated) {
       const ins = el('button', 'primary-btn'); ins.append(icon('download'), document.createTextNode(a.outdated ? 'Update' : 'Install'));
-      ins.onclick = async () => { await call(api.imports.install, current.id, a.id); toast(`${a.name} installed in scripts/imports`); loadImports(); };
+      ins.onclick = async () => { await call(api.imports.install, current.id, a.id); toast(`${a.name} installed in scripts/libraries`); loadImports(); };
       actions.appendChild(ins);
     }
     card.append(head, el('p', null, a.description), pre, actions);
@@ -1278,9 +1278,71 @@ document.querySelectorAll('[data-folder]').forEach(b => { b.onclick = () => call
 document.querySelectorAll('[data-win]').forEach(b => { b.onclick = () => api.window(b.dataset.win); });
 window.addEventListener('beforeunload', e => { if (script.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
+// ---------------------------------------------------------------- theme and language (whole launcher)
+const THEMES = [
+  ['Green', '#3ddc84'], ['Yellow', '#f5c542'], ['Orange', '#ff9447'], ['Red', '#ff5d6c'], ['Pink', '#ff6fb5'],
+  ['Purple', '#a77bff'], ['Blue', '#4d9fff'], ['Cyan', '#2ed3e6'], ['White', '#e8ebf2'],
+];
+function hexRgb(hex) { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function rgbHex(r, g, b) { return '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join(''); }
+function mix(hex, to, t) { const a = hexRgb(hex), b = hexRgb(to); return rgbHex(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t); }
+// Sets every accent variable from one colour (lighter for gradients, darker for pressed parts, very dark for text on it).
+function applyTheme(hex) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex || '')) hex = '#3ddc84';
+  const r = document.documentElement.style;
+  r.setProperty('--accent', hex);
+  r.setProperty('--accent-rgb', hexRgb(hex).join(', '));
+  r.setProperty('--accent-light', mix(hex, '#ffffff', 0.18));
+  r.setProperty('--accent-2', mix(hex, '#000000', 0.18));
+  r.setProperty('--accent-dark', mix(hex, '#000000', 0.45));
+  r.setProperty('--on-accent', mix(hex, '#000000', 0.86));
+  localStorage.setItem('luancher.theme', hex);
+  try { editor.refresh(); } catch { /* the editor is not made yet */ }
+}
+applyTheme(localStorage.getItem('luancher.theme') || '#3ddc84');
+
+function renderThemeSettings() {
+  const box = $('themeSwatches');
+  box.innerHTML = '';
+  const cur = (state.theme || '#3ddc84').toLowerCase();
+  const pick = async hex => {
+    applyTheme(hex);
+    state = await call(api.setOption, 'theme', hex);
+    renderThemeSettings();
+  };
+  for (const [name, hex] of THEMES) {
+    const b = el('button', 'swatch' + (hex === cur ? ' active' : ''));
+    b.type = 'button';
+    b.title = name;
+    b.style.background = `linear-gradient(160deg, ${mix(hex, '#ffffff', 0.15)}, ${mix(hex, '#000000', 0.2)})`;
+    b.onclick = () => pick(hex);
+    box.appendChild(b);
+  }
+  const custom = el('label', 'swatch swatch-custom' + (THEMES.some(t => t[1] === cur) ? '' : ' active'));
+  custom.title = 'Custom colour';
+  const input = el('input');
+  input.type = 'color';
+  input.value = cur;
+  input.onchange = () => pick(input.value.toLowerCase());
+  custom.appendChild(input);
+  box.appendChild(custom);
+  const sel = $('uiLang');
+  if (!sel.options.length) {
+    for (const [id, name] of Object.entries(window.I18N.LANGS)) {
+      const o = el('option', null, name);
+      o.value = id;
+      sel.appendChild(o);
+    }
+    sel.onchange = () => window.I18N.setLang(sel.value);
+  }
+  sel.value = window.I18N.lang;
+}
+
 // ---------------------------------------------------------------- start
 (async () => {
   state = await api.getState();
+  applyTheme(state.theme);
+  renderThemeSettings();
   render();
   redrawLog();
   updateEditorButtons();

@@ -25,5 +25,68 @@
     "description": "ESP built from RenderService 3D drawings: boxes and tracers are drawn every frame with interpolated entity positions, so they follow moving mobs without lag. Name tags and health bars use BillboardService. Filter and color functions decide what is shown. ESP.Blocks marks blocks (beacons, spawners, ores) up to 128 blocks away.",
     "icon": "eye",
     "example": "local ESP = require(\"esplib\")\nlocal esp = ESP.new({ Tracers = true, MaxDistance = 64,\n  Filter = function(e) return e.TypeName == \"Monster\" end }):Start()\n-- later: esp:Set(\"Tracers\", false)  esp:Stop()\nlocal beacons = ESP.Blocks({ Blocks = { Enum.Blocks.Beacon }, Tracers = true }):Start()"
+  },
+  {
+    "id": "timers",
+    "name": "Timers",
+    "file": "timers.lua",
+    "icon": "bolt",
+    "tagline": "Every, After, Repeat, Cooldown and Debounce in one line",
+    "description": "Runs code every few seconds, once later, a number of times, or at most once in a while, without writing your own tick counters. Timers can be cancelled, skip time outside a world, and never fire a burst of calls after a lag spike.",
+    "example": "local Timers = require(\"timers\")\nlocal t = Timers.Every(5, function() print(\"5 s\") end)  -- t:Cancel()\nTimers.After(2, function() print(\"later\") end)\nlocal hit = Timers.Cooldown(0.5, function(e) e:Attack() end)"
+  },
+  {
+    "id": "hudstats",
+    "name": "HUD Stats",
+    "file": "hudstats.lua",
+    "icon": "cpu",
+    "tagline": "FPS, CPS, ping, coordinates and more on the HUD",
+    "description": "Shows FPS, clicks per second, ping, coordinates, nether coordinates, facing, biome, speed, time and more as a list on the HUD. Add your own lines with one function.",
+    "example": "local Hud = require(\"hudstats\")\nHud.Show({ \"fps\", \"cps\", \"ping\", \"coords\", \"nether\" })\nHud.AddItem(\"hp\", function() return \"HP \" .. math.floor(Services.PlayerService.GetHealth()) end)"
+  },
+  {
+    "id": "waypoints",
+    "name": "Waypoints",
+    "file": "waypoints.lua",
+    "icon": "route",
+    "tagline": "Waypoints through walls, a death point and a HUD compass",
+    "description": "Labels with the distance and a beam for every waypoint, an automatic \"death\" waypoint where you die, an arrow on the HUD that points to a waypoint, and the chat command /wp (add, del, list, show, hide, to). Saved per server and dimension.",
+    "example": "local WP = require(\"waypoints\")\nWP.TrackDeaths()\nWP.RegisterCommands()   -- /wp add base, /wp to base\nWP.ShowAll()"
+  },
+  {
+    "id": "inventory",
+    "name": "Inventory Tools",
+    "file": "inventory.lua",
+    "icon": "box",
+    "tagline": "Auto refill, durability warnings and chest sorting",
+    "description": "Refills hotbar stacks from your backpack, warns before a tool or armor piece breaks, and sorts the open chest or your inventory with one key.",
+    "example": "local Inv = require(\"inventory\")\nInv.AutoRefill()\nInv.DurabilityWarning({ Percent = 10 })\nInv.SortKey(Enum.KeyCode.R)  -- R sorts the open chest"
+  },
+  {
+    "id": "quickkeys",
+    "name": "Quick Keys",
+    "file": "quickkeys.lua",
+    "icon": "bolt",
+    "tagline": "Toggle sneak, auto sprint, zoom and on/off keys",
+    "description": "Toggle sneak and sprint, auto sprint, hold-to-zoom, a fullbright key, and Toggle(key, fn) for any feature you switch on and off.",
+    "example": "local Keys = require(\"quickkeys\")\nKeys.ToggleSneak(Enum.KeyCode.LeftControl)\nKeys.AutoSprint()\nKeys.Zoom(Enum.KeyCode.C, 4)\nKeys.Toggle(Enum.KeyCode.G, function(on) Services.PlayerService.SetFly(on) end, \"Fly\")"
+  },
+  {
+    "id": "speedrun",
+    "name": "Speedrun Timer",
+    "file": "speedrun.lua",
+    "icon": "play",
+    "tagline": "A HUD timer with splits and your best time",
+    "description": "Starts at your first step, shows the time and splits on the HUD, splits by itself at the Nether, a blaze rod, the stronghold, the End and the dragon, and saves your best time.",
+    "example": "local Run = require(\"speedrun\")\nRun.Start()\nRun.AutoSplits()"
+  },
+  {
+    "id": "profiler",
+    "name": "Profiler",
+    "file": "profiler.lua",
+    "icon": "cpu",
+    "tagline": "Find the slow part of your script",
+    "description": "Times functions and blocks of code: calls, total, average and worst time, printed as a table or shown on the HUD.",
+    "example": "local Profiler = require(\"profiler\")\nlocal scan = Profiler.Wrap(\"scan\", function() return Services.Blocks.FindBlocks(\"diamond_ore\", 32) end)\nscan()\nProfiler.Report()"
   }
 ]

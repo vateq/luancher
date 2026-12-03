@@ -35,14 +35,96 @@ public final class ScriptManager {
 
     public static Path scriptsDir() { return FabricLoader.getInstance().getGameDir().resolve("scripts"); }
 
+    /**
+     * Folders every instance has, which cannot be renamed, moved or deleted:
+     * autorun (runs by itself when Minecraft starts), workspace (files scripts read and write, e.g. configs,
+     * through FileService) and libraries (modules for require).
+     */
+    public static final List<String> SYSTEM_FOLDERS = List.of("autorun", "libraries", "workspace");
+
+    static boolean isSystemFolder(String rel) { return SYSTEM_FOLDERS.contains(rel.replace('\\', '/')); }
+
+    static Path workspaceDir() { return scriptsDir().resolve("workspace"); }
+
     static void init() {
         try {
             Files.createDirectories(scriptsDir());
+            for (String f : SYSTEM_FOLDERS) Files.createDirectories(scriptsDir().resolve(f));
         } catch (IOException e) {
             LuaLog.warn("Luancher", "Could not create the scripts folder: " + e.getMessage());
         }
         refresh();
         LuaLog.info("Luancher", "Lua 5.1.5 ready. Scripts: " + scriptsDir());
+    }
+
+    private static boolean autorunDone;
+
+    /** Runs every script in scripts/autorun once, when Minecraft has started (the first tick). */
+    static void autorun() {
+        if (autorunDone) return;
+        autorunDone = true;
+        List<String> list = new ArrayList<>();
+        for (String f : files()) if (f.startsWith("autorun/")) list.add(f);
+        if (list.isEmpty()) return;
+        LuaLog.info("Luancher", "Autorun: " + String.join(", ", list));
+        for (String f : list) {
+            try { execute(f); } catch (Exception e) { LuaLog.error(f, "Autorun failed: " + e.getMessage()); }
+        }
+    }
+
+    /**
+     * A free name for a new file or folder: "aura.lua" when it is free, otherwise "aura (1).lua", "aura (2).lua"...
+     * Double extensions stay together ("x.blocks.lua" becomes "x (1).blocks.lua").
+     */
+    static String uniqueName(String rel) {
+        if (!Files.exists(resolveSafe(rel))) return rel;
+        int slash = rel.lastIndexOf('/');
+        String dir = rel.substring(0, slash + 1), name = rel.substring(slash + 1);
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        int dot = lower.endsWith(".blocks.lua") ? name.length() - 11 : name.lastIndexOf('.');
+        if (dot <= 0) dot = name.length();
+        String base = name.substring(0, dot), ext = name.substring(dot);
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(.*) \\((\\d+)\\)$").matcher(base);
+        int n = 1;
+        if (m.matches()) { base = m.group(1); n = Integer.parseInt(m.group(2)) + 1; }
+        while (true) {
+            String cand = dir + base + " (" + n + ")" + ext;
+            if (!Files.exists(resolveSafe(cand))) return cand;
+            n++;
+        }
+    }
+
+    /** Checks a typed path ("pvp/combat/aura.lua"): no empty parts, "..", hidden names or characters Windows refuses. */
+    static String cleanPath(String typed) {
+        String t = typed.trim().replace('\\', '/');
+        while (t.startsWith("/")) t = t.substring(1);
+        while (t.endsWith("/")) t = t.substring(0, t.length() - 1);
+        if (t.isEmpty()) throw new IllegalArgumentException("Type a name");
+        for (String part : t.split("/")) {
+            String p = part.trim();
+            if (p.isEmpty() || p.equals("..") || p.startsWith(".") || p.matches(".*[:*?\"<>|].*") || p.endsWith("."))
+                throw new IllegalArgumentException("Name not allowed: " + part);
+        }
+        return t;
+    }
+
+    /** Copies a file (or a folder with everything in it) to a free name next to it. Returns the new path. */
+    static String duplicate(String rel) throws IOException {
+        Path src = resolveSafe(rel);
+        String to = uniqueName(rel);
+        Path dst = resolveSafe(to);
+        if (Files.isDirectory(src)) {
+            try (Stream<Path> all = Files.walk(src)) {
+                for (Path p : (Iterable<Path>) all::iterator) {
+                    Path t = dst.resolve(src.relativize(p).toString());
+                    if (Files.isDirectory(p)) Files.createDirectories(t); else Files.copy(p, t);
+                }
+            }
+        } else {
+            Files.copy(src, dst);
+        }
+        refresh();
+        return to;
     }
 
     /** Script name = path relative to the scripts folder with "/" separators, e.g. "pvp/aura.lua". */
@@ -56,6 +138,7 @@ public final class ScriptManager {
         try (Stream<Path> files = Files.walk(scriptsDir(), 8)) {
             files.filter(p -> Addons.runnable(p.getFileName().toString()) && Files.isRegularFile(p))
                 .map(ScriptManager::relName)
+                .filter(r -> !r.startsWith(".") && !r.contains("/."))
                 .sorted(Comparator.comparing(String::toLowerCase))
                 .forEach(found::add);
         } catch (IOException e) {
@@ -81,6 +164,7 @@ public final class ScriptManager {
 
     /** Moves or renames a file or folder (both relative). Running executions keep running. */
     static void move(String from, String to) throws IOException {
+        if (isSystemFolder(from)) throw new IOException(from + " is a system folder: it cannot be renamed or moved");
         Path src = resolveSafe(from), dst = resolveSafe(to);
         if (src.equals(dst)) return;
         if (Files.exists(dst)) throw new IOException("Already exists: " + to);
@@ -92,6 +176,7 @@ public final class ScriptManager {
 
     /** Deletes a file or an empty folder. */
     static void delete(String rel) throws IOException {
+        if (isSystemFolder(rel)) throw new IOException(rel + " is a system folder: it cannot be deleted");
         Files.delete(resolveSafe(rel));
         refresh();
     }
@@ -162,6 +247,7 @@ public final class ScriptManager {
     }
 
     static void tick(Minecraft mc) {
+        autorun();
         GameState.tick(mc);
         boolean inGame = mc.player != null && (mc.gui.screen() == null || (mc.gui.screen() instanceof LuaUiScreen && !UiApi.hasFocusedTextBox()));
         String target = mc.player == null ? "" : EntityData.targetKey();

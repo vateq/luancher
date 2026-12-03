@@ -3027,6 +3027,298 @@ local SwarmService = service("SwarmService", {
 SwarmService.OnMessage = SwarmMessage
 end
 
+-- Adds functions to a service that already exists (works with both Service.Fn() and Service:Fn()).
+function I.extend(svc, t)
+  for k, fn in pairs(t) do
+    if type(fn) == "function" then
+      svc[k] = function(a, ...) if a == svc then return fn(...) end return fn(a, ...) end
+    else
+      svc[k] = fn
+    end
+  end
+  return svc
+end
+
+-- ---------------------------------------------------------------------------
+-- ModService: the mods in this instance, and calling their Java code by name.
+--   for _, m in ipairs(Services.ModService.GetMods()) do print(m.Id, m.Version) end
+--   local Api = Services.ModService.GetClass("me.mod.SomeApi")     -- a class: call its static methods
+--   print(Api:getVersion())                                        -- Java method getVersion()
+--   local obj = Services.ModService.New("me.mod.Thing", 5)         -- new Thing(5)
+--   print(obj:Get("field"), obj:getName())
+-- Java objects come back as proxies; plain values (numbers, strings, booleans) come back as they are.
+do
+local JavaMethods = {}
+local JavaMeta = {}
+local function proxy(id, cls)
+  return setmetatable({ __h = id, __c = cls }, JavaMeta)
+end
+local function fromJava(tag, v, cls)
+  if tag == "h" then return proxy(v, cls) end
+  return v
+end
+local function fromItem(v)
+  if type(v) == "table" and v.__h then return proxy(v.__h, v.__c) end
+  return v
+end
+local function toJava(v, depth)
+  depth = depth or 0
+  if type(v) ~= "table" then return v end
+  local h = rawget(v, "__h")
+  if h then return { __h = h } end
+  check(depth < 16, "ModService: tables nested too deep")
+  if I.isVector3(v) then return { v.X, v.Y, v.Z } end
+  local out = {}
+  for k, x in pairs(v) do out[k] = toJava(x, depth + 1) end
+  return out
+end
+local function args(...)
+  local n = select("#", ...)
+  if n == 0 then return nil end
+  local parts = {}
+  for i = 1, n do parts[i] = I.jsonEncode(toJava((select(i, ...)))) end
+  return "[" .. table.concat(parts, ",") .. "]"
+end
+local function target(t)
+  if type(t) == "table" and rawget(t, "__h") then return rawget(t, "__h") end
+  check(type(t) == "string", "ModService: give a class name or a Java object")
+  return t
+end
+I.javaProxy = proxy
+
+JavaMethods.Call = function(self, name, ...) return fromJava(native.modCall(target(self), tostring(name), args(...))) end
+JavaMethods.Get = function(self, field) return fromJava(native.modGet(target(self), tostring(field))) end
+JavaMethods.Set = function(self, field, value) native.modSet(target(self), tostring(field), args(value)) end
+JavaMethods.GetClassName = function(self) return (native.modObjInfo(rawget(self, "__h"))) end
+JavaMethods.ToString = function(self) local _, s = native.modObjInfo(rawget(self, "__h")); return s end
+JavaMethods.IsClass = function(self) local _, _, c = native.modObjInfo(rawget(self, "__h")); return c end
+-- GetMembers(): {Name = "getName()", Kind = "method" | "field", Type, Static}, to see what you can call.
+JavaMethods.GetMembers = function(self)
+  local out = {}
+  for _, m in ipairs(native.modMembers(rawget(self, "__h"))) do
+    out[#out + 1] = { Name = m.name, Kind = m.kind, Type = m.type, Static = m.static }
+  end
+  return list(out)
+end
+-- ToTable(): a Java List / Set / array as a Lua list, a Map as {{Key, Value}, ...}.
+JavaMethods.ToTable = function(self)
+  local out = {}
+  for i, v in ipairs(native.modItems(rawget(self, "__h"))) do
+    if type(v) == "table" and not v.__h and (v.key ~= nil or v.value ~= nil) then
+      out[i] = { Key = fromItem(v.key), Value = fromItem(v.value) }
+    else
+      out[i] = fromItem(v)
+    end
+  end
+  return list(out)
+end
+JavaMethods.Release = function(self) native.modRelease(rawget(self, "__h")) end
+
+JavaMeta.__index = function(self, k)
+  local m = JavaMethods[k]
+  if m then return m end
+  if type(k) ~= "string" or k:sub(1, 2) == "__" then return nil end
+  -- obj:anyJavaMethod(...) calls the Java method of that name
+  return function(a, ...)
+    if rawequal(a, self) then return JavaMethods.Call(self, k, ...) end
+    if a == nil and select("#", ...) == 0 then return JavaMethods.Call(self, k) end
+    return JavaMethods.Call(self, k, a, ...)
+  end
+end
+JavaMeta.__tostring = function(self)
+  local cls, s = native.modObjInfo(rawget(self, "__h"))
+  return "Java " .. tostring(cls) .. ": " .. tostring(s)
+end
+JavaMeta.__eq = function(a, b) return rawget(a, "__h") == rawget(b, "__h") end
+
+local function modObj(m)
+  if not m then return nil end
+  return { Id = m.id, Name = m.name, Version = m.version, Description = m.description, Authors = list(m.authors or {}), Environment = m.environment }
+end
+
+service("ModService", {
+  -- GetMods(): every mod in this instance (Fabric, Minecraft and Java count too): {Id, Name, Version, Description, Authors}.
+  GetMods = function()
+    local out = {}
+    for _, m in ipairs(native.modList()) do out[#out + 1] = modObj(m) end
+    return list(out)
+  end,
+  GetMod = function(id) return modObj(native.modInfo(tostring(id))) end,
+  IsLoaded = function(id) return native.modInfo(tostring(id)) ~= nil end,
+  -- GetClass("full.class.Name"): the class, to call static methods (Cls:method()) and read static fields (Cls:Get("X")).
+  GetClass = function(name)
+    local id = native.modClass(tostring(name))
+    return proxy(id, (native.modObjInfo(id)))
+  end,
+  -- Call("full.class.Name", "staticMethod", args...): calls a static method.
+  Call = function(cls, method, ...) return fromJava(native.modCall(target(cls), tostring(method), args(...))) end,
+  -- New("full.class.Name", args...): makes a new object.
+  New = function(cls, ...) return fromJava(native.modNew(tostring(cls), args(...))) end,
+  -- Get / Set a static field: Get("full.class.Name", "FIELD").
+  Get = function(cls, field) return fromJava(native.modGet(target(cls), tostring(field))) end,
+  Set = function(cls, field, value) native.modSet(target(cls), tostring(field), args(value)) end,
+  -- GetEntrypoints("client"): the objects mods registered for a Fabric entrypoint ("main", "client", "modmenu"...):
+  -- {Mod = "modid", Object = proxy}.
+  GetEntrypoints = function(key)
+    local out = {}
+    for _, e in ipairs(native.modEntrypoints(tostring(key or "client"))) do
+      out[#out + 1] = { Mod = e.mod, Object = e.handle and proxy(e.handle) or nil, Error = e.error }
+    end
+    return list(out)
+  end,
+})
+end
+
+-- ---------------------------------------------------------------------------
+-- FileService: files in scripts/workspace, for configs and saved data. Paths are relative to that folder.
+--   local cfg = Services.FileService.LoadConfig("aura", { Range = 4.5, Players = true })
+--   cfg.Range = 5; Services.FileService.SaveConfig("aura", cfg)       -- scripts/workspace/aura.json
+do
+local function pretty(v, ind)
+  ind = ind or ""
+  if type(v) ~= "table" or I.isVector3(v) then return I.jsonEncode(v) end
+  local n = #v
+  local isList = n > 0 or next(v) == nil
+  if isList then for k in pairs(v) do if type(k) ~= "number" then isList = false break end end end
+  local inner = ind .. "  "
+  local parts = {}
+  if isList then
+    if n == 0 then return "[]" end
+    for i = 1, n do parts[i] = inner .. pretty(v[i], inner) end
+    return "[\n" .. table.concat(parts, ",\n") .. "\n" .. ind .. "]"
+  end
+  local keys = {}
+  for k, x in pairs(v) do if type(x) ~= "function" then keys[#keys + 1] = k end end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for i, k in ipairs(keys) do parts[i] = inner .. I.jsonEncode(tostring(k)) .. ": " .. pretty(v[k], inner) end
+  if #parts == 0 then return "{}" end
+  return "{\n" .. table.concat(parts, ",\n") .. "\n" .. ind .. "}"
+end
+local function cfgPath(name)
+  name = tostring(name)
+  if not name:find("%.%w+$") then name = name .. ".json" end
+  return name
+end
+local function fill(t, defaults)
+  for k, v in pairs(defaults) do
+    if t[k] == nil then t[k] = v
+    elseif type(v) == "table" and type(t[k]) == "table" and not I.isVector3(v) then fill(t[k], v) end
+  end
+  return t
+end
+local FileService
+FileService = service("FileService", {
+  ReadFile = function(path) return native.fileRead(tostring(path)) end,
+  WriteFile = function(path, text) native.fileWrite(tostring(path), tostring(text), false) end,
+  AppendFile = function(path, text) native.fileWrite(tostring(path), tostring(text), true) end,
+  Exists = function(path) return (native.fileExists(tostring(path))) end,
+  IsFolder = function(path) local _, f = native.fileExists(tostring(path)); return f end,
+  -- ListFiles(folder?, recursive?): {Name, Path, IsFolder, Size, Modified}
+  ListFiles = function(folder, recursive)
+    local out = {}
+    for _, f in ipairs(native.fileList(folder and tostring(folder) or nil, recursive == true)) do
+      out[#out + 1] = { Name = f.name, Path = f.path, IsFolder = f.folder, Size = f.size, Modified = f.modified }
+    end
+    return list(out)
+  end,
+  MakeFolder = function(path) native.fileMkdir(tostring(path)) end,
+  Delete = function(path) return native.fileDelete(tostring(path)) end,
+  Move = function(from, to) native.fileMove(tostring(from), tostring(to)) end,
+  -- ReadJSON(path, default): the decoded value, or default when the file is missing or broken.
+  ReadJSON = function(path, default)
+    local s = native.fileRead(tostring(path))
+    if not s then return default end
+    local ok, v = pcall(I.jsonDecode, s)
+    if ok and v ~= nil then return v end
+    native.log("WARN", "FileService.ReadJSON: " .. tostring(path) .. " is not valid JSON")
+    return default
+  end,
+  WriteJSON = function(path, value) native.fileWrite(tostring(path), pretty(value) .. "\n", false) end,
+  -- LoadConfig(name, defaults): workspace/name.json, with every missing key taken from defaults.
+  LoadConfig = function(name, defaults)
+    local t = FileService.ReadJSON(cfgPath(name), nil)
+    if type(t) ~= "table" then t = {} end
+    if type(defaults) == "table" then fill(t, defaults) end
+    return t
+  end,
+  SaveConfig = function(name, t) FileService.WriteJSON(cfgPath(name), t) end,
+  GetFolder = function() return "scripts/workspace" end,
+})
+end
+
+-- ---------------------------------------------------------------------------
+-- Item editor: everything about an item, like the item editor plugins. Changing items needs creative mode, or a
+-- singleplayer world. Names and lore take & colour codes: "&6&lFire Sword", "&#FF8800orange".
+--   Services.ItemService.EditItem({ Name = "&cFire Sword", Lore = {"&7Burns everything"},
+--     Enchantments = { Sharpness = 10, Fire_Aspect = 2 }, Unbreakable = true })
+do
+local function ench(list0)
+  local out = {}
+  for _, e in ipairs(list0 or {}) do out[#out + 1] = { Id = e.id, Level = e.level } end
+  return list(out)
+end
+local function enchIn(t)
+  if t == nil then return nil end
+  local out = {}
+  for k, v in pairs(t) do
+    if type(k) == "number" and type(v) == "table" then
+      out[#out + 1] = { id = tostring(v.Id or v.id or v[1]), level = tonumber(v.Level or v.level or v[2]) or 1 }
+    elseif type(k) == "number" then
+      out[#out + 1] = { id = tostring(v), level = 1 }
+    else
+      out[#out + 1] = { id = tostring(k):lower(), level = tonumber(v) or 1 }
+    end
+  end
+  return out
+end
+local function itemData(d)
+  if not d then return nil end
+  return {
+    Id = d.id, Count = d.count, MaxStack = d.maxStack, Name = d.name, DisplayName = d.displayName,
+    Lore = list(d.lore or {}), Enchantments = ench(d.enchantments), StoredEnchantments = ench(d.storedEnchantments),
+    Damage = d.damage, MaxDamage = d.maxDamage, Unbreakable = d.unbreakable, Glint = d.glint, Rarity = d.rarity,
+    Components = d.components or {}, Give = d.give,
+  }
+end
+local KEYS = { Id = "id", Count = "count", Name = "name", Lore = "lore", Damage = "damage", Unbreakable = "unbreakable",
+  Glint = "glint", Components = "components", Give = "give" }
+I.extend(ItemService, {
+  -- GetItemData(slot?): {Id, Count, Name, Lore, Enchantments = {{Id, Level}}, Damage, MaxDamage, Unbreakable, Glint,
+  -- Components = {["minecraft:x"] = "value"}, Give = "/give syntax"}. slot: 1-41, default the held item.
+  GetItemData = function(slot) return itemData(native.itemEditGet(slot or native.selectedSlot())) end,
+  -- EditItem(changes) or EditItem(slot, changes): changes Name, Lore, Enchantments ({Sharpness = 5} or
+  -- {{Id = "sharpness", Level = 5}}), StoredEnchantments (books), Count, Damage, Unbreakable, Glint (true / false /
+  -- "default"), Id (another item, keeping the data), Components ({["minecraft:max_stack_size"] = "64"}).
+  -- Returns "creative" or "singleplayer" (where it was applied).
+  EditItem = function(slot, changes)
+    if type(slot) == "table" then slot, changes = nil, slot end
+    check(type(changes) == "table", "EditItem: give a table of changes")
+    local c = {}
+    for k, v in pairs(changes) do
+      local key = KEYS[k] or KEYS[(tostring(k):gsub("^%l", string.upper))]
+      if key then c[key] = v end
+    end
+    if changes.Glint == "default" then c.glint = "default" end
+    c.enchantments = enchIn(changes.Enchantments or changes.enchantments)
+    c.storedEnchantments = enchIn(changes.StoredEnchantments or changes.storedEnchantments)
+    if type(changes.Lore) == "string" then c.lore = { changes.Lore } end
+    return native.itemEditSet(slot or native.selectedSlot(), I.jsonEncode(c))
+  end,
+  -- GiveItem('diamond_sword[enchantments={sharpness:5}] 1', slot?): an item from /give syntax (needs creative or singleplayer).
+  GiveItem = function(give, slot) return native.itemEditGive(tostring(give), slot) end,
+  -- GetEnchantmentList(): every enchantment id ("minecraft:sharpness", ...).
+  GetEnchantmentList = function() return list(native.itemEditEnchantments()) end,
+  -- CanEditItems(): true, "creative" / "singleplayer", or false and why.
+  CanEditItems = function() return native.itemEditCanEdit() end,
+})
+end
+
+-- The small Luancher logo in the top left corner of the game (saved: it stays off after a restart).
+I.extend(Services.RenderService, {
+  SetLogo = function(on) native.logoSet(on ~= false) end,
+  IsLogoShown = function() return native.logoGet() end,
+})
+
 service("StorageService", {
   Set = function(key, value) native.storageSet(tostring(key), value ~= nil and serialize(value) or nil) end,
   Get = function(key, default)

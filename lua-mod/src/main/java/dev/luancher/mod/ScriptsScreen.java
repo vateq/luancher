@@ -57,7 +57,15 @@ public final class ScriptsScreen extends ScaledScreen {
     private ScriptGui.Widget activeSlider;
     private ScriptGui.Widget focusedText;
 
-    private record Node(String path, String name, boolean folder, int depth) {}
+    private record Node(String path, String name, boolean folder, int depth) {
+        boolean system() { return folder && ScriptManager.isSystemFolder(path); }
+    }
+
+    // Right-click menu of the file tree.
+    private record MenuItem(String label, Runnable action, boolean danger) {}
+    private final List<MenuItem> menu = new ArrayList<>();
+    private int menuX, menuY;
+    private static final int MENU_W = 116, MENU_ROW = 13;
 
     // Language switch (top right of the editor): mBlock / mLua / mPy translates the open script, like in the launcher.
     private static final String[] LANGS = {"blocks", "lua", "python"};
@@ -131,7 +139,8 @@ public final class ScriptsScreen extends ScaledScreen {
         } catch (IOException e) {
             return;
         }
-        kids.sort(Comparator.comparing((Path p) -> !Files.isDirectory(p)).thenComparing(p -> p.getFileName().toString().toLowerCase()));
+        kids.sort(Comparator.comparing((Path p) -> !(depth == 0 && ScriptManager.isSystemFolder(p.getFileName().toString())))
+            .thenComparing(p -> !Files.isDirectory(p)).thenComparing(p -> p.getFileName().toString().toLowerCase()));
         for (Path p : kids) {
             String rel = ScriptManager.relName(p);
             boolean folder = Files.isDirectory(p);
@@ -218,8 +227,60 @@ public final class ScriptsScreen extends ScaledScreen {
         if (dragNode != null && dragMoved) {
             Ui.text(g, font, (dragNode.folder ? "▸ " : "") + dragNode.name, mx + 8, my + 4, Ui.ACCENT);
         }
+        if (!menu.isEmpty()) drawMenu(g, mx, my);
         String tip = tooltipAt(mx, my);
         if (tip != null) tooltip(g, tip, mx, my);
+    }
+
+    private void drawMenu(GuiGraphicsExtractor g, int mx, int my) {
+        int h = menu.size() * MENU_ROW + 4;
+        g.fill(menuX, menuY, menuX + MENU_W, menuY + h, 0xF0161A24);
+        g.outline(menuX, menuY, MENU_W, h, Ui.BORDER);
+        for (int i = 0; i < menu.size(); i++) {
+            MenuItem it = menu.get(i);
+            int y = menuY + 2 + i * MENU_ROW;
+            if (Ui.inside(mx, my, menuX, y, MENU_W, MENU_ROW)) g.fill(menuX + 1, y, menuX + MENU_W - 1, y + MENU_ROW, 0xFF24304A);
+            Ui.text(g, font, it.label(), menuX + 6, y + 3, it.danger() ? Ui.DANGER : Ui.TEXT);
+        }
+    }
+
+    /** Right click in the tree: actions for that entry (or for the scripts folder when n is null). */
+    private void openMenu(Node n, int x, int y) {
+        menu.clear();
+        selected = n == null ? "" : n.path;
+        if (n == null || n.folder) {
+            menu.add(new MenuItem("New script here", () -> startPrompt(PromptKind.NEW_FILE), false));
+            menu.add(new MenuItem("New folder here", () -> startPrompt(PromptKind.NEW_FOLDER), false));
+        }
+        if (n != null && !n.folder) {
+            menu.add(new MenuItem("Open", () -> openFile(n.path), false));
+            menu.add(new MenuItem("▶ Run", () -> {
+                try { ScriptManager.execute(n.path); } catch (Exception ex) { say(ex.getMessage()); }
+            }, false));
+        }
+        if (n != null && !n.system()) {
+            menu.add(new MenuItem("Rename / move", () -> startPrompt(PromptKind.RENAME), false));
+            menu.add(new MenuItem("Duplicate", () -> {
+                try {
+                    String to = ScriptManager.duplicate(n.path);
+                    expandTo(to);
+                    selected = to;
+                    rebuildTree();
+                    say("Made " + nameOf(to));
+                } catch (Exception ex) { say("Could not duplicate: " + ex.getMessage()); }
+            }, false));
+        }
+        if (n != null) menu.add(new MenuItem("Copy path", () -> {
+            minecraft.keyboardHandler.setClipboard(n.path);
+            say("Copied " + n.path);
+        }, false));
+        menu.add(new MenuItem("Show in Explorer", ScriptsScreen::openFolder, false));
+        if (n != null && !n.system()) menu.add(new MenuItem("Delete", () -> {
+            confirmDeleteUntil = System.currentTimeMillis() + 3000;
+            deleteSelected();
+        }, true));
+        menuX = Math.min(x, width - MENU_W - 2);
+        menuY = Math.min(y, height - menu.size() * MENU_ROW - 6);
     }
 
     private void drawSidebar(GuiGraphicsExtractor g, int mx, int my) {
@@ -245,7 +306,12 @@ public final class ScriptsScreen extends ScaledScreen {
             g.outline(6, py + 11, SIDE_W - 12, 14, Ui.BLUE);
             String shown = promptText + ((System.currentTimeMillis() / 500) % 2 == 0 ? "_" : "");
             Ui.text(g, font, Ui.fit(font, shown, SIDE_W - 20), 9, py + 14, Ui.TEXT);
-            Ui.text(g, font, promptError.isEmpty() ? "Enter confirms, Esc cancels" : promptError, 6, py + 28, promptError.isEmpty() ? Ui.MUTED : Ui.DANGER);
+            Ui.text(g, font, promptError.isEmpty() ? "Enter confirms, Esc cancels" : Ui.fit(font, promptError, SIDE_W - 12), 6, py + 28, promptError.isEmpty() ? Ui.MUTED : Ui.DANGER);
+            if (promptError.isEmpty() && prompt != PromptKind.RENAME) {
+                Ui.text(g, font, "A path like pvp/aura.lua makes", 6, py + 40, Ui.MUTED);
+                Ui.text(g, font, "the folders too. Taken names", 6, py + 50, Ui.MUTED);
+                Ui.text(g, font, "get (1), (2)...", 6, py + 60, Ui.MUTED);
+            }
             return;
         }
 
@@ -264,7 +330,14 @@ public final class ScriptsScreen extends ScaledScreen {
             int x = 6 + n.depth * 9;
             if (n.folder) {
                 Ui.text(g, font, EXPANDED.contains(n.path) ? "▾" : "▸", x, y + 2, Ui.MUTED);
-                Ui.text(g, font, Ui.fit(font, n.name, SIDE_W - x - 16), x + 9, y + 2, 0xFFE6C07B);
+                if (n.system()) {
+                    Ui.text(g, font, Ui.fit(font, n.name, SIDE_W - x - 26), x + 9, y + 2, Ui.ACCENT);
+                    int lx = SIDE_W - 13, ly = y + 2;   // a small lock: shackle and body
+                    g.outline(lx + 1, ly, 4, 4, Ui.MUTED);
+                    g.fill(lx, ly + 3, lx + 6, ly + 8, Ui.MUTED);
+                } else {
+                    Ui.text(g, font, Ui.fit(font, n.name, SIDE_W - x - 16), x + 9, y + 2, 0xFFE6C07B);
+                }
             } else {
                 LuaScript s = script(n.path);
                 int dot = s == null ? 0xFF555D70 : switch (s.status()) {
@@ -341,7 +414,15 @@ public final class ScriptsScreen extends ScaledScreen {
     }
 
     private String tooltipAt(int mx, int my) {
-        if (dragNode != null) return null;
+        if (dragNode != null || !menu.isEmpty()) return null;
+        Node hn = prompt == null ? nodeAt(mx, my) : null;
+        if (hn != null && hn.system()) {
+            return switch (hn.path) {
+                case "autorun" -> "autorun: scripts here run by themselves when Minecraft starts";
+                case "workspace" -> "workspace: files your scripts save (configs). Services.FileService reads and writes here";
+                default -> "libraries: modules for require(\"name\"). Launcher libraries are installed here";
+            };
+        }
         for (int i = 0; i < TOOLS.length; i++) {
             if (Ui.inside(mx, my, toolX(i), 22, toolW(), 14)) {
                 return switch (i) {
@@ -457,41 +538,56 @@ public final class ScriptsScreen extends ScaledScreen {
         promptText = k == PromptKind.RENAME ? nameOf(selected) : (k == PromptKind.NEW_FILE ? "new_script.lua" : "new_folder");
     }
 
+    private static String withExtension(String rel) {
+        String l = rel.toLowerCase(java.util.Locale.ROOT);
+        return l.endsWith(".lua") || (l.endsWith(".py") && Addons.enabled("pycode")) ? rel : rel + ".lua";
+    }
+
+    /** Opens every folder on the way to rel, so a new entry is visible. */
+    private static void expandTo(String rel) {
+        String p = parentOf(rel);
+        while (!p.isEmpty()) { EXPANDED.add(p); p = parentOf(p); }
+    }
+
     private void confirmPrompt() {
-        String name = promptText.trim();
-        if (name.isEmpty() || name.contains("/") || name.contains("\\") || name.startsWith(".") || name.matches(".*[:*?\"<>|].*")) {
-            promptError = "Name not allowed";
+        String name;
+        try {
+            name = ScriptManager.cleanPath(promptText);
+        } catch (IllegalArgumentException e) {
+            promptError = e.getMessage();
             return;
         }
         try {
             switch (prompt) {
                 case NEW_FILE -> {
-                    if (!name.toLowerCase().endsWith(".lua") && !(name.toLowerCase().endsWith(".py") && Addons.enabled("pycode"))) name += ".lua";
-                    String rel = join(targetFolder(), name);
+                    String rel = ScriptManager.uniqueName(withExtension(join(targetFolder(), name)));
                     Path p = ScriptManager.resolveSafe(rel);
-                    if (Files.exists(p)) { promptError = "A file with this name already exists"; return; }
                     Files.createDirectories(p.getParent());
-                    Files.writeString(p, ScriptTab.isBlockFile(name) ? BlockEditor.emptyFile(name) : CodeEditor.template(name), java.nio.charset.StandardCharsets.UTF_8);
-                    if (!targetFolder().isEmpty()) EXPANDED.add(targetFolder());
+                    Files.writeString(p, ScriptTab.isBlockFile(rel) ? BlockEditor.emptyFile(nameOf(rel)) : CodeEditor.template(nameOf(rel)), java.nio.charset.StandardCharsets.UTF_8);
+                    expandTo(rel);
                     ScriptManager.refresh();
                     prompt = null;
                     rebuildTree();
                     openFile(rel);
+                    if (!nameOf(rel).equals(nameOf(withExtension(name)))) say("The name was taken: made " + nameOf(rel));
                     return;
                 }
                 case NEW_FOLDER -> {
-                    String rel = join(targetFolder(), name);
-                    if (Files.exists(ScriptManager.resolveSafe(rel))) { promptError = "A folder with this name already exists"; return; }
+                    String rel = ScriptManager.uniqueName(join(targetFolder(), name));
                     ScriptManager.createFolder(rel);
-                    if (!targetFolder().isEmpty()) EXPANDED.add(targetFolder());
+                    expandTo(rel);
+                    EXPANDED.add(rel);
                     selected = rel;
+                    if (!nameOf(rel).equals(nameOf(name))) say("The name was taken: made " + nameOf(rel));
                 }
                 case RENAME -> {
                     if (selected.isEmpty()) { prompt = null; return; }
                     boolean file = !Files.isDirectory(ScriptManager.resolveSafe(selected));
-                    if (file && !name.toLowerCase().endsWith(".lua") && !(name.toLowerCase().endsWith(".py") && Addons.enabled("pycode"))) name += ".lua";
-                    String to = join(parentOf(selected), name);
+                    String to = join(parentOf(selected), file ? withExtension(name) : name);
+                    if (to.equals(selected)) { prompt = null; return; }
+                    to = ScriptManager.uniqueName(to);
                     moveEntry(selected, to);
+                    expandTo(to);
                 }
             }
             prompt = null;
@@ -553,7 +649,18 @@ public final class ScriptsScreen extends ScaledScreen {
             return true;
         }
         focusedText = null;
-        if (!left) return true;
+        if (!menu.isEmpty()) {
+            int i = (int) ((my - menuY - 2) / MENU_ROW);
+            boolean in = mx >= menuX && mx < menuX + MENU_W && my >= menuY + 2 && i >= 0 && i < menu.size();
+            MenuItem it = in && left ? menu.get(i) : null;
+            menu.clear();
+            if (it != null) it.action().run();
+            return true;
+        }
+        if (!left) {
+            if (mx < SIDE_W && prompt == null && my >= treeTop() && my < treeBottom()) openMenu(nodeAt(mx, my), (int) mx, (int) my);
+            return true;
+        }
         if (mx < SIDE_W) { clickSidebar(mx, my); return true; }
         // Tabs
         List<Tab> tabs = tabLayout();
@@ -651,7 +758,7 @@ public final class ScriptsScreen extends ScaledScreen {
             }
             if (folder.equals(parentOf(n.path))) return true;
             try {
-                moveEntry(n.path, join(folder, n.name));
+                moveEntry(n.path, ScriptManager.uniqueName(join(folder, n.name)));
                 if (!folder.isEmpty()) EXPANDED.add(folder);
             } catch (Exception ex) {
                 say("Could not move: " + ex.getMessage());
@@ -677,6 +784,7 @@ public final class ScriptsScreen extends ScaledScreen {
     @Override
     public boolean keyPressed(KeyEvent e) {
         int key = e.key();
+        if (!menu.isEmpty()) { if (key == InputConstants.KEY_ESCAPE) menu.clear(); return true; }
         if (prompt != null) {
             switch (key) {
                 case InputConstants.KEY_ESCAPE -> prompt = null;
@@ -720,7 +828,7 @@ public final class ScriptsScreen extends ScaledScreen {
     public boolean charTyped(CharacterEvent e) {
         if (!e.isAllowedChatCharacter()) return false;
         if (prompt != null) {
-            if (promptText.length() < 64) promptText += e.codepointAsString();
+            if (promptText.length() < 120) promptText += e.codepointAsString();
             promptError = "";
             return true;
         }

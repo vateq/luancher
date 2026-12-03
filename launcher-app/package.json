@@ -1,7 +1,7 @@
 {
   "name": "luancher",
   "productName": "Luancher",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Minecraft launcher with Lua scripting",
   "main": "main/main.js",
   "author": "xvateq",
@@ -26,7 +26,8 @@
     "extraResources": [
       {
         "from": "resources",
-        "to": "resources"
+        "to": "resources",
+        "filter": ["**/*", "!scripts/pvp.lua", "!scripts/aim_assist.lua"]
       }
     ],
     "win": {

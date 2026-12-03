@@ -13,8 +13,22 @@ final class Ui {
     static final int BORDER = 0xFF2E3648;
     static final int TEXT = 0xFFE8EBF2;
     static final int MUTED = 0xFF8B93A7;
-    static final int ACCENT = 0xFF3DDC84;
-    static final int ACCENT_DARK = 0xFF1F7A4A;
+    /** The theme colour: the launcher's theme (config/luancher-client.json "accent"), green by default. */
+    static int ACCENT = accentFromConfig();
+    static int ACCENT_DARK = darker(ACCENT);
+
+    private static int accentFromConfig() {
+        try {
+            String a = ClientConfig.get().accent;
+            if (a != null && a.matches("#?[0-9a-fA-F]{6}")) return 0xFF000000 | Integer.parseInt(a.replace("#", ""), 16);
+        } catch (Exception ignored) { }
+        return 0xFF3DDC84;
+    }
+
+    private static int darker(int c) {
+        int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+        return 0xFF000000 | (r * 5 / 10) << 16 | (g * 5 / 10) << 8 | (b * 5 / 10);
+    }
     static final int BLUE = 0xFF5B8CFF;
     static final int WARN = 0xFFF5B74A;
     static final int DANGER = 0xFFFF5D6C;

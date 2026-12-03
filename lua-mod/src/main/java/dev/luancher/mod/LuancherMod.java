@@ -61,12 +61,27 @@ public final class LuancherMod implements ClientModInitializer {
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("luancher", "overlay"), (g, tracker) -> drawHud(g));
     }
 
+    /** The small logo in the top left corner: a green diamond, the name and the mLua version. */
+    private static void drawLogo(GuiGraphicsExtractor g, net.minecraft.client.gui.Font font) {
+        int x = 4, y = 4;
+        int s = 3;
+        // diamond made of rows
+        for (int i = 0; i <= s; i++) {
+            g.fill(x + s - i, y + i, x + s + i + 1, y + i + 1, Ui.ACCENT);
+            g.fill(x + s - i, y + 2 * s - i, x + s + i + 1, y + 2 * s - i + 1, Ui.ACCENT_DARK);
+        }
+        Ui.text(g, font, "Luancher", x + 2 * s + 5, y - 1, 0xE6FFFFFF, true);
+        int w = Ui.width(font, "Luancher");
+        Ui.text(g, font, LuancherApi.MLUA_VERSION, x + 2 * s + 9 + w, y - 1, (Ui.ACCENT & 0xFFFFFF) | 0x99000000, true);
+    }
+
     private static void drawHud(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
         var font = mc.font;
         for (LuaScript s : ScriptManager.executions()) {
             for (LuaScript.HudText t : s.hud.values()) Ui.text(g, font, t.text(), t.x(), t.y(), 0xFF000000 | t.color(), true);
         }
+        if (ClientConfig.get().showLogo && !mc.getDebugOverlay().showDebugScreen()) drawLogo(g, font);
         DebugHud.draw(g);
         if (Overlay.hudDrawsUi()) UiApi.draw(g);
         long running = ScriptManager.runningCount();

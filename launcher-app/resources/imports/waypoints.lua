@@ -1,0 +1,111 @@
+-- waypoints.lua (library): waypoints you can see through walls, a death point, and chat commands.
+-- Built on WaypointService, so waypoints are saved per server / world and dimension.
+--
+--   local WP = require("waypoints")
+--   WP.Add("base")                       -- where you stand
+--   WP.Add("farm", Vector3.new(120, 64, -40))
+--   WP.ShowAll()                          -- labels with the distance and a beam, through walls
+--   WP.TrackDeaths()                      -- a "death" waypoint where you die, shown right away
+--   WP.Compass("base")                    -- an arrow on the HUD that points to it
+--   WP.RegisterCommands()                 -- /wp add <name>, /wp del <name>, /wp list, /wp show, /wp hide, /wp to <name>
+local WP = {}
+
+local wps = Services.WaypointService
+local bbs = Services.BillboardService
+local ps = Services.PlayerService
+local render = Services.RenderService
+local hud = Services.HudService
+local run = Services.RunService
+
+local labels = {}
+local beams = {}
+WP.Color = Color3.fromRGB(61, 220, 132)
+WP.DeathColor = Color3.fromRGB(255, 90, 90)
+
+local function say(t) Services.ChatService.Show("§a[WP]§r " .. t) end
+
+function WP.Add(name, pos)
+  local p = pos and wps.Add(name, pos.X, pos.Y, pos.Z) or wps.Add(name)
+  if next(labels) ~= nil then WP.ShowAll() end
+  return p
+end
+function WP.Remove(name)
+  wps.Remove(name)
+  if labels[name] then labels[name]:Remove() labels[name] = nil end
+  if beams[name] then beams[name]:Remove() beams[name] = nil end
+end
+function WP.Get(name) return wps.Get(name) end
+function WP.GetAll() return wps.GetAll() end
+
+function WP.HideAll()
+  for _, l in pairs(labels) do l:Remove() end
+  for _, b in pairs(beams) do b:Remove() end
+  labels, beams = {}, {}
+end
+
+-- ShowAll(opts?): opts.Beam (default true) draws a vertical line, opts.MaxDistance (default 100000).
+function WP.ShowAll(opts)
+  opts = opts or {}
+  WP.HideAll()
+  for _, w in ipairs(wps.GetAll()) do
+    local color = w.Name == "death" and WP.DeathColor or WP.Color
+    local center = w.Position + Vector3.new(0.5, 0, 0.5)
+    labels[w.Name] = bbs.AddPoint(center + Vector3.new(0, 1.5, 0), { Text = w.Name, Distance = true, Color = color,
+      MaxDistance = opts.MaxDistance or 100000 })
+    if opts.Beam ~= false then
+      beams[w.Name] = render.DrawLine(center, center + Vector3.new(0, 64, 0), { Color = color, Thickness = 2, Transparency = 0.3 })
+    end
+  end
+end
+
+-- TrackDeaths(): saves a "death" waypoint where you die (and shows it).
+local deathConn
+function WP.TrackDeaths()
+  if deathConn then return end
+  deathConn = Services.EventService.OnDeath:Connect(function()
+    local p = ps.GetBlockPosition()
+    wps.Add("death", p.X, p.Y, p.Z)
+    say(string.format("You died at %d %d %d. /wp to death", p.X, p.Y, p.Z))
+    WP.ShowAll()
+  end)
+end
+
+-- Compass(name): an arrow and the distance on the HUD, pointing to the waypoint. Compass(nil) hides it.
+local compassConn
+local ARROWS = { "↑", "↗", "→", "↘", "↓", "↙", "←", "↖" }
+function WP.Compass(name, x, y)
+  if compassConn then compassConn:Disconnect() compassConn = nil hud.Remove("wp_compass") end
+  if not name then return end
+  compassConn = run.Heartbeat:Connect(function()
+    if not run.IsInGame() then return end
+    local target = wps.Get(name)
+    if not target then hud.SetText("wp_compass", name .. ": not here", x or 4, y or 80) return end
+    local me = ps.GetPosition()
+    local d = target + Vector3.new(0.5, 0, 0.5) - me
+    local yaw = Services.CameraService.GetRotation()
+    local want = math.deg(math.atan2(-d.X, d.Z))
+    local rel = ((want - yaw) % 360 + 22.5) % 360
+    local arrow = ARROWS[math.floor(rel / 45) % 8 + 1]
+    hud.SetText("wp_compass", string.format("%s %s %.0fm", arrow, name, d.Magnitude), x or 4, y or 80, name == "death" and WP.DeathColor or WP.Color)
+  end)
+end
+
+function WP.RegisterCommands()
+  Services.ChatService.CreateCommand("wp", function(args)
+    local cmd, name = args[1], args[2]
+    if cmd == "add" and name then local p = WP.Add(name) say(("Added %s at %d %d %d"):format(name, p.X, p.Y, p.Z))
+    elseif (cmd == "del" or cmd == "remove") and name then WP.Remove(name) say("Removed " .. name)
+    elseif cmd == "show" then WP.ShowAll() say("Showing waypoints")
+    elseif cmd == "hide" then WP.HideAll() WP.Compass(nil) say("Hidden")
+    elseif cmd == "to" and name then WP.Compass(name) say("Compass to " .. name .. " (/wp hide to stop)")
+    elseif cmd == "list" or cmd == nil then
+      local all = wps.GetAll()
+      if #all == 0 then say("No waypoints. /wp add <name>") end
+      for _, w in ipairs(all) do say(("%s: %d %d %d (%.0fm)"):format(w.Name, w.Position.X, w.Position.Y, w.Position.Z, w.Distance)) end
+    else
+      say("/wp add <name>, /wp del <name>, /wp list, /wp show, /wp hide, /wp to <name>")
+    end
+  end, "Waypoints: add, del, list, show, hide, to")
+end
+
+return WP

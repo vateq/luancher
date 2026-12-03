@@ -27,6 +27,10 @@ public final class ClientConfig {
     public int editorTabSize = 2;
     /** Smooth vector font (sharp at any UI size). false = Minecraft's pixel font. */
     public boolean smoothFont = true;
+    /** The small Luancher logo in the top left corner of the game. RenderService.SetLogo(false) turns it off. */
+    public boolean showLogo = true;
+    /** Theme colour (#RRGGBB) of Luancher menus; the launcher writes its own theme here when the game starts. */
+    public String accent = "#3DDC84";
 
     private static ClientConfig instance;
 

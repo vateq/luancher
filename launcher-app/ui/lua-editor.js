@@ -240,7 +240,7 @@
       const vh = Math.max(6, (this.ta.clientHeight / 20) * row);
       g.fillStyle = 'rgba(255,255,255,.08)';
       g.fillRect(0, vy, w, vh);
-      g.strokeStyle = 'rgba(61,220,132,.45)';
+      g.strokeStyle = 'rgba(' + (getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim() || '61, 220, 132') + ', .45)';
       g.strokeRect(0.5, vy + 0.5, w - 1, vh - 1);
     }
     setCompletions(text) { this.items = parseCompletions(text); }

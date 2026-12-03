@@ -14,7 +14,7 @@ public final class SettingsScreen extends ScaledScreen {
     private double pendingScale;
     private int dragging = -1;
 
-    private static final int W = 270, ROW = 26, H = 356;
+    private static final int W = 270, ROW = 26, H = 382;
     private static final double MIN_SIZE = 0.75, MAX_SIZE = 4;
 
     private void applySize(double v) {
@@ -59,8 +59,9 @@ public final class SettingsScreen extends ScaledScreen {
         toggle(g, mx, my, ry + ROW * 7, "Debug: target block (what you look at)", cfg.debugTargetBlock);
         toggle(g, mx, my, ry + ROW * 8, "Debug: target entity", cfg.debugTargetEntity);
         toggle(g, mx, my, ry + ROW * 9, "Debug: your position, velocity, rotation", cfg.debugPlayer);
+        toggle(g, mx, my, ry + ROW * 10, "Luancher logo in the top left corner", cfg.showLogo);
         Ui.text(g, font, "Minecraft GUI scale " + minecraft.getWindow().getGuiScale() + ", Luancher " + String.format(Locale.ROOT, "%.2f", cfg.uiSize)
-            + (cfg.smoothFont ? "" : "  (pixel font: use 1, 2, 3 or 4)"), x + 10, ry + ROW * 10 + 2, Ui.MUTED);
+            + (cfg.smoothFont ? "" : "  (pixel font: use 1, 2, 3 or 4)"), x + 10, ry + ROW * 11 + 2, Ui.MUTED);
         int by = y + H - 26;
         int bw = (W - 30) / 4;
         String[] steps = {"−", "+", "Reset"};
@@ -112,6 +113,7 @@ public final class SettingsScreen extends ScaledScreen {
         if (Ui.inside(mx, my, x - 2, ry + ROW * 7 - 2, w + 4, 18)) { cfg.debugTargetBlock = !cfg.debugTargetBlock; cfg.save(); return true; }
         if (Ui.inside(mx, my, x - 2, ry + ROW * 8 - 2, w + 4, 18)) { cfg.debugTargetEntity = !cfg.debugTargetEntity; cfg.save(); return true; }
         if (Ui.inside(mx, my, x - 2, ry + ROW * 9 - 2, w + 4, 18)) { cfg.debugPlayer = !cfg.debugPlayer; cfg.save(); return true; }
+        if (Ui.inside(mx, my, x - 2, ry + ROW * 10 - 2, w + 4, 18)) { cfg.showLogo = !cfg.showLogo; cfg.save(); return true; }
         int by = top() + H - 26, bw = (W - 30) / 4;
         for (int i = 0; i < 4; i++) {
             if (!Ui.inside(mx, my, left() + 10 + i * (bw + 5), by, bw, 18)) continue;

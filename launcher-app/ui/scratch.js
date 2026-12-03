@@ -1,4 +1,5 @@
 'use strict';
+const ACCENT_NOW = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3ddc84';
 // ScratchCode addon: build scripts from blocks (Blockly). A block script is saved as a normal Lua file
 // (name.blocks.lua): the Lua the blocks make, plus the blocks themselves in a comment at the end, so the game runs it
 // like any script and the launcher can open the blocks again.
@@ -24,7 +25,7 @@
       componentStyles: {
         workspaceBackgroundColour: '#0f1218', toolboxBackgroundColour: '#151922', toolboxForegroundColour: '#e8ebf2',
         flyoutBackgroundColour: '#1b2030', flyoutForegroundColour: '#e8ebf2', flyoutOpacity: 0.97, scrollbarColour: '#313a50',
-        insertionMarkerColour: '#3ddc84', insertionMarkerOpacity: 0.4, scrollbarOpacity: 0.8, cursorColour: '#3ddc84',
+        insertionMarkerColour: ACCENT_NOW(), insertionMarkerOpacity: 0.4, scrollbarOpacity: 0.8, cursorColour: ACCENT_NOW(),
       },
       fontStyle: { family: 'Segoe UI, system-ui, sans-serif', size: 11 },
     });

@@ -237,6 +237,9 @@ final class LuaApi {
         ChatMessages.register(n);
         Swarm.register(n);
         Combat.register(n);
+        ModsApi.register(n);
+        ItemEditor.register(n);
+        FilesApi.register(n);
         PacketSpy.register(n);
         PacketHookApi.register(n);
         Events.register(n);

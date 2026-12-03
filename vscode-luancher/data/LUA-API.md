@@ -39,11 +39,11 @@ into an AI assistant and ask it to write scripts.
 2. [Runtime: threads, waiting and events](#2-runtime-threads-waiting-and-events)
 3. [Data types](#3-data-types)
    * [The game tree](#3b-the-game-tree)
-4. [Imports and modules (`require`)](#4-imports-and-modules-require)
+4. [Libraries and modules (`require`)](#4-libraries-and-modules-require)
    * [Addons: ScratchCode (blocks) and PyCode (Python)](#4b-addons-scratchcode-blocks-and-pycode-python)
 5. [User interface](#5-user-interface)
 6. [ESP and billboards](#6-esp-and-billboards)
-   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Explorer](#6d-explorer)
+   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Explorer](#6d-explorer)
 7. [Camera, including human-like aim](#7-camera-including-human-like-aim)
 8. [Cookbook: complete scripts](#8-cookbook-complete-scripts)
 9. [HTTP](#9-http)
@@ -56,6 +56,14 @@ Part 2 (generated from the source code) lists every service function, object met
 
 * Every `.lua` file in the instance's `scripts` folder is a separate script with its own Lua state. Sub-folders are allowed
   (`scripts/pvp/aura.lua`, the script's name is then `pvp/aura.lua`).
+* Three **system folders** are always there and cannot be renamed, moved or deleted (they have a lock in the file tree):
+  * `autorun/`: every script in it runs by itself once when Minecraft starts (in the main menu, before any world).
+  * `libraries/`: modules for `require` (section 4). Libraries installed from the launcher go here.
+  * `workspace/`: data files of your scripts (configs, saves, lists). `FileService` reads and writes only here (section 6p).
+* File tree: **right click** a file or folder for New script here, New folder here, Open, Run, Rename / move, Duplicate,
+  Copy path, Show in Explorer and Delete. A new name may contain a path (`pvp/aura` makes the folder `pvp` and
+  `pvp/aura.lua`), `.lua` is added when missing, and a name that is taken becomes `aura (1).lua`, `aura (2).lua` and so on.
+  Files and folders can be dragged onto folders.
 * **Right Shift** in game and in every menu (or the "◆ Luancher Lua" button in the main menu) opens the script panel: a file tree,
   editor tabs with a minimap and a scrollbar, **Run**, **Reset** and Save.
   **F9** opens the console in game and in every menu (logs, errors and a Lua prompt; drag over the log to select text, Ctrl+C copies, Ctrl+A selects all).
@@ -209,10 +217,10 @@ local hit = game.World.Raycast()            -- what you look at: hit.Block or hi
 print(game.Blocks.Target, game.World.Time, #game.Inventory:GetChildren())
 ```
 
-## 4. Imports and modules (`require`)
+## 4. Libraries and modules (`require`)
 
-`require("name")` loads `scripts/name.lua`, `scripts/lib/name.lua` or `scripts/imports/name.lua` (in that order; the old
-`scripts/addons/` folder still works), runs it once per script and returns what the file returns. Circular requires raise
+`require("name")` loads `scripts/name.lua`, `scripts/libraries/name.lua`, `scripts/lib/name.lua` or `scripts/imports/name.lua`
+(in that order; the old `scripts/addons/` folder still works), runs it once per script and returns what the file returns. Circular requires raise
 an error. Use it to share code between your scripts.
 
 ```lua
@@ -261,9 +269,16 @@ return {
 }
 ```
 
-**Imports** are ready-made modules you install from the launcher's **Addons** tab (section "Imports"); they are copied into
-`scripts/imports`:
+**Libraries** are ready-made modules you install from the launcher's **Addons** tab (section "Libraries"); they are copied into
+`scripts/libraries`. A library turns a long piece of code into one line:
 
+* `hudstats`: FPS, CPS, ping, coordinates, direction, biome, speed, time and more on the HUD (`Hud.Show()`).
+* `timers`: `Every`, `After`, `Repeat`, `Cooldown`, `Debounce`, `Stopwatch`.
+* `waypoints`: waypoints with a beam, a death waypoint, a HUD compass and `/wp` commands.
+* `inventory`: auto refill of the hotbar, durability warning, sorting of chests and the inventory.
+* `quickkeys`: toggle sneak, toggle / auto sprint, zoom, fullbright, any key as an on/off switch.
+* `speedrun`: a speedrun timer with splits (also automatic ones) and the best time.
+* `profiler`: find the slow parts of a script (`Measure`, `Wrap`, `Report`, `ShowOnHud`).
 * `humancam`: human-looking camera moves (`HumanCam.LookAt`, `Glance`, `Follow`, `LookAround`, profiles `calm`, `normal`, `fast`).
 * `pathing`: Baritone-like movement (`Pathing.Goto(pos)`, `GotoBlock(id)`, `Follow(name)`, `Mine(id, count)`, `Stop()`,
   `RegisterCommands()` for `/goto`, `/follow`, `/mine`, `/stop`).
@@ -282,6 +297,22 @@ local Pathing = require("pathing")
 Pathing.RegisterCommands()                           -- /goto x y z, /follow name, /mine id count, /stop
 Pathing.Goto(Vector3.new(120, 64, -40))
 Pathing.Mine(Enum.Blocks.Iron_Ore, 5)
+```
+
+```lua
+-- a full HUD, a death compass and handy keys in 6 lines
+local Hud, WP, Keys, Inv = require("hudstats"), require("waypoints"), require("quickkeys"), require("inventory")
+Hud.Show({ "fps", "cps", "ping", "coords", "direction", "biome" })
+WP.TrackDeaths() WP.Compass("death") WP.RegisterCommands()   -- /wp add home, /wp list, /wp show
+Keys.ToggleSneak(Enum.KeyCode.V) Keys.Zoom(Enum.KeyCode.C)
+Inv.AutoRefill() Inv.DurabilityWarning({ Percent = 10 })
+
+-- timers: every 5 seconds, once after 2 seconds, and a cooldown
+local T = require("timers")
+T.Every(5, function() print("still here") end)
+T.After(2, function() print("2 seconds later") end)
+local heal = T.Cooldown(10, function() print("heal") end)   -- runs at most once every 10 seconds
+heal() heal()                                        -- the second call does nothing (returns false)
 ```
 
 ## 4b. Addons: ScratchCode (blocks) and PyCode (Python)
@@ -577,7 +608,7 @@ local tracer = r.DrawLine("camera", zombie, { Color = Color3.fromRGB(255, 80, 80
 local box = r.DrawBox(zombie, { Color = Color3.new(1, 1, 1), FillTransparency = 0.8 })
 ```
 
-The `esplib` import (Addons tab, Imports) builds a full ESP from these:
+The `esplib` library (Addons tab, Libraries) builds a full ESP from these:
 
 ```lua
 local ESP = require("esplib")
@@ -931,6 +962,86 @@ print(TS.GetFolder())                                                 -- where t
 
 The rules stay while the script runs (the script keeps running until you stop it). A PNG is drawn in menus, the
 hotbar and other screens; in the hand and the world use another item's look.
+
+## 6n. Item editor (ItemService)
+
+`scripts/itemeditor.lua` is a ready item editor like the ones in server plugins: press **K**, change the name and lore
+(`&` colours and `&#RRGGBB`), count, durability, unbreakable, glint and enchantments (any level), or paste /give data.
+The same functions are in `ItemService`:
+
+```lua
+local IS = Services.ItemService
+local d = IS.GetItemData()             -- the held item (or IS.GetItemData(slot))
+print(d.Id, d.Count, d.Name, d.Damage, d.MaxDamage, d.Unbreakable)
+for _, e in ipairs(d.Enchantments) do print(e.Id, e.Level) end
+print(d.Give)                          -- minecraft:diamond_sword[...] 1, ready for /give
+
+print(IS.CanEditItems())               -- true in creative or in singleplayer
+IS.EditItem({                          -- the held item (or IS.EditItem(slot, {...}))
+  Name = "&6&lFire Sword", Lore = { "&7Burns", "&#FF8800orange" },
+  Enchantments = { sharpness = 7, fire_aspect = 2 }, Unbreakable = true, Glint = true,
+})
+IS.GiveItem('minecraft:stick[minecraft:custom_name="Wand"]', 5)   -- /give data into slot 5
+print(#IS.GetEnchantmentList())        -- every enchantment id of the game
+```
+
+Editing works in creative mode and in singleplayer (the server is yours). On other servers the item cannot change.
+
+## 6o. Other mods (ModService)
+
+`ModService` calls the Java code of the other mods you have installed (and of Minecraft). Java objects come back as
+proxies: call their methods by name, read and write fields with `Get` and `Set`.
+
+```lua
+local M = Services.ModService
+for _, m in ipairs(M.GetMods()) do print(m.Id, m.Version, m.Name) end
+print(M.IsLoaded("sodium"), M.GetMod("fabricloader").Version)
+
+local mc = M.Call("net.minecraft.client.Minecraft", "getInstance")   -- a static method
+print(mc:getFps())                                                    -- any Java method by its name
+print(M.Call("java.lang.Math", "max", 3, 9))                          -- 9
+print(M.Get("java.lang.Integer", "MAX_VALUE"))                        -- a static field
+
+local list = M.New("java.util.ArrayList")
+list:add("a") list:add("b")
+print(list:size(), list:ToTable()[2])                                 -- 2   b
+print(list:GetClassName(), #list:GetMembers())                        -- java.util.ArrayList, its methods and fields
+for _, e in ipairs(M.GetEntrypoints("modmenu")) do print(e) end      -- a mod's entry points (objects)
+```
+
+Numbers, strings, booleans, tables (lists and maps), enum names and other proxies are converted to the Java types the
+method expects. A mod's API is in its documentation or source code.
+
+## 6p. Files and configs (FileService)
+
+`FileService` reads and writes files in `scripts/workspace` (and only there). Paths are relative to it.
+
+```lua
+local F = Services.FileService
+F.WriteFile("notes/todo.txt", "find diamonds\n")
+F.AppendFile("notes/todo.txt", "build a house\n")
+print(F.ReadFile("notes/todo.txt"), F.Exists("notes"), F.IsFolder("notes"))
+for _, f in ipairs(F.ListFiles("notes")) do print(f.Name, f.Size, f.IsFolder) end
+F.WriteJSON("data.json", { kills = 3, friends = { "Steve" } })
+print(F.ReadJSON("data.json").kills)
+
+-- a config that remembers changes: the defaults fill in what the file is missing
+local cfg = F.LoadConfig("aura", { Range = 4, Enabled = true })
+cfg.Range = 5
+F.SaveConfig("aura", cfg)              -- workspace/aura.json
+F.Move("data.json", "old/data.json") F.Delete("old")
+print(F.GetFolder())                   -- the full path of the workspace folder
+```
+
+## 6q. The Luancher logo
+
+A small Luancher logo with the MLua version is shown in the top left corner of the game (not on the F3 screen).
+Turn it off in the settings (Right Shift, Settings) or from code:
+
+```lua
+Services.RenderService.SetLogo(false)
+print(Services.RenderService.IsLogoShown())
+```
 
 ## 6m. Discord status (DiscordPresenceService)
 
@@ -1529,7 +1640,7 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 
 ## Services
 
-[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [SwarmService](#servicesswarmservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
+[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FileService](#servicesfileservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [ModService](#servicesmodservice), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [SwarmService](#servicesswarmservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
 
 ### Services.AccountService
 
@@ -1771,6 +1882,23 @@ ClipboardService: the system clipboard.
 - `OnDeath` (event): OnDeath(message, event): you died. Cancel = no death screen.
 - `OnRespawn` (event): OnRespawn(position, event): you press Respawn.
 
+### Services.FileService
+
+- `ReadFile(path)`: Read file.
+- `WriteFile(path, text)`: Write file.
+- `AppendFile(path, text)`: Append file.
+- `Exists(path)`: Exists.
+- `IsFolder(path)`: true when it is folder.
+- `ListFiles(folder?, recursive?)`: {Name, Path, IsFolder, Size, Modified}
+- `MakeFolder(path)`: Make folder.
+- `Delete(path)`: Delete.
+- `Move(from, to)`: Move.
+- `ReadJSON(path, default)`: the decoded value, or default when the file is missing or broken.
+- `WriteJSON(path, value)`: Write json.
+- `LoadConfig(name, defaults)`: workspace/name.json, with every missing key taken from defaults.
+- `SaveConfig(name, t)`: Save config.
+- `GetFolder()`: Returns the folder.
+
 ### Services.FishService
 
 - `GetHook()`: nil without a cast rod, otherwise {Position, InWater, Biting, Hooked}.
@@ -1965,6 +2093,18 @@ ClipboardService: the system clipboard.
 - `Set(name, value)`: Sets the .
 - `Get(name)`: Returns the value.
 - `List()`: List.
+
+### Services.ModService
+
+- `GetMods()`: every mod in this instance (Fabric, Minecraft and Java count too): {Id, Name, Version, Description, Authors}.
+- `GetMod(id)`: Returns the mod.
+- `IsLoaded(id)`: true when it is loaded.
+- `GetClass(name)`: GetClass("full.class.Name"): the class, to call static methods (Cls:method()) and read static fields (Cls:Get("X")).
+- `Call(cls, method, ...)`: Call("full.class.Name", "staticMethod", args...): calls a static method.
+- `New(cls, ...)`: New("full.class.Name", args...): makes a new object.
+- `Get(cls, field)`: Get / Set a static field: Get("full.class.Name", "FIELD").
+- `Set(cls, field, value)`: Sets the .
+- `GetEntrypoints(key?)`: GetEntrypoints("client"): the objects mods registered for a Fabric entrypoint ("main", "client", "modmenu"...): {Mod = "modid", Object = proxy}.
 
 ### Services.NotificationService
 

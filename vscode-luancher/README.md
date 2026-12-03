@@ -2,6 +2,13 @@
 
 Write Luancher Lua scripts in VS Code and run them in Minecraft.
 
+## New in 1.2
+
+* The new API of MLua 1.0.5: `ModService` (call the Java code of other mods), `FileService` (files and configs in
+  `scripts/workspace`), `ItemService.GetItemData` / `EditItem` / `GiveItem` (item editor), `RenderService.SetLogo`.
+* The system folders `autorun`, `libraries` and `workspace`, and the new libraries (`hudstats`, `timers`, `waypoints`,
+  `inventory`, `quickkeys`, `speedrun`, `profiler`) in the guide.
+
 ## New in 1.1
 
 * **Python scripts** (PyCode): `.py` files in an instance's `scripts` folder get the same completions, hovers and
