@@ -610,7 +610,8 @@ body.no-motion *, body.no-motion *::before, body.no-motion *::after { transition
   content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; pointer-events: none;
   background: linear-gradient(90deg, transparent, rgba(var(--accent-rgb), .55) 20%, rgba(var(--second-rgb), .45) 80%, transparent);
 }
-.brand, .win-controls, .bridge-pill { position: relative; z-index: 1; }
+.brand, .win-controls { position: relative; z-index: 1; }
+.bridge-pill { z-index: 1; }   /* stays absolute: centred in the title bar */
 .ver { background: var(--panel); border-color: var(--border); font-variant-numeric: tabular-nums; }
 
 /* sidebar: its own fainter grid, fading to the bottom */
