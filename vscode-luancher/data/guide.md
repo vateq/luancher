@@ -1069,6 +1069,7 @@ V.SetBrand("vanilla")                 -- the client brand (F3 and what servers a
 local v = V.GetVersion()              -- {Name, Protocol, RealName, RealProtocol, Spoofed, PingOnly, Brand}
 print(v.Name, v.Protocol, V.GetRealVersion(), V.GetProtocol("1.21.1"))
 for name, protocol in pairs(V.GetVersionList()) do print(name, protocol) end
+V.ResetVersion()                      -- back to the real version (the brand stays)
 V.Reset()                             -- back to the real version and brand (Clear does this too)
 ```
 

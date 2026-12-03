@@ -1818,3 +1818,8 @@ Services.VersionService.SetBrand("vanilla")
 @@ RenderService.SetThemeColor
 -- The in-game UI, logo and notifications turn orange (saved for the next start).
 Services.RenderService.SetThemeColor("#ff9b3d")
+
+@@ VersionService.ResetVersion
+-- Back to the real game version (a brand set with SetBrand stays).
+Services.VersionService.ResetVersion()
+print(Services.VersionService.GetVersion().Spoofed)   -- false

@@ -1069,6 +1069,7 @@ V.SetBrand("vanilla")                 -- the client brand (F3 and what servers a
 local v = V.GetVersion()              -- {Name, Protocol, RealName, RealProtocol, Spoofed, PingOnly, Brand}
 print(v.Name, v.Protocol, V.GetRealVersion(), V.GetProtocol("1.21.1"))
 for name, protocol in pairs(V.GetVersionList()) do print(name, protocol) end
+V.ResetVersion()                      -- back to the real version (the brand stays)
 V.Reset()                             -- back to the real version and brand (Clear does this too)
 ```
 
@@ -2416,7 +2417,8 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `GetBrand()`: the brand servers see now.
 - `GetProtocol(name)`: GetProtocol("1.20.1"): the protocol number of a version (763), or nil.
 - `GetVersionList()`: {["1.8.9"] = 47, ...} every version with a known protocol number.
-- `Reset()`: the real version and brand again.
+- `ResetVersion()`: Reset(): the real version and brand again. ResetVersion(): the real version again (the brand stays). Reset(): the real version and the real brand.
+- `Reset()`: Resets it.
 
 ### Services.VillagerService
 

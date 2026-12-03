@@ -3355,6 +3355,8 @@ service("VersionService", {
   -- GetVersionList(): {["1.8.9"] = 47, ...} every version with a known protocol number.
   GetVersionList = function() return native.versionList() end,
   -- Reset(): the real version and brand again.
+  -- ResetVersion(): the real version again (the brand stays). Reset(): the real version and the real brand.
+  ResetVersion = function() native.versionSet(nil) end,
   Reset = function() native.versionSet(nil) native.versionBrand(nil) end,
 })
 

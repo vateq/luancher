@@ -934,7 +934,8 @@ Services.VersionService.SetBrand|(brand?) SetBrand("vanilla"): the client brand 
 Services.VersionService.GetBrand|() the brand servers see now.
 Services.VersionService.GetProtocol|(name) GetProtocol("1.20.1"): the protocol number of a version (763), or nil.
 Services.VersionService.GetVersionList|() {["1.8.9"] = 47, ...} every version with a known protocol number.
-Services.VersionService.Reset|() the real version and brand again.
+Services.VersionService.ResetVersion|() Reset(): the real version and brand again. ResetVersion(): the real version again (the brand stays). Reset(): the real version and the real brand.
+Services.VersionService.Reset|() Resets it.
 Services.VillagerService|service
 Services.VillagerService.FindVillagers|(radius?, profession?) Finds villagers (nil when there is none).
 Services.VillagerService.GetNearest|(radius, profession) Returns the nearest.
