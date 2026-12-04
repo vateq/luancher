@@ -37,11 +37,9 @@ public final class ScriptsScreen extends ScaledScreen {
     private int treeScroll;
     private final List<Node> nodes = new ArrayList<>();
 
-    // Name prompt (new file, new folder, rename).
-    private enum PromptKind { NEW_FILE, NEW_FOLDER, RENAME }
-    private PromptKind prompt;
-    private String promptText = "";
-    private String promptError = "";
+    // The new file / new folder / rename dialog (null = closed).
+    private FileDialog dialog;
+    private String dialogError = "";
     private long confirmDeleteUntil;
 
     // Dragging a tree entry onto a folder.
@@ -228,7 +226,11 @@ public final class ScriptsScreen extends ScaledScreen {
             Ui.text(g, font, (dragNode.folder ? "▸ " : "") + dragNode.name, mx + 8, my + 4, Ui.ACCENT);
         }
         if (!menu.isEmpty()) drawMenu(g, mx, my);
-        String tip = tooltipAt(mx, my);
+        if (dialog != null) {
+            dialog.render(g, font, width, height, mx, my);
+            if (!dialogError.isEmpty()) Ui.text(g, font, Ui.fit(font, dialogError, width - 20), (width - Ui.width(font, dialogError)) / 2, height - 14, Ui.DANGER);
+        }
+        String tip = dialog != null ? dialog.tooltip(mx, my) : tooltipAt(mx, my);
         if (tip != null) tooltip(g, tip, mx, my);
     }
 
@@ -249,8 +251,8 @@ public final class ScriptsScreen extends ScaledScreen {
         menu.clear();
         selected = n == null ? "" : n.path;
         if (n == null || n.folder) {
-            menu.add(new MenuItem("New script here", () -> startPrompt(PromptKind.NEW_FILE), false));
-            menu.add(new MenuItem("New folder here", () -> startPrompt(PromptKind.NEW_FOLDER), false));
+            menu.add(new MenuItem("New script here", () -> startPrompt(FileDialog.Kind.NEW_FILE), false));
+            menu.add(new MenuItem("New folder here", () -> startPrompt(FileDialog.Kind.NEW_FOLDER), false));
         }
         if (n != null && !n.folder) {
             menu.add(new MenuItem("Open", () -> openFile(n.path), false));
@@ -259,7 +261,7 @@ public final class ScriptsScreen extends ScaledScreen {
             }, false));
         }
         if (n != null && !n.system()) {
-            menu.add(new MenuItem("Rename / move", () -> startPrompt(PromptKind.RENAME), false));
+            menu.add(new MenuItem("Rename / move", () -> startPrompt(FileDialog.Kind.RENAME), false));
             menu.add(new MenuItem("Duplicate", () -> {
                 try {
                     String to = ScriptManager.duplicate(n.path);
@@ -294,26 +296,6 @@ public final class ScriptsScreen extends ScaledScreen {
         }
         g.fill(1, 40, SIDE_W - 1, 41, Ui.BORDER);
 
-        if (prompt != null) {
-            int py = treeTop();
-            String title = switch (prompt) {
-                case NEW_FILE -> "File name in " + (targetFolder().isEmpty() ? "scripts" : targetFolder());
-                case NEW_FOLDER -> "Folder name in " + (targetFolder().isEmpty() ? "scripts" : targetFolder());
-                case RENAME -> "New name: " + nameOf(selected);
-            };
-            Ui.text(g, font, Ui.fit(font, title, SIDE_W - 12), 6, py, Ui.MUTED);
-            g.fill(6, py + 11, SIDE_W - 6, py + 25, 0xFF10131A);
-            g.outline(6, py + 11, SIDE_W - 12, 14, Ui.BLUE);
-            String shown = promptText + ((System.currentTimeMillis() / 500) % 2 == 0 ? "_" : "");
-            Ui.text(g, font, Ui.fit(font, shown, SIDE_W - 20), 9, py + 14, Ui.TEXT);
-            Ui.text(g, font, promptError.isEmpty() ? "Enter confirms, Esc cancels" : Ui.fit(font, promptError, SIDE_W - 12), 6, py + 28, promptError.isEmpty() ? Ui.MUTED : Ui.DANGER);
-            if (promptError.isEmpty() && prompt != PromptKind.RENAME) {
-                Ui.text(g, font, "A path like pvp/aura.lua makes", 6, py + 40, Ui.MUTED);
-                Ui.text(g, font, "the folders too. Taken names", 6, py + 50, Ui.MUTED);
-                Ui.text(g, font, "get (1), (2)...", 6, py + 60, Ui.MUTED);
-            }
-            return;
-        }
 
         g.enableScissor(1, treeTop(), SIDE_W - 1, treeBottom());
         if (nodes.isEmpty()) Ui.text(g, font, "No scripts yet. Click + File", 8, treeTop() + 2, Ui.MUTED);
@@ -415,7 +397,7 @@ public final class ScriptsScreen extends ScaledScreen {
 
     private String tooltipAt(int mx, int my) {
         if (dragNode != null || !menu.isEmpty()) return null;
-        Node hn = prompt == null ? nodeAt(mx, my) : null;
+        Node hn = dialog == null ? nodeAt(mx, my) : null;
         if (hn != null && hn.system()) {
             return switch (hn.path) {
                 case "autorun" -> "autorun: scripts here run by themselves when Minecraft starts";
@@ -426,8 +408,8 @@ public final class ScriptsScreen extends ScaledScreen {
         for (int i = 0; i < TOOLS.length; i++) {
             if (Ui.inside(mx, my, toolX(i), 22, toolW(), 14)) {
                 return switch (i) {
-                    case 0 -> "New script in the selected folder";
-                    case 1 -> "New folder in the selected folder";
+                    case 0 -> "New script in the selected folder (Ctrl+N, or double-click an empty spot)";
+                    case 1 -> "New folder in the selected folder (Ctrl+Shift+N)";
                     case 2 -> "Rename the selected file or folder";
                     default -> "Delete the selected file or empty folder";
                 };
@@ -532,15 +514,10 @@ public final class ScriptsScreen extends ScaledScreen {
 
     // ------------------------------------------------------------------ actions
 
-    private void startPrompt(PromptKind k) {
-        prompt = k;
-        promptError = "";
-        promptText = k == PromptKind.RENAME ? nameOf(selected) : (k == PromptKind.NEW_FILE ? "new_script.lua" : "new_folder");
-    }
-
-    private static String withExtension(String rel) {
-        String l = rel.toLowerCase(java.util.Locale.ROOT);
-        return l.endsWith(".lua") || (l.endsWith(".py") && Addons.enabled("pycode")) ? rel : rel + ".lua";
+    private void startPrompt(FileDialog.Kind k) {
+        menu.clear();
+        dialogError = "";
+        dialog = new FileDialog(k, targetFolder(), selected);
     }
 
     /** Opens every folder on the way to rel, so a new entry is visible. */
@@ -550,50 +527,45 @@ public final class ScriptsScreen extends ScaledScreen {
     }
 
     private void confirmPrompt() {
-        String name;
+        FileDialog d = dialog;
+        String rel;
         try {
-            name = ScriptManager.cleanPath(promptText);
+            rel = d.target();
         } catch (IllegalArgumentException e) {
-            promptError = e.getMessage();
-            return;
+            return;   // the dialog already shows why
         }
         try {
-            switch (prompt) {
+            switch (d.kind) {
                 case NEW_FILE -> {
-                    String rel = ScriptManager.uniqueName(withExtension(join(targetFolder(), name)));
                     Path p = ScriptManager.resolveSafe(rel);
                     Files.createDirectories(p.getParent());
-                    Files.writeString(p, ScriptTab.isBlockFile(rel) ? BlockEditor.emptyFile(nameOf(rel)) : CodeEditor.template(nameOf(rel)), java.nio.charset.StandardCharsets.UTF_8);
+                    String content = d.content(nameOf(rel));
+                    if (content == null) content = BlockEditor.emptyFile(nameOf(rel));
+                    Files.writeString(p, content, java.nio.charset.StandardCharsets.UTF_8);
                     expandTo(rel);
                     ScriptManager.refresh();
-                    prompt = null;
+                    dialog = null;
                     rebuildTree();
                     openFile(rel);
-                    if (!nameOf(rel).equals(nameOf(withExtension(name)))) say("The name was taken: made " + nameOf(rel));
+                    say("Created " + nameOf(rel));
                     return;
                 }
                 case NEW_FOLDER -> {
-                    String rel = ScriptManager.uniqueName(join(targetFolder(), name));
                     ScriptManager.createFolder(rel);
                     expandTo(rel);
                     EXPANDED.add(rel);
                     selected = rel;
-                    if (!nameOf(rel).equals(nameOf(name))) say("The name was taken: made " + nameOf(rel));
                 }
                 case RENAME -> {
-                    if (selected.isEmpty()) { prompt = null; return; }
-                    boolean file = !Files.isDirectory(ScriptManager.resolveSafe(selected));
-                    String to = join(parentOf(selected), file ? withExtension(name) : name);
-                    if (to.equals(selected)) { prompt = null; return; }
-                    to = ScriptManager.uniqueName(to);
-                    moveEntry(selected, to);
-                    expandTo(to);
+                    if (selected.isEmpty() || rel.equals(selected)) { dialog = null; return; }
+                    moveEntry(selected, rel);
+                    expandTo(rel);
                 }
             }
-            prompt = null;
+            dialog = null;
             rebuildTree();
         } catch (Exception e) {
-            promptError = Ui.fit(font, e.getMessage() == null ? e.toString() : e.getMessage(), SIDE_W - 12);
+            dialogError = e.getMessage() == null ? e.toString() : e.getMessage();
         }
     }
 
@@ -640,6 +612,22 @@ public final class ScriptsScreen extends ScaledScreen {
     protected boolean onMouseClicked(MouseButtonEvent e, boolean doubleClick) {
         double mx = e.x(), my = e.y();
         boolean left = Ui.isLeft(e);
+        if (dialog != null) {
+            if (left) {
+                dialogError = "";
+                switch (dialog.mouseClicked(mx, my)) {
+                    case OK -> confirmPrompt();
+                    case CANCEL -> dialog = null;
+                    default -> { }
+                }
+            }
+            return true;
+        }
+        if (left && doubleClick && mx < SIDE_W && my >= treeTop() && my < treeBottom() && nodeAt(mx, my) == null) {
+            selected = "";
+            startPrompt(FileDialog.Kind.NEW_FILE);
+            return true;
+        }
         ScriptGui.Window w = windowAt(mx, my);
         if (w != null && left) {
             focusedText = null;
@@ -658,7 +646,7 @@ public final class ScriptsScreen extends ScaledScreen {
             return true;
         }
         if (!left) {
-            if (mx < SIDE_W && prompt == null && my >= treeTop() && my < treeBottom()) openMenu(nodeAt(mx, my), (int) mx, (int) my);
+            if (mx < SIDE_W && dialog == null && my >= treeTop() && my < treeBottom()) openMenu(nodeAt(mx, my), (int) mx, (int) my);
             return true;
         }
         if (mx < SIDE_W) { clickSidebar(mx, my); return true; }
@@ -688,14 +676,13 @@ public final class ScriptsScreen extends ScaledScreen {
         for (int i = 0; i < TOOLS.length; i++) {
             if (!Ui.inside(mx, my, toolX(i), 22, toolW(), 14)) continue;
             switch (i) {
-                case 0 -> startPrompt(PromptKind.NEW_FILE);
-                case 1 -> startPrompt(PromptKind.NEW_FOLDER);
-                case 2 -> { if (!selected.isEmpty()) startPrompt(PromptKind.RENAME); else say("Select a file or folder first"); }
+                case 0 -> startPrompt(FileDialog.Kind.NEW_FILE);
+                case 1 -> startPrompt(FileDialog.Kind.NEW_FOLDER);
+                case 2 -> { if (!selected.isEmpty()) startPrompt(FileDialog.Kind.RENAME); else say("Select a file or folder first"); }
                 default -> { if (!selected.isEmpty()) deleteSelected(); else say("Select a file or folder first"); }
             }
             return;
         }
-        if (prompt != null) return;
         int by = bottomY();
         int half = (SIDE_W - 16) / 2;
         if (Ui.inside(mx, my, 6, by, half, 14)) { minecraft.gui.setScreen(new ConsoleScreen(this)); return; }
@@ -785,11 +772,11 @@ public final class ScriptsScreen extends ScaledScreen {
     public boolean keyPressed(KeyEvent e) {
         int key = e.key();
         if (!menu.isEmpty()) { if (key == InputConstants.KEY_ESCAPE) menu.clear(); return true; }
-        if (prompt != null) {
-            switch (key) {
-                case InputConstants.KEY_ESCAPE -> prompt = null;
-                case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> confirmPrompt();
-                case InputConstants.KEY_BACKSPACE -> { if (!promptText.isEmpty()) promptText = promptText.substring(0, promptText.length() - 1); }
+        if (dialog != null) {
+            dialogError = "";
+            switch (dialog.keyPressed(e)) {
+                case OK -> confirmPrompt();
+                case CANCEL -> dialog = null;
                 default -> { }
             }
             return true;
@@ -808,6 +795,7 @@ public final class ScriptsScreen extends ScaledScreen {
         }
         boolean ctrl = e.hasControlDown();
         if (ctrl && key == InputConstants.KEY_W && activeTab >= 0) { closeTab(activeTab, false); return true; }
+        if (ctrl && key == InputConstants.KEY_N) { startPrompt(e.hasShiftDown() ? FileDialog.Kind.NEW_FOLDER : FileDialog.Kind.NEW_FILE); return true; }
         if (ctrl && key == InputConstants.KEY_TAB && !TABS.isEmpty()) {
             activeTab = (activeTab + (e.hasShiftDown() ? TABS.size() - 1 : 1)) % TABS.size();
             return true;
@@ -827,9 +815,9 @@ public final class ScriptsScreen extends ScaledScreen {
     @Override
     public boolean charTyped(CharacterEvent e) {
         if (!e.isAllowedChatCharacter()) return false;
-        if (prompt != null) {
-            if (promptText.length() < 120) promptText += e.codepointAsString();
-            promptError = "";
+        if (dialog != null) {
+            dialog.charTyped(e.codepointAsString());
+            dialogError = "";
             return true;
         }
         if (focusedText != null) {

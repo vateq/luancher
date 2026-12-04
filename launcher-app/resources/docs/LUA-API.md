@@ -64,6 +64,13 @@ Part 2 (generated from the source code) lists every service function, object met
   Copy path, Show in Explorer and Delete. A new name may contain a path (`pvp/aura` makes the folder `pvp` and
   `pvp/aura.lua`), `.lua` is added when missing, and a name that is taken becomes `aura (1).lua`, `aura (2).lua` and so on.
   Files and folders can be dragged onto folders.
+* **New script** (`+ File`, **Ctrl+N** or a double click on an empty spot of the file tree) opens a window in the
+  middle of the screen: type the name (it is selected, so typing replaces it; arrows, Home / End, Ctrl+A / C / V / X and
+  Ctrl+Backspace work), pick the language (Lua, Python with PyCode, Blocks with ScratchCode), the folder (scripts,
+  autorun, libraries or the one you selected) and what the file starts with: **Empty**, **Toggle on a key**, **Every
+  tick**, **Chat command**, **Window**, **Events** or **Library module** (picked by itself in `libraries`). Up / Down
+  change the template, Tab the language, and the window shows the path it will make before you press Enter.
+  **Ctrl+Shift+N** makes a new folder; Rename uses the same window with the name selected without its extension.
 * **Right Shift** in game and in every menu (or the "◆ Luancher Lua" button in the main menu) opens the script panel: a file tree,
   editor tabs with a minimap and a scrollbar, **Run**, **Reset** and Save.
   **F9** opens the console in game and in every menu (logs, errors and a Lua prompt; drag over the log to select text, Ctrl+C copies, Ctrl+A selects all).
