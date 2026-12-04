@@ -5,6 +5,7 @@ const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 
 contextBridge.exposeInMainWorld('luancher', {
   getState: () => invoke('state:get'),
+  update: { check: () => invoke('update:check'), install: () => invoke('update:install') },
   setAccount: name => invoke('account:set', name),
   loginMicrosoft: () => invoke('account:microsoft'),
   selectAccount: id => invoke('account:select', id),

@@ -157,6 +157,13 @@
     "Dots": "Kropki",
     "Lines": "Linie",
     "None": "Brak",
+    // launcher updates
+    "Updates": "Aktualizacje",
+    "Check for updates": "Sprawdź aktualizacje",
+    "Up to date": "Aktualny",
+    "New version:": "Nowa wersja:",
+    "A new Luancher version is out": "Jest nowa wersja Luanchera",
+    "Downloading the update...": "Pobieram aktualizację...",
   };
 
   // Texts with values inside: [pattern, replacement].

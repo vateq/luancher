@@ -3,6 +3,9 @@
 --   local Tools = require("tools")
 --   Tools.packetspy.load()                 -- packet spy window (K hides it, M frees the mouse)
 --   Tools.explorer.load()                  -- game explorer window (J hides it, M frees the mouse)
+--   Tools.nbt.load()                       -- the held item: fields and NBT (N hides it)
+--   Tools.entities.load()                  -- entities around you, click one for its fields (U hides it)
+--   Tools.events.load()                    -- live log of EventService events (Y hides it)
 --   Tools.packetspy.load({ Key = Enum.KeyCode.P })   -- another key to hide / show
 --
 -- load() opens the window and returns at once; your script keeps running. The × button closes the window.
@@ -10,6 +13,8 @@
 --
 -- Packet spy: left = packet types (newest at the top) with counts, middle = every packet of the clicked type,
 -- right = its fields (edit them and press "Send edited"), Resend, Block / Hide type, Copy code / fields / class.
+-- More windows: Tools.nbt.load() (held item fields and NBT, N), Tools.entities.load() (entities around you, U),
+-- Tools.events.load() (live EventService log, cancel a whole event type, Y).
 -- Explorer: left = the game tree (Entities, Players, Blocks, Inventory, World, Camera, LocalPlayer, UserInterface),
 -- the Services and the open menu; right = every property of the selection.
 local Tools = {}
@@ -850,6 +855,327 @@ while not gui:IsDestroyed() do
   if win.Visible and selected then showProps() end
 end
 
+end)
+
+-- ---------------------------------------------------------------- small windows: item NBT, entity list, event log
+-- window(title, w, h, opts, key): a themed window with a header, a close button and its own key binds.
+local function window(title, W, H, opts, key)
+  local Create = Services.InstanceService.Create
+  local ACCENT = Services.RenderService.GetThemeColor()
+  local w = { binds = {}, colors = {
+    BG = Color3.fromRGB(14, 17, 24), PANEL = Color3.fromRGB(21, 25, 35), ROW = Color3.fromRGB(28, 33, 46),
+    ROW2 = Color3.fromRGB(24, 29, 40), SEL = Color3.fromRGB(38, 58, 88), TEXT = Color3.fromRGB(226, 230, 238),
+    DIM = Color3.fromRGB(130, 139, 160), ACCENT = ACCENT, RED = Color3.fromRGB(255, 93, 108) } }
+  local c = w.colors
+  w.gui = Create("LocalGui")
+  w.gui.ShowOn = Enum.ShowOn.Everywhere
+  local win = Create("Frame", w.gui)
+  win.Size, win.Position, win.BackgroundColor, win.Draggable = UDim2.fromOffset(W, H), UDim2.fromOffset(opts.X or 60, opts.Y or 40), c.BG, true
+  Create("Corner", win).CornerRadius = UDim.new(0, 8)
+  local st = Create("Stroke", win) st.Color, st.Transparency = ACCENT, 0.45
+  w.win = win
+  function w.label(parent, x, y, wd, text, color, size)
+    local t = Create("TextLabel", parent)
+    t.Position, t.Size, t.TextXAlignment = UDim2.fromOffset(x, y), UDim2.fromOffset(wd, 14), Enum.TextXAlignment.Left
+    t.TextColor, t.TextSize, t.Text = color or c.DIM, size or 7, text
+    return t
+  end
+  function w.button(parent, text, x, y, wd)
+    local b = Create("TextButton", parent)
+    b.Position, b.Size, b.Text, b.TextSize, b.BackgroundColor = UDim2.fromOffset(x, y), UDim2.fromOffset(wd, 16), text, 7, c.ROW
+    Create("Corner", b).CornerRadius = UDim.new(0, 4)
+    return b
+  end
+  function w.setOn(b, on) b.BackgroundColor = on and ACCENT or c.ROW; b.TextColor = on and c.BG or c.TEXT end
+  function w.box(x, y, wd, ht)
+    local f = Create("ScrollingFrame", win)
+    f.Position, f.Size, f.BackgroundColor, f.BorderSize = UDim2.fromOffset(x, y), UDim2.fromOffset(wd, ht), c.PANEL, 0
+    Create("Corner", f).CornerRadius = UDim.new(0, 5)
+    Create("ListLayout", f).Padding = UDim.new(0, 1)
+    return f
+  end
+  function w.textbox(x, y, wd, placeholder)
+    local t = Create("TextBox", win)
+    t.Position, t.Size, t.PlaceholderText, t.Text, t.TextSize = UDim2.fromOffset(x, y), UDim2.fromOffset(wd, 16), placeholder, "", 7
+    Create("Corner", t).CornerRadius = UDim.new(0, 4)
+    return t
+  end
+  -- rows(box, width): reusable clickable rows with two columns; set(n, left, right, color, selected, onClick), hide(from)
+  function w.rows(box, width, split)
+    local rows, data = {}, {}
+    local function set(n, a, b, color, sel, click)
+      local r = rows[n]
+      if not r then
+        local btn = Create("TextButton", box)
+        btn.Size, btn.LayoutOrder, btn.Text = UDim2.new(1, -4, 0, 13), n, ""
+        btn.MouseButton1Click:Connect(function() if data[n] then data[n]() end end)
+        local l1 = w.label(btn, 4, 0, split - 8, "", c.TEXT) l1.Active = false
+        local l2 = w.label(btn, split, 0, width - split - 12, "", c.DIM) l2.Active = false
+        r = { btn = btn, l1 = l1, l2 = l2 }
+        rows[n] = r
+      end
+      r.btn.Visible, r.btn.BackgroundColor = true, sel and c.SEL or (n % 2 == 0 and c.ROW2 or c.ROW)
+      r.l1.Text, r.l1.TextColor, r.l2.Text = a or "", color or c.TEXT, b or ""
+      data[n] = click
+    end
+    local function hide(from) for i = from, #rows do rows[i].btn.Visible = false; data[i] = nil end end
+    return set, hide
+  end
+  local head = Create("Frame", win)
+  head.Size, head.BackgroundColor, head.BorderSize = UDim2.fromOffset(W, 22), c.PANEL, 0
+  Create("Corner", head).CornerRadius = UDim.new(0, 8)
+  w.label(head, 10, 4, 200, title, ACCENT, 9)
+  w.label(head, W - 150, 5, 120, key.Name .. " hide · M mouse", c.DIM, 7)
+  local close = w.button(head, "×", W - 21, 3, 16)
+  w.closed = false
+  function w.close()
+    if w.closed then return end
+    w.closed = true
+    if w.onClose then pcall(w.onClose) end
+    for _, b in ipairs(w.binds) do Services.BindService.DeleteBind(b) end
+    Services.CursorService.Lock()
+    w.gui:Destroy()
+  end
+  close.MouseButton1Click:Connect(w.close)
+  w.binds[#w.binds + 1] = Services.BindService.CreateBind({ bind = opts.Key or key, bindtype = Enum.BindType.Press,
+    bindstart = function() win.Visible = not win.Visible end })
+  w.binds[#w.binds + 1] = Services.BindService.CreateBind({ bind = opts.MouseKey or Enum.KeyCode.M, bindtype = Enum.BindType.Press,
+    bindstart = function() Services.CursorService.Toggle() end })
+  if game:IsInGame() then Services.CursorService.Unlock() end
+  return w
+end
+
+local function short(v)
+  if type(v) == "table" then
+    if getmetatable(v) == Vector3 then return string.format("%.2f, %.2f, %.2f", v.X, v.Y, v.Z) end
+    local parts, n = {}, 0
+    for k, x in pairs(v) do
+      n = n + 1
+      if n > 6 then parts[#parts + 1] = "…" break end
+      parts[#parts + 1] = (type(k) == "number" and "" or (tostring(k) .. "=")) .. (type(x) == "table" and "{…}" or tostring(x))
+    end
+    return "{" .. table.concat(parts, ", ") .. "}"
+  end
+  if type(v) == "number" and v ~= math.floor(v) then return string.format("%.2f", v) end
+  return tostring(v)
+end
+-- every field of a table, sorted, as {key, text} rows
+local function fieldsOf(t)
+  local keys, out = {}, {}
+  for k, v in pairs(t) do if type(v) ~= "function" then keys[#keys + 1] = k end end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do out[#out + 1] = { tostring(k), short(t[k]) } end
+  return out
+end
+
+-- ---------------------------------------------------------------- item NBT viewer
+-- Tools.nbt.load(): the held item (or opts.Slot) with all its fields and its NBT, refreshed while you switch items.
+Tools.nbt = tool("nbt", function(opts, onShow)
+  local w = window("Item NBT", 460, 300, opts, Enum.KeyCode.N)
+  onShow(function() w.win.Visible = true end)
+  local c = w.colors
+  local slotBox = w.textbox(8, 28, 70, "slot (empty = held)")
+  local copyBtn = w.button(w.win, "Copy NBT", 82, 28, 60)
+  local copyF = w.button(w.win, "Copy fields", 146, 28, 64)
+  local info = w.label(w.win, 216, 29, 236, "", c.ACCENT, 7)
+  local fieldsBox = w.box(8, 48, 200, 244)
+  local nbtBox = w.box(214, 48, 238, 244)
+  local setF, hideF = w.rows(fieldsBox, 200, 86)
+  local setN, hideN = w.rows(nbtBox, 238, 236)
+  local lastKey, lastNbt, lastFields = nil, "", ""
+  local function nbtLines(text)
+    -- one line per top-level component, so long NBT stays readable
+    local lines, depth, cur = {}, 0, ""
+    for ch in text:gmatch(".") do
+      cur = cur .. ch
+      if ch == "{" or ch == "[" then depth = depth + 1 elseif ch == "}" or ch == "]" then depth = depth - 1 end
+      if ch == "," and depth <= 2 then lines[#lines + 1] = cur; cur = "" end
+    end
+    if cur ~= "" then lines[#lines + 1] = cur end
+    -- long lines wrap at 52 characters
+    local out = {}
+    for _, l in ipairs(lines) do
+      while #l > 52 do out[#out + 1] = l:sub(1, 52); l = "  " .. l:sub(53) end
+      out[#out + 1] = l
+    end
+    return out
+  end
+  copyBtn.MouseButton1Click:Connect(function() Services.ClipboardService.Set(lastNbt) info.Text = "NBT copied" end)
+  copyF.MouseButton1Click:Connect(function() Services.ClipboardService.Set(lastFields) info.Text = "Fields copied" end)
+  while not w.closed and not w.gui:IsDestroyed() do
+    if w.win.Visible and game:IsInGame() then
+      local slot = tonumber(slotBox.Text)
+      local ok, it = pcall(function() return slot and Services.ItemService.GetItem(slot) or Services.ItemService.GetHeldItem() end)
+      local key = ok and it and not it.Empty and (tostring(it.Slot) .. "|" .. tostring(it.Key) .. "|" .. tostring(it.Count) .. "|" .. tostring(it.Durability)) or "none"
+      if key ~= lastKey then
+        lastKey = key
+        if key == "none" then
+          info.Text = slot and ("Slot " .. slot .. " is empty") or "Hold an item"
+          hideF(1) hideN(1) lastNbt, lastFields = "", ""
+        else
+          info.Text = it.Name .. "  ·  slot " .. tostring(it.Slot)
+          local rows, text = fieldsOf(it), {}
+          for i, r in ipairs(rows) do setF(i, r[1], r[2], c.DIM) text[#text + 1] = r[1] .. " = " .. r[2] end
+          hideF(#rows + 1)
+          lastFields = table.concat(text, "\n")
+          local okN, nbt = pcall(Services.ItemService.GetNbt, it.Slot)
+          lastNbt = okN and tostring(nbt) or ("(NBT: " .. tostring(nbt) .. ")")
+          local lines = nbtLines(lastNbt)
+          for i = 1, math.min(#lines, 200) do setN(i, lines[i], "", c.TEXT) end
+          hideN(math.min(#lines, 200) + 1)
+        end
+      end
+    end
+    wait(0.3)
+  end
+end)
+
+-- ---------------------------------------------------------------- entity list
+-- Tools.entities.load(): every entity around you, nearest first, with a filter. Click one for its fields;
+-- Highlight, Glow, Look at, Copy id.
+Tools.entities = tool("entities", function(opts, onShow)
+  local w = window("Entities", 560, 320, opts, Enum.KeyCode.U)
+  onShow(function() w.win.Visible = true end)
+  local c = w.colors
+  local filter = w.textbox(8, 28, 140, "filter: name or type")
+  local range, rangeBtn = 32, nil
+  rangeBtn = w.button(w.win, "Range 32", 152, 28, 60)
+  local kinds, kind = { "All", "Player", "Monster", "Animal", "Item", "Other" }, "All"
+  local kindBtns = {}
+  for i, k in ipairs(kinds) do kindBtns[k] = w.button(w.win, k, 216 + (i - 1) * 50, 28, 46) end
+  local list = w.box(8, 48, 260, 264)
+  local det = w.box(274, 48, 278, 222)
+  local setL, hideL = w.rows(list, 260, 150)
+  local setD, hideD = w.rows(det, 278, 110)
+  local hl = w.button(w.win, "Highlight", 274, 274, 66)
+  local glow = w.button(w.win, "Glow", 344, 274, 66)
+  local look = w.button(w.win, "Look at", 414, 274, 66)
+  local copy = w.button(w.win, "Copy id", 484, 274, 68)
+  local status = w.label(w.win, 276, 294, 276, "Click an entity", c.ACCENT, 7)
+  local selId, highlighted, glowing = nil, {}, {}
+  local function sel() return selId and Services.EntityService.GetEntity(selId) end
+  rangeBtn.MouseButton1Click:Connect(function()
+    range = range == 16 and 32 or range == 32 and 64 or range == 64 and 128 or 16
+    rangeBtn.Text = "Range " .. range
+  end)
+  for k, b in pairs(kindBtns) do b.MouseButton1Click:Connect(function() kind = k end) end
+  hl.MouseButton1Click:Connect(function()
+    local e = sel() if not e then return end
+    if highlighted[e.Id] then e:Unhighlight() highlighted[e.Id] = nil status.Text = "Highlight off"
+    else e:Highlight() highlighted[e.Id] = true status.Text = "Highlighted " .. e.Name end
+  end)
+  glow.MouseButton1Click:Connect(function()
+    local e = sel() if not e then return end
+    glowing[e.Id] = not glowing[e.Id]
+    e:Glow(glowing[e.Id]) status.Text = glowing[e.Id] and "Glowing" or "Glow off"
+  end)
+  look.MouseButton1Click:Connect(function() local e = sel() if e then e:LookAt() end end)
+  copy.MouseButton1Click:Connect(function() if selId then Services.ClipboardService.Set(tostring(selId)) status.Text = "Id copied" end end)
+  w.onClose = function()
+    for id in pairs(highlighted) do local e = Services.EntityService.GetEntity(id) if e then pcall(e.Unhighlight, e) end end
+    for id in pairs(glowing) do local e = Services.EntityService.GetEntity(id) if e then pcall(e.Glow, e, false) end end
+  end
+  while not w.closed and not w.gui:IsDestroyed() do
+    if w.win.Visible and game:IsInGame() then
+      for k, b in pairs(kindBtns) do w.setOn(b, k == kind) end
+      local f = filter.Text:lower()
+      local n = 0
+      local ok, list_ = pcall(Services.EntityService.GetEntities, range)
+      for _, e in ipairs(ok and list_ or {}) do
+        local tn = e.IsPlayer and "Player" or e.TypeName
+        if (kind == "All" or tn == kind or (kind == "Other" and tn ~= "Player" and tn ~= "Monster" and tn ~= "Animal" and tn ~= "Item"))
+          and (f == "" or e.Name:lower():find(f, 1, true) or tostring(e.Type):find(f, 1, true)) then
+          n = n + 1
+          if n > 60 then break end
+          local id = e.Id
+          setL(n, e.Name, string.format("%.1fm%s", e.Distance or 0, e.Health and string.format("  %.0f hp", e.Health) or ""),
+            tn == "Player" and Color3.fromRGB(120, 190, 255) or tn == "Monster" and c.RED or c.TEXT, id == selId,
+            function() selId = id end)
+        end
+      end
+      hideL(n + 1)
+      local e = sel()
+      if e then
+        status.Text = e.Name .. "  ·  #" .. e.Id
+        local rows = fieldsOf(rawget(e, "_d") or {})
+        for i, r in ipairs(rows) do setD(i, r[1], r[2], c.DIM) end
+        hideD(#rows + 1)
+      elseif selId then status.Text = "Gone" hideD(1) end
+    end
+    wait(0.5)
+  end
+end)
+
+-- ---------------------------------------------------------------- event log
+-- Tools.events.load(): every EventService event as it happens (attack, break, chat, inventory, damage...), newest first.
+-- Click one for its fields. "Cancel type" cancels every event of that type until you press it again.
+Tools.events = tool("events", function(opts, onShow)
+  local w = window("Events", 540, 300, opts, Enum.KeyCode.Y)
+  onShow(function() w.win.Visible = true end)
+  local c = w.colors
+  local pauseBtn = w.button(w.win, "Pause", 8, 28, 44)
+  local clearBtn = w.button(w.win, "Clear", 56, 28, 44)
+  local filter = w.textbox(104, 28, 130, "filter: event name")
+  local cancelBtn = w.button(w.win, "Cancel type", 238, 28, 70)
+  local status = w.label(w.win, 314, 29, 220, "Do something in the game", c.ACCENT, 7)
+  local list = w.box(8, 48, 250, 244)
+  local det = w.box(264, 48, 268, 244)
+  local setL, hideL = w.rows(list, 250, 70)
+  local setD, hideD = w.rows(det, 268, 100)
+  local log, paused, selected, cancelled = {}, false, nil, {}
+  local dirty = true
+  local function show(ev)
+    selected = ev
+    local rows = { { "Name", tostring(ev.Name) }, { "Cancelled", tostring(ev.Cancelled) }, { "Cancelable", tostring(ev.Cancelable) } }
+    for _, k in ipairs({ "Entity", "Block", "Position", "Velocity", "Item", "Slot", "Message", "Button", "Inventory", "Amount", "Source" }) do
+      local ok, v = pcall(function() return ev[k] end)
+      if ok and v ~= nil then rows[#rows + 1] = { k, short(v) } end
+    end
+    local ok, d = pcall(function() return ev.Data end)
+    if ok and d ~= nil then rows[#rows + 1] = { "Data", short(d) } end
+    for i, r in ipairs(rows) do setD(i, r[1], r[2], c.DIM) end
+    hideD(#rows + 1)
+    cancelBtn.Text = cancelled[ev.Name] and "Allow type" or "Cancel type"
+  end
+  local conn = Services.EventService.OnAnyEvent:Connect(function(data, ev)
+    local name = tostring(ev.Name)
+    if cancelled[name] and ev.Cancelable then pcall(Services.EventService.CancelEvent, ev) end
+    if paused then return end
+    table.insert(log, 1, { t = os.clock(), ev = ev, name = name, cancelled = cancelled[name] })
+    if #log > 300 then table.remove(log) end
+    dirty = true
+  end)
+  w.onClose = function() conn:Disconnect() end
+  pauseBtn.MouseButton1Click:Connect(function() paused = not paused w.setOn(pauseBtn, paused) end)
+  clearBtn.MouseButton1Click:Connect(function() log = {} dirty = true end)
+  cancelBtn.MouseButton1Click:Connect(function()
+    if not selected then status.Text = "Click an event first" return end
+    local name = tostring(selected.Name)
+    cancelled[name] = not cancelled[name] or nil
+    status.Text = cancelled[name] and ("Cancelling every " .. name) or ("Allowing " .. name)
+    cancelBtn.Text = cancelled[name] and "Allow type" or "Cancel type"
+  end)
+  local start = os.clock()
+  local lastFilter = ""
+  while not w.closed and not w.gui:IsDestroyed() do
+    if filter.Text ~= lastFilter then lastFilter = filter.Text dirty = true end
+    if dirty and w.win.Visible then
+      dirty = false
+      local f, n = lastFilter:lower(), 0
+      for _, e in ipairs(log) do
+        if f == "" or e.name:lower():find(f, 1, true) then
+          n = n + 1
+          if n > 80 then break end
+          local ok, d = pcall(function() return e.ev.Data end)
+          setL(n, string.format("%.2fs", e.t - start), e.name .. "  " .. (ok and d ~= nil and short(d) or ""),
+            e.cancelled and c.RED or c.DIM, selected == e.ev, function() show(e.ev) dirty = true end)
+        end
+      end
+      hideL(n + 1)
+      status.Text = #log .. " events" .. (paused and " · paused" or "")
+    end
+    wait(0.2)
+  end
 end)
 
 return Tools

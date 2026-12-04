@@ -2979,11 +2979,20 @@ service("JavaService", {
 })
 
 -- ---------------------------------------------------------------------------
--- AccountService: only in the main menu (not in a world), offline accounts only.
+-- AccountService: the account the game was started with (Microsoft or offline). No tokens or passwords, ever.
+--   local a = Services.AccountService.GetInfo()   -- {Name, UUID, Type = "microsoft" | "offline", Offline, Microsoft}
+--   if Services.AccountService.IsMicrosoft() then print("premium account " .. a.Name) end
+-- SetName works only on an offline account and only in the main menu (not in a world).
 service("AccountService", {
   GetName = function() return (native.accountInfo()) end,
   GetUUID = function() local _, id = native.accountInfo(); return id end,
   IsOffline = function() local _, _, off = native.accountInfo(); return off end,
+  IsMicrosoft = function() local _, _, off = native.accountInfo(); return not off end,
+  GetAccountType = function() local _, _, off = native.accountInfo(); return off and "offline" or "microsoft" end,
+  GetInfo = function()
+    local name, id, off = native.accountInfo()
+    return { Name = name, UUID = id, Type = off and "offline" or "microsoft", Offline = off, Microsoft = not off }
+  end,
   -- SetName("Player1"): the next world or server you join uses this name.
   SetName = function(name) native.accountSetName(tostring(name)) end,
 })

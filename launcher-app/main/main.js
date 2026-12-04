@@ -10,6 +10,7 @@ const launcher = require('./launch');
 const modrinth = require('./modrinth');
 const bridge = require('./bridge');
 const auth = require('./auth');
+const updater = require('./updater');
 
 let win = null;
 let config = store.load();
@@ -210,6 +211,8 @@ ipcMain.handle('window:maximize', () => (win.isMaximized() ? win.unmaximize() : 
 ipcMain.handle('window:close', () => win.close());
 
 ipcMain.handle('state:get', () => stateFor());
+ipcMain.handle('update:check', () => updater.check());
+ipcMain.handle('update:install', () => updater.install());
 
 ipcMain.handle('account:set', (_e, name) => {
   if (typeof name !== 'string' || !/^[A-Za-z0-9_]{3,16}$/.test(name)) {

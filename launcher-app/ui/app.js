@@ -1478,6 +1478,40 @@ function renderThemeSettings() {
   sel.value = window.I18N.lang;
 }
 
+// ---------------------------------------------------------------- launcher updates (GitHub Releases)
+const T = s => (window.I18N && window.I18N.t ? window.I18N.t(s) : s);
+let updateInfo = null;
+function showUpdate(info) {
+  updateInfo = info;
+  const st = $('updateStatus');
+  st.className = 'update-status' + (info && info.available ? ' new' : '');
+  // separate text nodes, so the language switch translates the words and leaves the numbers alone
+  st.innerHTML = '';
+  const part = t => st.appendChild(el('span', '', t));
+  if (!info) part('v' + state.version);
+  else if (info.available) { part('New version:'); part(' v' + info.version + ' (v' + info.current + ')'); }
+  else { part('v' + info.current + ' · '); part('Up to date'); }
+  $('updateInstall').hidden = !(info && info.available);
+}
+async function checkUpdate(manual) {
+  try {
+    const info = await api.update.check();
+    showUpdate(info);
+    if (info.available && !manual) toast(T('A new Luancher version is out') + ': v' + info.version, false, { label: T('Update'), run: installUpdate });
+    else if (manual && !info.available) toast('Up to date');
+  } catch (err) {
+    if (manual) toast(errText(err), true);
+  }
+}
+async function installUpdate() {
+  if (state.games && state.games.length) { toast(T('Close the game first'), true); return; }
+  $('updateInstall').disabled = true;
+  toast(T('Downloading the update...'));
+  try { await api.update.install(); } catch (err) { toast(errText(err), true); } finally { $('updateInstall').disabled = false; }
+}
+$('updateCheck').onclick = () => checkUpdate(true);
+$('updateInstall').onclick = installUpdate;
+
 // ---------------------------------------------------------------- start
 (async () => {
   state = await api.getState();
@@ -1493,5 +1527,7 @@ function renderThemeSettings() {
   api.docs.completions().then(t => editor.setCompletions(t)).catch(() => {});
   loadScripts();
   loadInstalledMods();
+  showUpdate(null);
+  setTimeout(() => checkUpdate(false), 4000);
   if (!state.account.name) setTimeout(editAccount, 400);
 })();
