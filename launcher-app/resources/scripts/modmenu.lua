@@ -1,6 +1,7 @@
--- modmenu.lua: a Meteor-style client written in Lua. Insert (or /menu in chat) opens the click GUI.
---   Left click a module = on / off.  Right click = its settings and key bind.  Click a column header to fold it.
---   Drag a column by its header. The mouse wheel scrolls a long column.
+-- modmenu.lua: a Meteor-style client written in Lua. Insert (or /menu in chat) opens the menu.
+--   One window: categories on the left, modules in the middle, the chosen module's settings on the right.
+--   Left click a module = on / off. Right click (or ›) = its settings and key bind (click Bind, press a key).
+--   The search box finds a module in every category. "Active" lists what is on, "Settings" sets up the menu itself.
 --   Enabled modules are listed in the top-right corner. Everything is saved between games (StorageService).
 -- Add your own module: copy one of the module{...} blocks below. onEnable / onDisable / onTick(m) / onChange(m, id).
 -- Modules marked "(addon)" come from popular Meteor addons.
@@ -16,7 +17,6 @@ local ACCENT = Color3.fromHex("#3DDC84")
 local BG, BG2, ON_BG = Color3.fromRGB(18, 21, 29), Color3.fromRGB(26, 31, 43), Color3.fromRGB(31, 92, 62)
 local TEXT, DIM = Color3.fromRGB(232, 235, 242), Color3.fromRGB(139, 147, 167)
 local CATEGORIES = { "Combat", "Player", "Movement", "Render", "World", "Misc" }
-local COL_W, ROW_H = 100, 13
 
 local saved = store.Get("modmenu", { modules = {}, columns = {}, folded = {} })
 saved.modules = saved.modules or {}
@@ -1402,24 +1402,78 @@ module({
   onDisable = function(m) if m.conn then m.conn:Disconnect() m.conn = nil end end,
 })
 
+-- ================================================================ THE MENU
+-- (in its own function: Lua 5.1 allows only 200 locals in one function and the modules above use many)
+local function menu()
+-- One window: categories on the left, the modules in the middle, the chosen module's settings on the right.
+-- Left click a module = on / off, right click (or the arrow) = its settings. The search box looks through every module.
+
+-- ---------------------------------------------------------------- menu settings (saved)
+local UI = saved.ui or {}
+saved.ui = UI
+local function default(k, v) if UI[k] == nil then UI[k] = v end end
+default("cat", CATEGORIES[1])
+default("array", true)
+default("arrayStyle", "Accent")
+default("toasts", true)
+default("sounds", true)
+default("openKey", "Insert")
+
+-- colours: the accent follows the Luancher theme colour (launcher Settings, Appearance)
+local okTheme, themeColor = pcall(render.GetThemeColor)
+if okTheme and themeColor then ACCENT = themeColor end
+local WIN, SIDE, PANEL = Color3.fromRGB(13, 15, 21), Color3.fromRGB(17, 20, 28), Color3.fromRGB(20, 24, 33)
+local ROW, ROW_HOVER, LINE = Color3.fromRGB(25, 29, 40), Color3.fromRGB(33, 38, 52), Color3.fromRGB(40, 46, 62)
+local FAINT = Color3.fromRGB(92, 99, 118)
+local function accentMix(t) return PANEL:Lerp(ACCENT, t) end
+local CAT_ICON = { Combat = "⚔", Player = "☺", Movement = "➹", Render = "◉", World = "▦", Misc = "✦" }
+
+local function click()
+  if UI.sounds then pcall(Services.SoundService.PlayClick) end
+end
+
+local function new(cls, parent, props)
+  local o = Create(cls, parent)
+  if o.BorderSize ~= nil then o.BorderSize = 0 end
+  for k, v in pairs(props or {}) do o[k] = v end
+  return o
+end
+local function corner(o, r) new("Corner", o).CornerRadius = UDim.new(0, r or 4) return o end
+local function stroke(o, color, transp)
+  local s = new("Stroke", o)
+  s.Color, s.Transparency, s.Thickness = color or LINE, transp or 0, 1
+  return s
+end
+local function label(parent, text, props)
+  local l = new("TextLabel", parent, { Text = text, BackgroundTransparency = 1, TextColor = TEXT, TextXAlignment = Enum.TextXAlignment.Left })
+  for k, v in pairs(props or {}) do l[k] = v end
+  return l
+end
+
+local function enabledCount(cat)
+  local n = 0
+  for _, m in ipairs(cat and byCat[cat] or modules) do if m.enabled then n = n + 1 end end
+  return n
+end
+
 -- ---------------------------------------------------------------- enabling
-local refreshArray
-setEnabled = function(m, on)
+local refreshArray, refreshRow, refreshSidebar, refreshDetails, refreshTitle
+setEnabled = function(m, on, quiet)
   if m.enabled == on then return end
   m.enabled = on
   local fn = on and m.onEnable or m.onDisable
   if fn then local ok, err = pcall(fn, m) if not ok then warn(m.name .. ": " .. tostring(err)) end end
-  if m.row then
-    m.row.BackgroundColor = on and ON_BG or BG2
-    m.row.TextColor = on and ACCENT or TEXT
-  end
   persist(m)
+  if refreshRow then refreshRow(m) refreshSidebar() refreshTitle() if refreshDetails then refreshDetails(m) end end
   refreshArray()
+  if not quiet and UI.toasts then
+    notify.Notify({ title = m.name, text = on and "enabled" or "disabled", duration = 1.2, color = on and ACCENT or DIM })
+  end
 end
 
 local function bindKey(m, keyName)
   if m.bind then m.bind:Delete() m.bind = nil end
-  m.key = (keyName and keyName ~= "") and keyName:upper() or nil
+  m.key = (keyName and keyName ~= "") and keyName or nil
   if m.key then
     local ok, b = pcall(Services.BindService.CreateBind, { bind = m.key, bindstart = function() setEnabled(m, not m.enabled) end })
     if ok then m.bind = b else say("Unknown key: " .. m.key) m.key = nil end
@@ -1430,172 +1484,434 @@ end
 -- ---------------------------------------------------------------- active module list (top right)
 local hudGui = Create("LocalGui")
 hudGui.Name = "ModMenuArray"
-local arrayLabels = {}
+local arrayRows = {}
+local function textWidth(s) return math.floor(#s * 5.8 + 0.5) end
 refreshArray = function()
   local on = {}
-  for _, m in ipairs(modules) do if m.enabled then on[#on + 1] = m.name end end
-  table.sort(on, function(a, b) return #a > #b end)
-  for i = 1, math.max(#on, #arrayLabels) do
-    local l = arrayLabels[i]
-    if not l then
-      l = Create("TextLabel", hudGui)
-      l.AnchorPoint = Vector2.new(1, 0)
-      l.Position = UDim2.new(1, -3, 0, 2 + (i - 1) * 10)
-      l.Size = UDim2.fromOffset(110, 10)
-      l.TextXAlignment = Enum.TextXAlignment.Right
-      l.TextColor = ACCENT
-      arrayLabels[i] = l
+  if UI.array then for _, m in ipairs(modules) do if m.enabled then on[#on + 1] = m end end end
+  table.sort(on, function(a, b) if #a.name ~= #b.name then return #a.name > #b.name end return a.name < b.name end)
+  for i = 1, math.max(#on, #arrayRows) do
+    local r = arrayRows[i]
+    if not r then
+      r = {}
+      r.bg = new("Frame", hudGui, { AnchorPoint = Vector2.new(1, 0), BackgroundColor = WIN, BackgroundTransparency = 0.35, Active = false })
+      r.bar = new("Frame", r.bg, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 2, 1, 0), Active = false })
+      r.text = label(r.bg, "", { Position = UDim2.fromOffset(3, 0), Size = UDim2.new(1, -6, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+      r.info = label(r.bg, "", { Position = UDim2.fromOffset(3, 0), Size = UDim2.new(1, -6, 1, 0), TextColor = FAINT })
+      arrayRows[i] = r
     end
-    l.Text = on[i] or ""
+    local m = on[i]
+    r.bg.Visible = m ~= nil
+    if m then
+      local w = textWidth(m.name) + 10
+      r.bg.Position = UDim2.new(1, -2, 0, 2 + (i - 1) * 10)
+      r.bg.Size = UDim2.fromOffset(w, 10)
+      r.text.Text = m.name
+      r.m = m
+    end
+  end
+end
+-- the colours move: Accent = a soft wave of the theme colour, Rainbow = every colour
+local function paintArray(t)
+  local n = 0
+  for i, r in ipairs(arrayRows) do
+    if r.bg.Visible then
+      n = n + 1
+      local c
+      if UI.arrayStyle == "Rainbow" then c = Color3.fromHSV(((t * 0.15) + i * 0.06) % 1, 0.55, 1)
+      elseif UI.arrayStyle == "White" then c = TEXT
+      else c = ACCENT:Lerp(TEXT, (math.sin(t * 2.2 - i * 0.45) + 1) * 0.18) end
+      r.text.TextColor = c
+      r.bar.BackgroundColor = c
+    end
   end
 end
 
--- ---------------------------------------------------------------- click GUI
+-- ---------------------------------------------------------------- the window
 local gui = Create("LocalGui")
 gui.Name = "ModMenu"
 gui.Enabled = false
+gui.DisplayOrder = 10
 
-local function maxColumnHeight(frame)
-  local s = uis.GetScreenSize()
-  return math.max(60, (s.Y or 300) - frame.Position.Y.Offset - 24)
+local screen = uis.GetScreenSize()
+local W = math.min(400, math.max(300, (screen.X or 640) - 40))
+local H = math.min(240, math.max(170, (screen.Y or 360) - 50))
+local SIDE_W, LIST_W = 80, 126
+local DETAIL_W = W - SIDE_W - LIST_W - 8
+
+local win = new("Frame", gui, { BackgroundColor = WIN, Size = UDim2.fromOffset(W, H), Draggable = true })
+win.Position = UI.x and UDim2.fromOffset(math.max(0, math.min(UI.x, (screen.X or 640) - 60)), math.max(0, math.min(UI.y, (screen.Y or 360) - 30)))
+  or UDim2.fromOffset(math.floor(((screen.X or 640) - W) / 2), math.floor(((screen.Y or 360) - H) / 2))
+corner(win, 7)
+local winStroke = stroke(win, ACCENT, 0.6)
+win.DragEnded:Connect(function() UI.x, UI.y = win.Position.X.Offset, win.Position.Y.Offset save() end)
+
+-- title bar: logo, name, how many are on, search, close
+local logo = new("ImageLabel", win, { Image = "luancher:logo", ScaleType = "Fit", Position = UDim2.fromOffset(8, 5), Size = UDim2.fromOffset(13, 13), Active = false })
+label(win, "Mod Menu", { Position = UDim2.fromOffset(25, 4), Size = UDim2.fromOffset(60, 15), TextSize = 9, TextColor = TEXT })
+local countLabel = label(win, "", { Position = UDim2.fromOffset(84, 4), Size = UDim2.fromOffset(70, 15), TextColor = FAINT })
+local search = new("TextBox", win, { Position = UDim2.new(1, -150, 0, 4), Size = UDim2.fromOffset(122, 15), BackgroundColor = PANEL,
+  PlaceholderText = "⌕  Search modules", TextColor = TEXT })
+corner(search, 4)
+stroke(search, LINE)
+local closeBtn = new("TextButton", win, { Position = UDim2.new(1, -23, 0, 4), Size = UDim2.fromOffset(16, 15), Text = "✕",
+  BackgroundColor = PANEL, TextColor = DIM })
+corner(closeBtn, 4)
+new("Frame", win, { Position = UDim2.fromOffset(0, 23), Size = UDim2.new(1, 0, 0, 1), BackgroundColor = LINE, Active = false })
+
+refreshTitle = function()
+  countLabel.Text = enabledCount() .. " / " .. #modules .. " on"
 end
 
-local function layoutColumn(col)
-  local h = 0
-  for _, c in ipairs(col.items) do if c.Visible then h = h + c.Size.Y.Offset + 1 end end
-  if col.folded then h = 0 end
-  local shown = math.min(h, maxColumnHeight(col.frame))
-  col.list.Visible = not col.folded
-  col.list.Size = UDim2.new(1, 0, 0, shown)
-  col.frame.Size = UDim2.fromOffset(COL_W, 18 + shown + 3)
+-- left: categories
+local side = new("Frame", win, { Position = UDim2.fromOffset(4, 28), Size = UDim2.fromOffset(SIDE_W, H - 32), BackgroundColor = SIDE })
+corner(side, 5)
+local sideList = new("Frame", side, { Position = UDim2.fromOffset(4, 4), Size = UDim2.new(1, -8, 1, -8), BackgroundTransparency = 1 })
+new("ListLayout", sideList).Padding = UDim.new(0, 2)
+
+-- middle: modules
+local listPanel = new("Frame", win, { Position = UDim2.fromOffset(SIDE_W + 6, 28), Size = UDim2.fromOffset(LIST_W, H - 32), BackgroundColor = PANEL })
+corner(listPanel, 5)
+local listHead = label(listPanel, "", { Position = UDim2.fromOffset(6, 2), Size = UDim2.new(1, -12, 0, 13), TextColor = ACCENT })
+local list = new("ScrollingFrame", listPanel, { Position = UDim2.fromOffset(3, 16), Size = UDim2.new(1, -6, 1, -19), BackgroundTransparency = 1 })
+new("ListLayout", list).Padding = UDim.new(0, 2)
+
+-- right: the chosen module
+local detail = new("Frame", win, { Position = UDim2.fromOffset(SIDE_W + LIST_W + 8, 28), Size = UDim2.fromOffset(DETAIL_W - 4, H - 32), BackgroundColor = PANEL })
+corner(detail, 5)
+local detailBody = new("ScrollingFrame", detail, { Position = UDim2.fromOffset(6, 4), Size = UDim2.new(1, -10, 1, -8), BackgroundTransparency = 1 })
+
+-- ---------------------------------------------------------------- categories
+local sideButtons = {}
+local showList, selectModule, showModule
+local function sideButton(name, icon, order, isCat)
+  local b = new("TextButton", sideList, { Size = UDim2.new(1, 0, 0, 15), Text = "", BackgroundColor = SIDE, LayoutOrder = order, AutoButtonColor = false })
+  corner(b, 4)
+  local bar = new("Frame", b, { Position = UDim2.fromOffset(0, 3), Size = UDim2.fromOffset(2, 9), BackgroundColor = ACCENT, Active = false, Visible = false })
+  local t = label(b, icon .. " " .. name, { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(1, -8, 1, 0), TextColor = DIM })
+  local n = label(b, "", { Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, -4, 1, 0), TextColor = FAINT, TextXAlignment = Enum.TextXAlignment.Right })
+  b.MouseEnter:Connect(function() if UI.cat ~= name then b.BackgroundColor = ROW end end)
+  b.MouseLeave:Connect(function() if UI.cat ~= name then b.BackgroundColor = SIDE end end)
+  b.MouseButton1Click:Connect(function()
+    click()
+    search.Text = ""
+    UI.cat = name
+    save()
+    showList()
+    if name ~= "Settings" then showModule(selected) end
+  end)
+  sideButtons[name] = { b = b, bar = bar, t = t, n = n, isCat = isCat }
+end
+for i, cat in ipairs(CATEGORIES) do sideButton(cat, CAT_ICON[cat] or "•", i, true) end
+new("Frame", sideList, { Size = UDim2.new(1, 0, 0, 1), BackgroundColor = LINE, LayoutOrder = 50, Active = false })
+sideButton("Active", "●", 60)
+sideButton("Settings", "⚙", 70)
+
+refreshSidebar = function()
+  for name, s in pairs(sideButtons) do
+    local sel = UI.cat == name and search.Text == ""
+    s.b.BackgroundColor = sel and accentMix(0.16) or SIDE
+    s.bar.Visible = sel
+    s.t.TextColor = sel and TEXT or DIM
+    if s.isCat then
+      local on = enabledCount(name)
+      s.n.Text = on > 0 and tostring(on) or ""
+      s.n.TextColor = on > 0 and ACCENT or FAINT
+    elseif name == "Active" then
+      local on = enabledCount()
+      s.n.Text = on > 0 and tostring(on) or ""
+      s.n.TextColor = ACCENT
+    end
+  end
 end
 
+-- ---------------------------------------------------------------- module rows
+local rows = {}          -- module -> its row in the list now shown
+local selected = UI.sel and byName[UI.sel] or nil
+
+refreshRow = function(m)
+  local r = rows[m]
+  if not r then return end
+  local sel = selected == m
+  r.b.BackgroundColor = m.enabled and accentMix(sel and 0.32 or 0.22) or (sel and ROW_HOVER or ROW)
+  r.t.TextColor = m.enabled and TEXT or DIM
+  r.dot.BackgroundColor = m.enabled and ACCENT or FAINT
+  r.key.Text = m.key and ("[" .. m.key .. "]") or ""
+  r.s.Enabled = sel
+end
+
+local function addRow(m, order)
+  local b = new("TextButton", list, { Size = UDim2.new(1, -4, 0, 14), Text = "", BackgroundColor = ROW, LayoutOrder = order, AutoButtonColor = false })
+  corner(b, 3)
+  local s = stroke(b, ACCENT, 0.35)
+  local dot = new("Frame", b, { Position = UDim2.fromOffset(5, 5), Size = UDim2.fromOffset(4, 4), BackgroundColor = FAINT, Active = false })
+  corner(dot, 2)
+  local t = label(b, m.name, { Position = UDim2.fromOffset(13, 0), Size = UDim2.new(1, -30, 1, 0) })
+  local key = label(b, "", { Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, -13, 1, 0), TextColor = FAINT, TextXAlignment = Enum.TextXAlignment.Right })
+  local more = new("TextButton", b, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -1, 0, 1), Size = UDim2.fromOffset(11, 12),
+    Text = "›", BackgroundTransparency = 1, TextColor = FAINT })
+  rows[m] = { b = b, s = s, dot = dot, t = t, key = key }
+  b.MouseEnter:Connect(function() if not m.enabled and selected ~= m then b.BackgroundColor = ROW_HOVER end end)
+  b.MouseLeave:Connect(function() refreshRow(m) end)
+  b.MouseButton1Click:Connect(function() click() setEnabled(m, not m.enabled) end)
+  b.MouseButton2Click:Connect(function() click() selectModule(m) end)
+  more.MouseButton1Click:Connect(function() click() selectModule(m) end)
+  refreshRow(m)
+end
+
+local function matches(m, q)
+  q = q:lower()
+  return m.name:lower():find(q, 1, true) or (m.desc or ""):lower():find(q, 1, true) or m.cat:lower():find(q, 1, true)
+end
+
+local showSettingsPage
+showList = function()
+  list:ClearAllChildren()
+  new("ListLayout", list).Padding = UDim.new(0, 2)
+  rows = {}
+  local q = search.Text or ""
+  local shown = {}
+  if q ~= "" then
+    for _, m in ipairs(modules) do if matches(m, q) then shown[#shown + 1] = m end end
+    listHead.Text = "⌕ " .. #shown .. " found"
+  elseif UI.cat == "Active" then
+    for _, m in ipairs(modules) do if m.enabled then shown[#shown + 1] = m end end
+    listHead.Text = "● Active  " .. #shown
+  elseif UI.cat == "Settings" then
+    listHead.Text = "⚙ Menu"
+    label(list, "How the menu looks and opens. Module settings: right click a module.", { Size = UDim2.new(1, -4, 0, 30),
+      TextWrapped = true, TextColor = FAINT, TextYAlignment = Enum.TextYAlignment.Top })
+  else
+    shown = byCat[UI.cat] or byCat[CATEGORIES[1]]
+    listHead.Text = (CAT_ICON[UI.cat] or "") .. " " .. UI.cat .. "  " .. #shown
+  end
+  table.sort(shown, function(a, b) return a.name < b.name end)
+  for i, m in ipairs(shown) do addRow(m, i) end
+  if #shown == 0 and UI.cat == "Active" and q == "" then
+    label(list, "Nothing is on yet. Left click a module to turn it on.", { Size = UDim2.new(1, -4, 0, 30), TextWrapped = true, TextColor = FAINT })
+  elseif #shown == 0 and q ~= "" then
+    label(list, "No module matches \"" .. q .. "\".", { Size = UDim2.new(1, -4, 0, 20), TextWrapped = true, TextColor = FAINT })
+  end
+  refreshSidebar()
+  if UI.cat == "Settings" and q == "" then showSettingsPage() end
+end
+search:GetPropertyChangedSignal("Text"):Connect(function() showList() end)
+
+-- ---------------------------------------------------------------- the settings of one module
 local function changed(m, id)
   persist(m)
   if m.enabled and m.onChange then local ok, err = pcall(m.onChange, m, id) if not ok then warn(m.name .. ": " .. tostring(err)) end end
 end
 
-local function addSetting(col, m, set, order)
-  local o
-  if set.type == "toggle" then
-    o = Create("Toggle", col.list)
-    o.Size = UDim2.new(1, -4, 0, 12)
-    o.Text = set.text
-    o.Value = m.values[set.id]
-    o.Toggled:Connect(function(v) m.values[set.id] = v changed(m, set.id) end)
-  elseif set.type == "slider" then
-    o = Create("Slider", col.list)
-    o.Size = UDim2.new(1, -4, 0, 20)
-    o.Text = set.text
-    o.Min, o.Max, o.Step, o.Value = set.min, set.max, set.step, m.values[set.id]
-    o.ValueChanged:Connect(function(v) m.values[set.id] = v changed(m, set.id) end)
-  elseif set.type == "dropdown" then
-    o = Create("Dropdown", col.list)
-    o.Size = UDim2.new(1, -4, 0, 13)
-    o.Options = set.options
-    o.Selected = m.values[set.id]
-    o.SelectionChanged:Connect(function(v) m.values[set.id] = v changed(m, set.id) end)
-  elseif set.type == "text" then
-    o = Create("TextBox", col.list)
-    o.Size = UDim2.new(1, -4, 0, 13)
-    o.PlaceholderText = set.text
-    o.Text = tostring(m.values[set.id] or "")
-    o.FocusLost:Connect(function(enter) m.values[set.id] = o.Text changed(m, set.id) end)
-  elseif set.type == "key" then
-    o = Create("TextBox", col.list)
-    o.Size = UDim2.new(1, -4, 0, 13)
-    o.PlaceholderText = "Bind: type a key, Enter"
-    o.Text = m.key or ""
-    o.FocusLost:Connect(function(enter) if enter then bindKey(m, o.Text) o.Text = m.key or "" end end)
-  end
-  o.LayoutOrder = order
-  o.Visible = false
-  col.items[#col.items + 1] = o
-  return o
+local function fieldTitle(text, order)
+  label(detailBody, text, { Size = UDim2.new(1, -4, 0, 10), TextColor = FAINT, LayoutOrder = order })
 end
 
-local screen = uis.GetScreenSize()
-local perRow = math.max(1, math.floor(((screen.X or 640) - 8) / (COL_W + 4)))
-for ci, cat in ipairs(CATEGORIES) do
-  local frame = Create("Frame", gui)
-  local pos = saved.columns[cat]
-  local r, c = math.floor((ci - 1) / perRow), (ci - 1) % perRow
-  frame.Position = pos and UDim2.fromOffset(pos[1], pos[2]) or UDim2.fromOffset(6 + c * (COL_W + 4), 20 + r * 150)
-  frame.BackgroundColor = BG
-  frame.Draggable = true
-  Create("Corner", frame).CornerRadius = UDim.new(0, 5)
-  local stroke = Create("Stroke", frame)
-  stroke.Color, stroke.Transparency = ACCENT, 0.55
-  local header = Create("TextButton", frame)
-  header.Position = UDim2.fromOffset(2, 2)
-  header.Size = UDim2.new(1, -4, 0, 14)
-  header.Text = cat .. "  " .. #byCat[cat]
-  header.TextColor = ACCENT
-  header.BackgroundTransparency = 1
-  local list = Create("ScrollingFrame", frame)
-  list.Position = UDim2.fromOffset(3, 18)
-  list.BackgroundTransparency = 1
-  list.BorderSize = 0
-  local layout = Create("ListLayout", list)
-  layout.Padding = UDim.new(0, 1)
-  local col = { frame = frame, list = list, items = {}, folded = saved.folded[cat] == true }
-  frame.DragEnded:Connect(function()
-    saved.columns[cat] = { frame.Position.X.Offset, frame.Position.Y.Offset }
-    save()
-    layoutColumn(col)
-  end)
-  header.MouseButton1Click:Connect(function()
-    col.folded = not col.folded
-    saved.folded[cat] = col.folded
-    save()
-    layoutColumn(col)
-  end)
+local listening = nil   -- the module whose key bind waits for a key
+local bindButton = nil
 
-  for mi, m in ipairs(byCat[cat]) do
-    local row = Create("TextButton", list)
-    row.Size = UDim2.new(1, -4, 0, ROW_H)
-    row.Text = m.name
-    row.TextXAlignment = Enum.TextXAlignment.Left
-    row.BackgroundColor = BG2
-    row.LayoutOrder = mi * 100
-    Create("Corner", row).CornerRadius = UDim.new(0, 3)
-    m.row = row
-    col.items[#col.items + 1] = row
-    local settingRows = {}
-    local desc = Create("TextLabel", list)
-    desc.Size = UDim2.new(1, -4, 0, 20)
-    desc.Text = m.desc or ""
-    desc.TextWrapped = true
-    desc.TextColor = DIM
-    desc.TextXAlignment = Enum.TextXAlignment.Left
-    desc.LayoutOrder = mi * 100 + 1
-    desc.Visible = false
-    col.items[#col.items + 1] = desc
-    settingRows[1] = desc
-    local all = {}
-    for _, s in ipairs(m.settings or {}) do all[#all + 1] = s end
-    all[#all + 1] = { id = "_key", type = "key" }
-    for si, set in ipairs(all) do settingRows[#settingRows + 1] = addSetting(col, m, set, mi * 100 + 1 + si) end
-    row.MouseButton1Click:Connect(function() setEnabled(m, not m.enabled) end)
-    row.MouseButton2Click:Connect(function()
-      local show = not settingRows[1].Visible
-      for _, r2 in ipairs(settingRows) do r2.Visible = show end
-      row.Text = (show and "▾ " or "") .. m.name
-      layoutColumn(col)
-    end)
+local function control(m, set, order)
+  local v = m.values[set.id]
+  if set.type == "toggle" then
+    local o = new("Toggle", detailBody, { Size = UDim2.new(1, -4, 0, 13), Text = set.text, Value = v == true, LayoutOrder = order, AccentColor = ACCENT })
+    o.Toggled:Connect(function(nv) m.values[set.id] = nv changed(m, set.id) end)
+  elseif set.type == "slider" then
+    local o = new("Slider", detailBody, { Size = UDim2.new(1, -4, 0, 20), Text = set.text, LayoutOrder = order, AccentColor = ACCENT })
+    o.Min, o.Max, o.Step, o.Value = set.min, set.max, set.step, v
+    o.ValueChanged:Connect(function(nv) m.values[set.id] = nv changed(m, set.id) end)
+  elseif set.type == "dropdown" then
+    fieldTitle(set.text or set.id, order)
+    local o = new("Dropdown", detailBody, { Size = UDim2.new(1, -4, 0, 13), Options = set.options, Selected = v, LayoutOrder = order + 1,
+      BackgroundColor = ROW, AccentColor = ACCENT })
+    corner(o, 3)
+    o.SelectionChanged:Connect(function(nv) m.values[set.id] = nv changed(m, set.id) end)
+  elseif set.type == "text" then
+    fieldTitle(set.text or set.id, order)
+    local o = new("TextBox", detailBody, { Size = UDim2.new(1, -4, 0, 13), PlaceholderText = set.text, Text = tostring(v or ""), LayoutOrder = order + 1,
+      BackgroundColor = ROW })
+    corner(o, 3)
+    o.FocusLost:Connect(function() m.values[set.id] = o.Text changed(m, set.id) end)
   end
-  layoutColumn(col)
+end
+
+local detailToggle = nil
+refreshDetails = function(m)
+  if m and m == selected and detailToggle then
+    detailToggle.Text = m.enabled and "ON" or "OFF"
+    detailToggle.BackgroundColor = m.enabled and ACCENT or ROW
+    detailToggle.TextColor = m.enabled and WIN or DIM
+  end
+end
+
+local function clearDetail()
+  listening = nil
+  detailBody:ClearAllChildren()
+  local l = new("ListLayout", detailBody)
+  l.Padding = UDim.new(0, 3)
+  detailToggle = nil
+end
+
+showModule = function(m)
+  clearDetail()
+  if not m then
+    label(detailBody, "Mod Menu", { Size = UDim2.new(1, -4, 0, 14), TextSize = 10, TextColor = ACCENT, LayoutOrder = 1 })
+    label(detailBody, "Left click a module to turn it on or off.\nRight click it (or ›) for its settings and key bind.\n\n"
+      .. (UI.openKey or "Insert") .. " or /menu opens this window, /toggle Name switches a module from chat.",
+      { Size = UDim2.new(1, -4, 0, 70), TextWrapped = true, TextColor = DIM, TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 2 })
+    return
+  end
+  -- head: name, category, ON / OFF
+  local head = new("Frame", detailBody, { Size = UDim2.new(1, -4, 0, 16), BackgroundTransparency = 1, LayoutOrder = 1 })
+  label(head, m.name, { Size = UDim2.new(1, -36, 1, 0), TextSize = 10, TextColor = TEXT })
+  local tg = new("TextButton", head, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 1), Size = UDim2.fromOffset(30, 13), Text = "",
+    AutoButtonColor = false })
+  corner(tg, 6)
+  detailToggle = tg
+  refreshDetails(m)
+  tg.MouseButton1Click:Connect(function() click() setEnabled(m, not m.enabled) end)
+  label(detailBody, (CAT_ICON[m.cat] or "") .. " " .. m.cat, { Size = UDim2.new(1, -4, 0, 9), TextColor = ACCENT, LayoutOrder = 2 })
+  if m.desc and m.desc ~= "" then
+    local lines = math.max(1, math.ceil(#m.desc * 4.6 / math.max(40, DETAIL_W - 20)))
+    label(detailBody, m.desc, { Size = UDim2.new(1, -4, 0, lines * 9 + 2), TextWrapped = true, TextColor = DIM,
+      TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 3 })
+  end
+  new("Frame", detailBody, { Size = UDim2.new(1, -4, 0, 1), BackgroundColor = LINE, LayoutOrder = 4, Active = false })
+  for i, set in ipairs(m.settings or {}) do control(m, set, 10 + i * 3) end
+  if not m.settings or #m.settings == 0 then
+    label(detailBody, "No settings.", { Size = UDim2.new(1, -4, 0, 10), TextColor = FAINT, LayoutOrder = 10 })
+  end
+  -- key bind: click, then press a key (Esc = cancel, Delete / Backspace = no key)
+  new("Frame", detailBody, { Size = UDim2.new(1, -4, 0, 1), BackgroundColor = LINE, LayoutOrder = 900, Active = false })
+  local kb = new("TextButton", detailBody, { Size = UDim2.new(1, -4, 0, 14), LayoutOrder = 901, BackgroundColor = ROW, TextColor = TEXT,
+    Text = "⌨  Bind: " .. (m.key or "none") })
+  corner(kb, 3)
+  bindButton = kb
+  kb.MouseButton1Click:Connect(function()
+    click()
+    listening = m
+    kb.Text = "Press a key…  (Esc cancel, Del clear)"
+    kb.BackgroundColor = accentMix(0.3)
+  end)
+  local reset = new("TextButton", detailBody, { Size = UDim2.new(1, -4, 0, 13), LayoutOrder = 902, BackgroundColor = PANEL, TextColor = FAINT,
+    Text = "Reset settings" })
+  corner(reset, 3)
+  stroke(reset, LINE)
+  reset.MouseButton1Click:Connect(function()
+    click()
+    for _, set in ipairs(m.settings or {}) do m.values[set.id] = set.default changed(m, set.id) end
+    showModule(m)
+  end)
+end
+
+selectModule = function(m)
+  local old = selected
+  selected = m
+  UI.sel = m and m.name or nil
+  save()
+  if old then refreshRow(old) end
+  if m then refreshRow(m) end
+  showModule(m)
+end
+
+uis.InputBegan:Connect(function(input)
+  if not listening or not gui.Enabled then return end
+  local name = input.Name
+  if input.UserInputType ~= Enum.UserInputType.Keyboard or not name then return end
+  local m = listening
+  listening = nil
+  if name == "Escape" then
+    -- keep the old key
+  elseif name == "Delete" or name == "Backspace" then bindKey(m, nil)
+  else bindKey(m, name) end
+  if bindButton then bindButton.Text = "⌨  Bind: " .. (m.key or "none") bindButton.BackgroundColor = ROW end
+  refreshRow(m)
+end)
+
+-- ---------------------------------------------------------------- the menu's own settings page
+local openBind
+showSettingsPage = function()
+  clearDetail()
+  label(detailBody, "Menu settings", { Size = UDim2.new(1, -4, 0, 14), TextSize = 10, TextColor = ACCENT, LayoutOrder = 1 })
+  local function toggle(text, key, order, after)
+    local o = new("Toggle", detailBody, { Size = UDim2.new(1, -4, 0, 13), Text = text, Value = UI[key] == true, LayoutOrder = order, AccentColor = ACCENT })
+    o.Toggled:Connect(function(v) UI[key] = v save() if after then after() end end)
+  end
+  toggle("Active list (top right)", "array", 2, refreshArray)
+  fieldTitle("List colours", 3)
+  local st = new("Dropdown", detailBody, { Size = UDim2.new(1, -4, 0, 13), Options = { "Accent", "Rainbow", "White" }, Selected = UI.arrayStyle,
+    LayoutOrder = 4, BackgroundColor = ROW, AccentColor = ACCENT })
+  corner(st, 3)
+  st.SelectionChanged:Connect(function(v) UI.arrayStyle = v save() end)
+  toggle("Notifications on toggle", "toasts", 5)
+  toggle("Click sounds", "sounds", 6)
+  fieldTitle("Open the menu with", 7)
+  local kb = new("TextButton", detailBody, { Size = UDim2.new(1, -4, 0, 14), LayoutOrder = 8, BackgroundColor = ROW, TextColor = TEXT, Text = "⌨  " .. UI.openKey })
+  corner(kb, 3)
+  kb.MouseButton1Click:Connect(function()
+    click()
+    kb.Text = "Press a key…"
+    local conn
+    conn = uis.InputBegan:Connect(function(input)
+      if input.UserInputType ~= Enum.UserInputType.Keyboard or not input.Name then return end
+      conn:Disconnect()
+      if input.Name ~= "Escape" then UI.openKey = input.Name save() openBind() end
+      kb.Text = "⌨  " .. UI.openKey
+    end)
+  end)
+  new("Frame", detailBody, { Size = UDim2.new(1, -4, 0, 1), BackgroundColor = LINE, LayoutOrder = 20, Active = false })
+  local off = new("TextButton", detailBody, { Size = UDim2.new(1, -4, 0, 14), LayoutOrder = 21, BackgroundColor = ROW, TextColor = TEXT, Text = "Turn every module off" })
+  corner(off, 3)
+  off.MouseButton1Click:Connect(function()
+    click()
+    for _, m in ipairs(modules) do if m.enabled then setEnabled(m, false, true) end end
+    say("Every module is off")
+  end)
+  local pos = new("TextButton", detailBody, { Size = UDim2.new(1, -4, 0, 14), LayoutOrder = 22, BackgroundColor = ROW, TextColor = TEXT, Text = "Center the window" })
+  corner(pos, 3)
+  pos.MouseButton1Click:Connect(function()
+    click()
+    local s = uis.GetScreenSize()
+    win.Position = UDim2.fromOffset(math.floor(((s.X or 640) - W) / 2), math.floor(((s.Y or 360) - H) / 2))
+    UI.x, UI.y = nil, nil
+    save()
+  end)
+  label(detailBody, #modules .. " modules · the accent is the Luancher theme colour", { Size = UDim2.new(1, -4, 0, 18), TextWrapped = true,
+    TextColor = FAINT, LayoutOrder = 30 })
 end
 
 -- ---------------------------------------------------------------- open / close
 local function setOpen(open)
+  if open == gui.Enabled then return end
   gui.Enabled = open
-  if open then Services.CursorService.Unlock() else Services.CursorService.Lock() end
+  if open then
+    Services.CursorService.Unlock()
+    refreshTitle()
+    showList()
+    if UI.cat ~= "Settings" then showModule(selected) end
+    -- a short slide in
+    local p = win.Position
+    win.Position = UDim2.fromOffset(p.X.Offset, p.Y.Offset + 8)
+    Services.TweenService.Create(win, { Time = 0.16, Style = Enum.EasingStyle.Quad, Direction = Enum.EasingDirection.Out }, { Position = p }):Play()
+  else
+    listening = nil
+    Services.CursorService.Lock()
+  end
 end
-Services.BindService.CreateBind({ bind = Enum.KeyCode.Insert, bindstart = function() setOpen(not gui.Enabled) end })
-Services.CursorService.Locked:Connect(function() gui.Enabled = false end)
+closeBtn.MouseButton1Click:Connect(function() click() setOpen(false) end)
+
+local menuBind
+openBind = function()
+  if menuBind then menuBind:Delete() end
+  local ok, b = pcall(Services.BindService.CreateBind, { bind = UI.openKey, bindstart = function()
+    if listening then return end
+    setOpen(not gui.Enabled)
+  end })
+  if ok then menuBind = b else UI.openKey = "Insert" menuBind = Services.BindService.CreateBind({ bind = "Insert", bindstart = function() setOpen(not gui.Enabled) end }) end
+end
+openBind()
+Services.CursorService.Locked:Connect(function() if gui.Enabled then gui.Enabled = false listening = nil end end)
 chat.CreateCommand("menu", function() setOpen(true) end, "Open the mod menu")
--- .toggle Name / .t Name in chat (like Meteor's commands)
+-- /toggle Name in chat (like Meteor's .toggle)
 chat.CreateCommand("toggle", function(args)
   local m = args[1] and byName[args[1]]
   if not m then for n, mm in pairs(byName) do if args[1] and n:lower() == args[1]:lower() then m = mm end end end
@@ -1605,12 +1921,14 @@ end, "Turn a module on or off: /toggle KillAura")
 -- restore modules and binds from the last game
 for _, m in ipairs(modules) do
   if m.key then bindKey(m, m.key) end
-  if m.wantOn then setEnabled(m, true) end
+  if m.wantOn then setEnabled(m, true, true) end
 end
+refreshTitle()
 refreshArray()
-say("Insert or /menu opens it. " .. #modules .. " modules")
+say(UI.openKey .. " or /menu opens it. " .. #modules .. " modules")
 
 -- ---------------------------------------------------------------- tick loop
+local clock = 0
 while true do
   if ps.InGame() then
     for _, m in ipairs(modules) do
@@ -1620,5 +1938,9 @@ while true do
       end
     end
   end
+  clock = clock + 0.05
+  paintArray(clock)
   waitTicks(1)
 end
+end
+menu()
