@@ -77,7 +77,7 @@ function safeScriptName(name) {
 
 // Examples rewritten in a newer Luancher: name -> revision. An instance with an older copy gets the new one;
 // the old copy is kept as <name>.old.lua when it differs.
-const UPDATED_EXAMPLES = { 'modmenu.lua': 3 };
+const UPDATED_EXAMPLES = { 'modmenu.lua': 4 };
 
 // Copies bundled example scripts into the instance. Each example is copied once (tracked in .examples),
 // so examples added in a newer Luancher appear, and ones the user deleted do not come back.

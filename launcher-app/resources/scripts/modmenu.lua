@@ -1603,11 +1603,15 @@ local function column(ci, name)
   local headBg = Create("Frame", frame)
   headBg.Position, headBg.Size, headBg.BackgroundColor, headBg.BorderSize, headBg.Active = UDim2.fromOffset(1, 1), UDim2.new(1, -2, 0, 16), HEAD, 0, false
   Create("Corner", headBg).CornerRadius = UDim.new(0, 5)
-  local header = Create("TextButton", frame)
+  -- the header is a label, so a press on it drags the column; the small arrow folds it
+  local header = Create("TextLabel", frame)
   header.Position = UDim2.fromOffset(2, 2)
   header.Size = UDim2.new(1, -4, 0, 14)
   header.TextColor = ACCENT
   header.BackgroundTransparency = 1
+  local fold = Create("TextButton", frame)
+  fold.AnchorPoint, fold.Position, fold.Size = Vector2.new(1, 0), UDim2.new(1, -1, 0, 2), UDim2.fromOffset(20, 14)
+  fold.BackgroundTransparency, fold.BorderSize, fold.TextColor = 1, 0, FAINT
   local list = Create("ScrollingFrame", frame)
   list.Position = UDim2.fromOffset(3, 19)
   list.BackgroundTransparency = 1
@@ -1620,13 +1624,16 @@ local function column(ci, name)
     save()
     layoutColumn(col)
   end)
-  header.MouseButton1Click:Connect(function()
+  fold.Text = col.folded and "▸" or "▾"
+  local function toggleFold()
     click()
     col.folded = not col.folded
     saved.folded[name] = col.folded
+    fold.Text = col.folded and "▸" or "▾"
     save()
     layoutColumn(col)
-  end)
+  end
+  fold.MouseButton1Click:Connect(toggleFold)
   cols[#cols + 1] = col
   return col
 end
@@ -1650,29 +1657,34 @@ for ci, cat in ipairs(CATEGORIES) do
     row.TextXAlignment = Enum.TextXAlignment.Left
     row.BackgroundColor, row.BorderSize, row.TextColor = BG2, 0, DIM
     row.LayoutOrder = mi * 100
-    Create("Corner", row).CornerRadius = UDim.new(0, 3)
+    -- square rows: many rounded rows cost a lot of drawing every frame
     local mark = Create("Frame", row)
     mark.Position, mark.Size, mark.BackgroundColor, mark.BorderSize, mark.Active, mark.Visible = UDim2.fromOffset(0, 2), UDim2.new(0, 2, 1, -4), ACCENT, 0, false, false
     m.row, m.mark = row, mark
     col.items[#col.items + 1] = row
-    local settingRows = {}
-    local desc = Create("TextLabel", col.list)
-    desc.Size = UDim2.new(1, -4, 0, 20)
-    desc.Text = m.desc or ""
-    desc.TextWrapped = true
-    desc.TextColor = FAINT
-    desc.TextXAlignment = Enum.TextXAlignment.Left
-    desc.LayoutOrder = mi * 100 + 1
-    desc.Visible = false
-    col.items[#col.items + 1] = desc
-    settingRows[1] = desc
-    local all = {}
-    for _, s in ipairs(m.settings or {}) do all[#all + 1] = s end
-    all[#all + 1] = { id = "_key", type = "key" }
-    for si, set in ipairs(all) do settingRows[#settingRows + 1] = addSetting(col, m, set, mi * 100 + 1 + si) end
+    -- the description and settings are made the first time they are opened (fewer UI objects, faster start)
+    local settingRows = nil
+    local function makeSettings()
+      settingRows = {}
+      local desc = Create("TextLabel", col.list)
+      desc.Size = UDim2.new(1, -4, 0, 20)
+      desc.Text = m.desc or ""
+      desc.TextWrapped = true
+      desc.TextColor = FAINT
+      desc.TextXAlignment = Enum.TextXAlignment.Left
+      desc.LayoutOrder = mi * 100 + 1
+      desc.Visible = false
+      col.items[#col.items + 1] = desc
+      settingRows[1] = desc
+      local all = {}
+      for _, s in ipairs(m.settings or {}) do all[#all + 1] = s end
+      all[#all + 1] = { id = "_key", type = "key" }
+      for si, set in ipairs(all) do settingRows[#settingRows + 1] = addSetting(col, m, set, mi * 100 + 1 + si) end
+    end
     row.MouseButton1Click:Connect(function() click() setEnabled(m, not m.enabled) end)
     row.MouseButton2Click:Connect(function()
       click()
+      if not settingRows then makeSettings() end
       local show = not settingRows[1].Visible
       for _, r2 in ipairs(settingRows) do r2.Visible = show end
       row.Text = (show and "▾ " or "") .. m.name

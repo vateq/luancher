@@ -1,11 +1,19 @@
 package dev.luancher.mod;
 
+import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.Identifier;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Rounded rectangles, strokes and gradients for the Lua UI (UICorner, UIStroke, UIGradient).
- * Drawn row by row in real screen pixels with anti-aliased edges, so corners are smooth at any UI size.
+ * Drawn in real screen pixels with anti-aliased edges, so corners are smooth at any UI size. Solid shapes use a cached
+ * corner texture (4 corner pictures + a few rectangles); gradients are drawn row by row.
  */
 final class Shapes {
     private Shapes() {}
@@ -38,6 +46,7 @@ final class Shapes {
         double iX0 = X0 + T, iY0 = Y0 + T, iX1 = X1 - T, iY1 = Y1 - T, iR = Math.max(0, R - T);
         boolean hollow = thickness > 0 && iX1 > iX0 && iY1 > iY0;
         boolean gradient = colorA != colorB;
+        if (!gradient && R >= 1 && fast(g, X0, Y0, X1, Y1, R, hollow ? T : 0, colorA, gui)) return true;
 
         m.pushMatrix();
         m.identity();
@@ -126,5 +135,85 @@ final class Shapes {
         if (k >= 0.999) return argb;
         int a = (int) Math.round((argb >>> 24) * Math.max(0, k));
         return (a << 24) | (argb & 0xFFFFFF);
+    }
+
+    // ---------------------------------------------------------------- fast path: cached corner textures
+    private static final Map<Long, Identifier> CORNERS = new HashMap<>();
+
+    /**
+     * A solid rounded rectangle (t = 0) or ring (t = stroke thickness) from 4 corner pictures and up to 4 rectangles,
+     * instead of one fill per pixel row. Coordinates are screen pixels. false = not possible here (use the row path).
+     */
+    private static boolean fast(GuiGraphicsExtractor g, double X0, double Y0, double X1, double Y1, double R, double t, int color, double gui) {
+        int x0 = (int) Math.round(X0), y0 = (int) Math.round(Y0), x1 = (int) Math.round(X1), y1 = (int) Math.round(Y1);
+        int w = x1 - x0, h = y1 - y0;
+        int r = (int) Math.round(R);
+        int ti = t > 0 ? Math.max(1, (int) Math.round(t)) : 0;
+        if (w <= 0 || h <= 0) return true;
+        r = Math.min(r, Math.min(w, h) / 2);
+        if (r < 1 || r > 96 || (ti > 0 && ti >= r)) return false;
+        Identifier tex = corner(r, ti);
+        if (tex == null) return false;
+        int size = 2 * r;
+        var m = g.pose();
+        m.pushMatrix();
+        m.identity();
+        m.scale((float) (1 / gui), (float) (1 / gui));
+        // corners: the quadrants of a circle (or ring) picture
+        g.blit(RenderPipelines.GUI_TEXTURED, tex, x0, y0, 0, 0, r, r, r, r, size, size, color);
+        g.blit(RenderPipelines.GUI_TEXTURED, tex, x1 - r, y0, r, 0, r, r, r, r, size, size, color);
+        g.blit(RenderPipelines.GUI_TEXTURED, tex, x0, y1 - r, 0, r, r, r, r, r, size, size, color);
+        g.blit(RenderPipelines.GUI_TEXTURED, tex, x1 - r, y1 - r, r, r, r, r, r, r, size, size, color);
+        if (ti == 0) {
+            if (w > 2 * r) g.fill(x0 + r, y0, x1 - r, y0 + r, color);          // top band between the corners
+            if (h > 2 * r) g.fill(x0, y0 + r, x1, y1 - r, color);              // middle, full width
+            if (w > 2 * r) g.fill(x0 + r, y1 - r, x1 - r, y1, color);          // bottom band
+        } else {
+            if (w > 2 * r) {
+                g.fill(x0 + r, y0, x1 - r, y0 + ti, color);
+                g.fill(x0 + r, y1 - ti, x1 - r, y1, color);
+            }
+            if (h > 2 * r) {
+                g.fill(x0, y0 + r, x0 + ti, y1 - r, color);
+                g.fill(x1 - ti, y0 + r, x1, y1 - r, color);
+            }
+        }
+        m.popMatrix();
+        return true;
+    }
+
+    /** A white (2r x 2r) circle, or a ring of thickness t, with anti-aliased edges; made once per (r, t). */
+    private static Identifier corner(int r, int t) {
+        long key = ((long) r << 16) | t;
+        Identifier id = CORNERS.get(key);
+        if (id != null) return id;
+        int size = 2 * r;
+        NativeImage img = new NativeImage(size, size, true);
+        int ss = 4;
+        double outer = r, inner = t > 0 ? r - t : -1;
+        for (int py = 0; py < size; py++) {
+            for (int px = 0; px < size; px++) {
+                int hits = 0;
+                for (int sy = 0; sy < ss; sy++) {
+                    for (int sx = 0; sx < ss; sx++) {
+                        double dx = px + (sx + 0.5) / ss - r, dy = py + (sy + 0.5) / ss - r;
+                        double d = Math.sqrt(dx * dx + dy * dy);
+                        if (d <= outer && d >= inner) hits++;
+                    }
+                }
+                int a = (int) Math.round(hits * 255.0 / (ss * ss));
+                img.setPixel(px, py, (a << 24) | 0xFFFFFF);
+            }
+        }
+        try {
+            DynamicTexture dyn = new DynamicTexture(() -> "luancher corner " + r + "/" + t, img);
+            id = Identifier.fromNamespaceAndPath("luancher", "corner_" + r + "_" + t);
+            Minecraft.getInstance().getTextureManager().register(id, dyn);
+        } catch (Throwable e) {
+            img.close();
+            return null;
+        }
+        CORNERS.put(key, id);
+        return id;
     }
 }
