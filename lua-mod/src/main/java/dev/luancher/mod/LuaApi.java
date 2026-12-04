@@ -241,6 +241,7 @@ final class LuaApi {
         ItemEditor.register(n);
         FilesApi.register(n);
         VersionSpoof.register(n);
+        Debugger.register(n);
         PacketSpy.register(n);
         PacketHookApi.register(n);
         Events.register(n);

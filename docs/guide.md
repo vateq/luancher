@@ -43,7 +43,7 @@ into an AI assistant and ask it to write scripts.
    * [Addons: ScratchCode (blocks) and PyCode (Python)](#4b-addons-scratchcode-blocks-and-pycode-python)
 5. [User interface](#5-user-interface)
 6. [ESP and billboards](#6-esp-and-billboards)
-   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [What entities, items and blocks tell you](#6t-what-entities-items-and-blocks-tell-you), [Explorer](#6d-explorer)
+   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [What entities, items and blocks tell you](#6t-what-entities-items-and-blocks-tell-you), [Your account](#6u-your-account-accountservice), [Explorer and the tools windows](#6d-explorer-and-the-tools-windows)
 7. [Camera, including human-like aim](#7-camera-including-human-like-aim)
 8. [Cookbook: complete scripts](#8-cookbook-complete-scripts)
 9. [HTTP](#9-http)
@@ -1092,7 +1092,7 @@ see how a server answers other versions.
 
 ## 6t. What entities, items and blocks tell you
 
-Every entity, item and block object carries a lot of data. These fields and methods are new in mLua 1.0.7.
+Every entity, item and block object carries a lot of data. These fields and methods came in mLua 1.0.7.
 
 **Entities** (`Services.EntityService.GetEntities()`, `GetNearest`, events):
 
@@ -1146,6 +1146,19 @@ print(b:Above().Id, b:Below().Id, b:GetNeighbor("north").Id)
 for face, n in pairs(b:GetNeighbors()) do print(face, n.Id) end
 ```
 
+## 6u. Your account (AccountService)
+
+The account the game was started with. Scripts never see a token or a password.
+
+```lua
+local A = Services.AccountService
+local info = A.GetInfo()           -- {Name, UUID, Type = "microsoft" | "offline", Offline, Microsoft}
+print(info.Name, info.Type)
+if A.IsMicrosoft() then print("premium account") end
+print(A.GetName(), A.GetUUID(), A.IsOffline(), A.GetAccountType())
+A.SetName("Player1")               -- offline account only, in the main menu: the next world or server uses it
+```
+
 ## 6m. Discord status (DiscordPresenceService)
 
 Shows what you do in your Discord profile ("Playing ..."). It needs the Discord desktop app and an application id:
@@ -1161,16 +1174,23 @@ print(D.GetStatus())                          -- "connected", your Discord name
 D.Clear()
 ```
 
-## 6d. Explorer
+## 6d. Explorer and the tools windows
 
-`require("tools").explorer.load()` (the **tools** library) opens the explorer: the `game` tree (Entities, Players,
-Blocks, Inventory, World, Camera, LocalPlayer and the explorer's own UserInterface), the Services and the open menu,
-with a properties panel and a Copy button. **J** hides / shows it and **M** frees the mouse.
+The **tools** library (Addons tab, Libraries) holds ready windows for looking inside the game. Each one opens with
+`.load()`, returns at once (your script keeps running) and has a key that hides / shows it; **M** frees the mouse.
+
+| Window | Key | What it shows |
+|---|---|---|
+| `Tools.explorer` | J | the `game` tree (Entities, Players, Blocks, Inventory, World, Camera, LocalPlayer, UserInterface), the Services and the open menu, with a properties panel and a Copy button |
+| `Tools.packetspy` | P | packets by name on the left, every packet of that name in the middle, its fields on the right |
+| `Tools.nbt` | N | every field and the NBT of the held item, or of a slot you pick |
+| `Tools.entities` | U | entities around you with a filter, a range and kinds; details, Highlight, Glow, Look at, Copy id |
+| `Tools.events` | Y | a live log of every event (`OnAnyEvent`), with Pause, Clear, a filter and Cancel for one event type |
 
 ```lua
 local Tools = require("tools")
-Tools.explorer.load()                              -- returns at once, your script keeps running
-Tools.packetspy.load({ Key = Enum.KeyCode.P })     -- another key to hide / show the window
+Tools.explorer.load()
+Tools.packetspy.load({ Key = Enum.KeyCode.K })     -- another key to hide / show the window
 print(Tools.packetspy.IsOpen)
 ```
 
@@ -1735,6 +1755,19 @@ http.SendWebhook(webhookUrl, { username = "Bot", embeds = { { title = "Diamonds!
 While the game runs, the mod listens on `127.0.0.1` only, with a random port and a secret token written to
 `<instance>/luancher-bridge.json`. The launcher's Scripts tab (**Run**, **Reset**) and Console tab (**Lua prompt**),
 and the Luancher VS Code extension use it to run code, reset and stream the Lua log.
+
+### Debugger
+
+In the launcher's Scripts tab, click a line number to put a breakpoint on it (a red dot; click again to remove it).
+Breakpoints are kept for each script and sent to the game when it runs. When the script reaches one, it stops on
+that line and the game waits, like in any debugger. The panel under the code shows:
+
+* **Variables**: the locals of the function that stopped and the upvalues it uses, with their type and value;
+* **Call stack**: the functions that led there (click one to jump to its line).
+
+**Continue** (F8) runs on to the next breakpoint, **Step** (F10) runs one line and stops again (also inside a function
+it calls), **Stop** ends the script. Breakpoints work in `spawn` coroutines and in events too. A script that waits
+more than 10 minutes goes on by itself. Code typed in the Lua prompt never stops on breakpoints.
 
 ## 11. Sandbox limits
 

@@ -26,10 +26,99 @@ end
 -- ---------------------------------------------------------------------------
 -- Time/memory budget. Hooks are per coroutine in this Lua build, so every coroutine installs it.
 local over = N.over
-local function hook()
-  if over() or gcinfo() > MEMORY_LIMIT_KB then rawerror(KILL, 0) end
+-- Debugger: breakpoints come from the launcher. With none for this script the hook only counts instructions;
+-- with some it also watches lines of this script's own code. On a breakpoint the game waits for the launcher.
+local getinfo, getlocal, getupvalue = debug.getinfo, debug.getlocal, debug.getupvalue
+local CHUNK = "=" .. tostring(NAME)
+local bpLines, bpVersion, stepping = nil, -1, false
+local hook
+local function lineSet(list)
+  if not list then return nil end
+  local set = {}
+  for _, n in ipairs(list) do set[n] = true end
+  return set
 end
-local function guard() sethook(hook, "", 2000) end
+local function dbgValue(v)
+  local t = type(v)
+  if t == "string" then return t, (#v > 200 and (v:sub(1, 200) .. "…") or v) end
+  if t ~= "table" then return t, tostring(v) end
+  local ok, s = rawpcall(tostring, v)
+  if ok and type(s) == "string" and not s:find("^table: ") then return t, s end
+  local parts, n = {}, 0
+  for k, x in pairs(v) do
+    n = n + 1
+    if n > 12 then parts[#parts + 1] = "…" break end
+    local okx, xs = rawpcall(tostring, x)
+    parts[#parts + 1] = (type(k) == "number" and "" or (tostring(k) .. " = ")) .. (type(x) == "table" and "{…}" or (okx and xs or "?"))
+  end
+  return t, "{" .. concat(parts, ", ") .. "}"
+end
+local function dbgPause(line)
+  local rec = {}
+  local function add(scope, name, v)
+    if name:sub(1, 1) == "(" then return end
+    local t, s = dbgValue(v)
+    rec[#rec + 1] = scope .. "\31" .. name .. "\31" .. t .. "\31" .. s
+  end
+  local i = 1
+  while true do
+    local name, v = getlocal(3, i)
+    if not name then break end
+    add("local", name, v)
+    i = i + 1
+  end
+  local info = getinfo(3, "f")
+  if info and info.func then
+    i = 1
+    while true do
+      local name, v = getupvalue(info.func, i)
+      if not name then break end
+      add("upvalue", name, v)
+      i = i + 1
+    end
+  end
+  local stack = {}
+  for level = 3, 30 do
+    local fi = getinfo(level, "Sln")
+    if not fi then break end
+    if fi.source == CHUNK then stack[#stack + 1] = (fi.name or (fi.what == "main" and "main chunk" or "function")) .. ":" .. tostring(fi.currentline) end
+  end
+  local cmd = native.debugPause(line, concat(rec, "\30"), concat(stack, "\30"))
+  if cmd == "stop" then rawerror(KILL, 0) end
+  stepping = cmd == "step"
+end
+-- which coroutines have the line hook on (hooks are per coroutine)
+local lineMask = setmetatable({}, { __mode = "k" })
+local function setMask()
+  local want = (bpLines or stepping) and true or false
+  lineMask[co_running() or "main"] = want
+  if want then sethook(hook, "l", 2000) else sethook(hook, "", 2000) end
+end
+hook = function(ev, line)
+  if ev == "line" then
+    if (stepping or (bpLines and bpLines[line])) then
+      local fi = getinfo(2, "S")
+      if fi and fi.source == CHUNK then
+        dbgPause(line)
+        if not stepping and not bpLines then setMask() end
+      end
+    end
+    return
+  end
+  if over() or gcinfo() > MEMORY_LIMIT_KB then rawerror(KILL, 0) end
+  if not IS_CONSOLE then
+    local v = native.debugVersion()
+    if v ~= bpVersion then
+      bpVersion = v
+      bpLines = lineSet(native.debugLines())
+    end
+    if lineMask[co_running() or "main"] ~= ((bpLines or stepping) and true or false) then setMask() end
+  end
+end
+local function guard()
+  if not IS_CONSOLE and bpVersion < 0 then bpVersion = native.debugVersion(); bpLines = lineSet(native.debugLines()) end
+  setMask()
+end
 guard()
 
 local function killed(err)

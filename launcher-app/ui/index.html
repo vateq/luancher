@@ -15,6 +15,7 @@
       <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></symbol>
       <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-6.5 8 6.5"/><path d="M6 10v9h12v-9"/><path d="M10 19v-5h4v5"/></symbol>
       <symbol id="i-code" viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></symbol>
@@ -179,6 +180,7 @@
             <div class="editor-head">
               <span class="editor-name"><svg><use href="#i-file"/></svg><span id="editorName">Choose a script</span></span>
               <div class="editor-actions">
+                <span class="dbg-count" id="dbgCount" hidden title="Breakpoints in this script. Click a line number to add or remove one"></span>
                 <span class="syntax-status" id="syntaxStatus" hidden></span>
                 <span class="saved" id="savedHint"></span>
                 <button id="showLuaBtn" class="ghost-btn" hidden title="Show the Lua these blocks make"><svg><use href="#i-code"/></svg>Lua</button>
@@ -202,6 +204,18 @@
                 <ul class="completions" id="completions" hidden></ul>
               </div>
               <canvas class="minimap" id="minimap" title="Click or drag to scroll"></canvas>
+            </div>
+            <div class="debug-panel" id="debugPanel" hidden>
+              <div class="debug-head">
+                <span class="dbg-where"><svg><use href="#i-pause"/></svg><span>Paused at line</span> <span id="dbgLine">0</span></span>
+                <button id="dbgContinue" class="primary-btn small" title="Run on to the next breakpoint (F8)"><svg><use href="#i-play"/></svg>Continue</button>
+                <button id="dbgStep" class="ghost-btn small" title="Run one line and stop again (F10)">Step</button>
+                <button id="dbgStop" class="ghost-btn small" title="End this script">Stop</button>
+              </div>
+              <div class="debug-body">
+                <div class="debug-vars"><div class="debug-sub">Variables</div><table id="dbgVars"></table></div>
+                <div class="debug-stack" id="dbgStackBox"><div class="debug-sub">Call stack</div><div id="dbgStack"></div></div>
+              </div>
             </div>
             <div class="blocks" id="blockWrap" hidden>
               <div class="blockly" id="blocklyDiv"></div>

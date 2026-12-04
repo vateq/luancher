@@ -4,6 +4,8 @@ Write Luancher Lua scripts in VS Code and run them in Minecraft.
 
 ## New in 1.3
 
+* MLua 1.0.8: `AccountService.GetInfo`, `IsMicrosoft` and `GetAccountType`, and new windows in the tools
+  library (`Tools.nbt`, `Tools.entities`, `Tools.events`). Breakpoints live in the launcher's Scripts tab.
 * MLua 1.0.7: much more data on entities (attributes, ping, owner of projectiles, `PredictPosition`, `IsLookingAt`),
   items (armour, potion effects, shulker contents, cooldown, `IsArmor`, `Equip`, `Drop`), blocks (biome, light,
   sign text, redstone, `GetNeighbor`) and new `InventoryService` helpers (`GetFreeSlots`, `IsFull`, `GetArmor`,

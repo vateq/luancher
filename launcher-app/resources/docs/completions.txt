@@ -304,6 +304,9 @@ Services.AccountService|---------------------------------------…
 Services.AccountService.GetName|() Returns the name.
 Services.AccountService.GetUUID|() Returns the uuid.
 Services.AccountService.IsOffline|() true when it is offline.
+Services.AccountService.IsMicrosoft|() true when it is microsoft.
+Services.AccountService.GetAccountType|() Returns the account type.
+Services.AccountService.GetInfo|() Returns the info.
 Services.AccountService.SetName|(name) SetName("Player1"): the next world or server you join uses this name.
 Services.ActionBarService|service
 Services.ActionBarService.GetText|() the action bar text shown now ("" when none).

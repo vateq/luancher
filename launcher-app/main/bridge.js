@@ -85,4 +85,18 @@ module.exports = {
   run: (gameDir, name, pid) => each(gameDir, pid, p => request(gameDir, 'POST', '/execute', { name: String(name) }, 7000, p)),
   // reset: ends all running code and undoes what it changed in the game
   reset: (gameDir, pid) => each(gameDir, pid, p => request(gameDir, 'POST', '/reset', null, 7000, p)),
+  // debugger: breakpoints of one script (lines), the paused state, continue / step / stop
+  debugBreakpoints: (gameDir, name, lines, pid) => each(gameDir, pid,
+    p => request(gameDir, 'POST', '/debug/breakpoints', { name: String(name), lines: (lines || []).map(Number) }, 4000, p)),
+  debugState: async (gameDir, pid) => {
+    const games = pid && pid !== 'all' ? [{ pid }] : list(gameDir);
+    for (const g of games) {
+      try {
+        const st = await request(gameDir, 'GET', '/debug/state', null, 2000, g.pid);
+        if (st && st.paused) return { ...st, pid: g.pid };
+      } catch { /* that game is busy or gone */ }
+    }
+    return { paused: false };
+  },
+  debugCommand: (gameDir, command, pid) => each(gameDir, pid, p => request(gameDir, 'POST', '/debug/command', { command: String(command) }, 4000, p)),
 };

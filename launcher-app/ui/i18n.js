@@ -164,6 +164,20 @@
     "New version:": "Nowa wersja:",
     "A new Luancher version is out": "Jest nowa wersja Luanchera",
     "Downloading the update...": "Pobieram aktualizację...",
+    // debugger
+    "Paused at line": "Zatrzymano w linii",
+    "Continue": "Dalej",
+    "Step": "Krok",
+    "Stop": "Zatrzymaj",
+    "Variables": "Zmienne",
+    "Call stack": "Stos wywołań",
+    "No local variables here": "Brak zmiennych lokalnych",
+    "Run on to the next breakpoint (F8)": "Uruchom dalej do następnego punktu przerwania (F8)",
+    "Run one line and stop again (F10)": "Wykonaj jedną linię i zatrzymaj (F10)",
+    "End this script": "Zakończ ten skrypt",
+    "Breakpoints in this script. Click a line number to add or remove one": "Punkty przerwania w tym skrypcie. Kliknij numer linii, aby dodać lub usunąć",
+    "A script is paused at a breakpoint": "Skrypt zatrzymał się na punkcie przerwania",
+    "Show": "Pokaż",
   };
 
   // Texts with values inside: [pattern, replacement].

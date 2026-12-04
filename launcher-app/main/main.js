@@ -480,6 +480,9 @@ ipcMain.handle('bridge:logs', (_e, id, since, pid) => bridge.logs(gameDirOf(id),
 ipcMain.handle('bridge:eval', (_e, id, code, pid) => bridge.evalCode(gameDirOf(id), code, pid));
 ipcMain.handle('bridge:run', (_e, id, name, pid) => bridge.run(gameDirOf(id), safeScriptName(name), pid));
 ipcMain.handle('bridge:reset', (_e, id, pid) => bridge.reset(gameDirOf(id), pid));
+ipcMain.handle('bridge:debugBreakpoints', (_e, id, name, lines, pid) => bridge.debugBreakpoints(gameDirOf(id), safeScriptName(name), lines, pid));
+ipcMain.handle('bridge:debugState', (_e, id, pid) => bridge.debugState(gameDirOf(id), pid));
+ipcMain.handle('bridge:debugCommand', (_e, id, command, pid) => bridge.debugCommand(gameDirOf(id), command, pid));
 
 // The launcher theme colour also colours the Luancher menus in game (config/luancher-client.json, "accent").
 async function writeGameTheme(id) {

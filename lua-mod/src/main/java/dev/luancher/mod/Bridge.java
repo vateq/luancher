@@ -213,6 +213,17 @@ final class Bridge {
                 });
             }
             case "POST /reset", "POST /clear", "POST /stopall", "POST /stop" -> onMain(() -> { ScriptManager.reset(); return Map.of("ok", true); });
+            // debugger: these run on the bridge thread, because a paused script holds the game thread
+            case "POST /debug/breakpoints" -> {
+                String name = json.get("name").getAsString();
+                List<Integer> lines = new ArrayList<>();
+                if (json.has("lines")) for (var e : json.getAsJsonArray("lines")) lines.add(e.getAsInt());
+                Debugger.setBreakpoints(name, lines);
+                yield Map.of("ok", true, "count", lines.size());
+            }
+            case "POST /debug/clear" -> { Debugger.clearAll(); yield Map.of("ok", true); }
+            case "GET /debug/state" -> Debugger.state();
+            case "POST /debug/command" -> Map.of("ok", Debugger.command(json.get("command").getAsString()));
             default -> Map.of("error", "unknown endpoint " + method + " " + path);
         };
     }

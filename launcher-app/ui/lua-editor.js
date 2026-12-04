@@ -158,15 +158,31 @@
   }
 
   class LuaEditor {
-    constructor({ textarea, highlight: hl, gutter, popup, minimap, onChange, onRun }) {
+    constructor({ textarea, highlight: hl, gutter, popup, minimap, onChange, onRun, onBreakpoints }) {
       this.ta = textarea; this.hl = hl; this.gutter = gutter; this.popup = popup; this.map = minimap || null;
-      this.onChange = onChange; this.onRun = onRun;
+      this.onChange = onChange; this.onRun = onRun; this.onBreakpoints = onBreakpoints;
+      // debugger: lines with a breakpoint (click a line number) and the line a paused script stopped on
+      this.breakpoints = new Set();
+      this.pausedLine = 0;
+      this.canBreak = true;
+      this.pauseBar = document.createElement('div');
+      this.pauseBar.className = 'dbg-line';
+      this.pauseBar.hidden = true;
+      this.ta.parentNode.insertBefore(this.pauseBar, this.ta.parentNode.firstChild);
+      this.gutter.addEventListener('mousedown', e => {
+        if (!this.canBreak || this.ta.disabled) return;
+        const r = this.gutter.getBoundingClientRect();
+        const line = Math.floor((e.clientY - r.top - 12 + this.gutter.scrollTop) / 20) + 1;
+        if (line < 1 || line > this.ta.value.split('\n').length) return;
+        e.preventDefault();
+        this.toggleBreakpoint(line);
+      });
       this.items = [];
       this.matches = [];
       this.sel = 0;
       this.charW = 7.8;
       this.lang = 'lua';
-      this.ta.addEventListener('input', () => { this.refresh(); this.onChange && this.onChange(); this.suggest(false); });
+      this.ta.addEventListener('input', () => { this.shiftBreakpoints(); this.refresh(); this.onChange && this.onChange(); this.suggest(false); });
       this.ta.addEventListener('scroll', () => this.syncScroll());
       this.ta.addEventListener('keydown', e => this.keydown(e));
       this.ta.addEventListener('blur', () => setTimeout(() => this.hide(), 150));
@@ -245,14 +261,19 @@
     }
     setCompletions(text) { this.items = parseCompletions(text); }
     get value() { return this.ta.value; }
-    set value(v) { this.ta.value = v; this.ta.scrollTop = 0; this.ta.scrollLeft = 0; this.refresh(); }
+    set value(v) { this.ta.value = v; this.lineCount = v.split('\n').length;this.ta.scrollTop = 0; this.ta.scrollLeft = 0; this.refresh(); }
     set disabled(d) { this.ta.disabled = d; }
     refresh() {
       this.hl.innerHTML = this.lang === 'python' ? highlightPy(this.ta.value) : highlight(this.ta.value);
       const lines = this.ta.value.split('\n').length;
-      if (this.errorLine && this.errorLine <= lines) {
+      const err = this.errorLine && this.errorLine <= lines;
+      if (err || this.breakpoints.size || this.pausedLine) {
         let s = '';
-        for (let i = 1; i <= lines; i++) s += i === this.errorLine ? `<span class="gutter-err" title="${this.errorMsg.replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';')}">${i}</span>\n` : i + '\n';
+        for (let i = 1; i <= lines; i++) {
+          const cls = [this.breakpoints.has(i) ? 'gutter-bp' : '', i === this.pausedLine ? 'gutter-cur' : '', err && i === this.errorLine ? 'gutter-err' : ''].filter(Boolean).join(' ');
+          const title = err && i === this.errorLine ? ` title="${this.errorMsg.replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';')}"` : '';
+          s += cls ? `<span class="${cls}"${title}>${i}</span>\n` : i + '\n';
+        }
         this.gutter.innerHTML = s;
       } else {
         let s = '';
@@ -260,6 +281,38 @@
         this.gutter.textContent = s;
       }
       this.syncScroll();
+    }
+    toggleBreakpoint(line) {
+      if (this.breakpoints.has(line)) this.breakpoints.delete(line); else this.breakpoints.add(line);
+      this.refresh();
+      if (this.onBreakpoints) this.onBreakpoints([...this.breakpoints].sort((a, b) => a - b));
+    }
+    setBreakpoints(lines) { this.breakpoints = new Set(lines || []); this.lineCount = this.ta.value.split('\n').length; this.refresh(); }
+    // lines added or removed above a breakpoint move it with its line
+    shiftBreakpoints() {
+      const count = this.ta.value.split('\n').length;
+      const delta = count - (this.lineCount || count);
+      this.lineCount = count;
+      if (!delta || !this.breakpoints.size) return;
+      const c = this.ta.value.slice(0, this.ta.selectionStart).split('\n').length;
+      const next = new Set();
+      for (const bp of this.breakpoints) {
+        if (delta > 0) next.add(bp > c - delta ? bp + delta : bp);
+        else if (bp <= c) next.add(bp);
+        else if (bp > c - delta) next.add(bp + delta);
+      }
+      this.breakpoints = next;
+      if (this.onBreakpoints) this.onBreakpoints([...next].sort((a, b) => a - b));
+    }
+    // the line a paused script waits on (0 = none): highlighted and scrolled into view
+    setPausedLine(line) {
+      if (this.pausedLine === (line || 0)) return;
+      this.pausedLine = line || 0;
+      this.refresh();
+      if (line) {
+        const top = (line - 1) * 20;
+        if (top < this.ta.scrollTop || top > this.ta.scrollTop + this.ta.clientHeight - 60) { this.ta.scrollTop = Math.max(0, top - 120); this.syncScroll(); }
+      }
     }
     // the line with a syntax error (0 = none): its number turns red
     setError(line, msg) {
@@ -282,6 +335,8 @@
       this.hl.scrollTop = this.ta.scrollTop;
       this.hl.scrollLeft = this.ta.scrollLeft;
       this.gutter.scrollTop = this.ta.scrollTop;
+      this.pauseBar.hidden = !this.pausedLine;
+      if (this.pausedLine) this.pauseBar.style.top = (12 + (this.pausedLine - 1) * 20 - this.ta.scrollTop) + 'px';
       if (!this.popup.hidden) this.place();
       if (this.map && !this.mapQueued) {
         this.mapQueued = true;

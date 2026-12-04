@@ -35,12 +35,12 @@ Windows may warn that the app is from an unknown publisher, because the builds a
 | Tab | What it does |
 |---|---|
 | Overview | Instances, account, Play |
-| Scripts | Lua editor with highlighting and completions; **Run in game** sends the script to the running game |
+| Scripts | Lua editor with highlighting and completions; **Run in game** sends the script to the running game. **Debugger**: click a line number for a breakpoint; the script stops there and the panel shows its variables and call stack, with Continue (F8), Step (F10) and Stop |
 | Mods | Search and install Modrinth mods for the instance's version (dependencies included) |
-| Addons | **Addons** turn on new ways to write scripts: **ScratchCode** (build scripts from blocks, like Scratch) and **PyCode** (write scripts in Python). **Libraries** are Lua modules for `require` that turn long code into one line: `tools` (`require("tools").packetspy.load()` and `.explorer.load()`: packet spy and game explorer windows), `hudstats` (FPS, CPS, ping, coords), `timers`, `waypoints` (with a death compass), `inventory` (auto refill, sorting), `quickkeys` (toggle sneak, zoom, fullbright), `speedrun`, `profiler`, `pathing` (Baritone-style goto/mine/follow), `humancam` (human-like camera) and `esplib` (ESP) |
+| Addons | **Addons** turn on new ways to write scripts: **ScratchCode** (build scripts from blocks, like Scratch) and **PyCode** (write scripts in Python). **Libraries** are Lua modules for `require` that turn long code into one line: `tools` (`require("tools").packetspy.load()`, `.explorer.load()`, `.nbt.load()`, `.entities.load()`, `.events.load()`: packet spy, game explorer, item NBT, entity list and event log windows), `hudstats` (FPS, CPS, ping, coords), `timers`, `waypoints` (with a death compass), `inventory` (auto refill, sorting), `quickkeys` (toggle sneak, zoom, fullbright), `speedrun`, `profiler`, `pathing` (Baritone-style goto/mine/follow), `humancam` (human-like camera) and `esplib` (ESP) |
 | Console | Run Lua lines in the running game and read its log |
 | Docs | The full API reference, searchable, with "Copy for AI" |
-| Settings | **Appearance**: theme colour and second colour (the logo, icons, buttons and the in-game UI follow it), background (Midnight, Graphite, Navy, Forest, Wine, Black, Tinted), pattern (Grid, Blueprint, Dots, Lines), pattern strength and size, corner roundness, launcher size, glow, animations. Also language (11 languages), memory, Java, folders |
+| Settings | **Appearance**: theme colour and second colour (the logo, icons, buttons and the in-game UI follow it), background (Midnight, Graphite, Navy, Forest, Wine, Black, Tinted), pattern (Grid, Blueprint, Dots, Lines), pattern strength and size, corner roundness, launcher size, glow, animations. Also language (11 languages), memory, Java, folders and **Updates**: the launcher checks GitHub Releases at start and updates itself (installer or portable exe) with one click |
 
 ## Writing scripts
 

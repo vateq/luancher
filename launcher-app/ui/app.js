@@ -285,6 +285,7 @@ async function pollBridge() {
   if (up !== bridgeUp) {
     bridgeUp = up;
     $('bridgePill').hidden = !up;
+    if (up) sendBreakpoints();
     updatePrompt();
     updateEditorButtons();
   }
@@ -390,6 +391,7 @@ const editor = new window.LuaEditor({
     checkSyntaxSoon();
   },
   onRun: () => runScript(),
+  onBreakpoints: lines => { saveBreakpoints(lines); sendBreakpoints(); },
 });
 
 let scriptFiles = [];
@@ -490,6 +492,10 @@ async function openScript(name) {
     script.dirty = false;
   }
   editor.measureChar();
+  editor.canBreak = langOf(name) === 'lua';
+  editor.setBreakpoints(editor.canBreak ? loadBreakpoints(name) : []);
+  editor.setPausedLine(debugState && debugState.script === name ? debugState.line : 0);
+  sendBreakpoints();
   checkSyntaxSoon(0);
   $('editorName').textContent = name;
   $('savedHint').textContent = '';
@@ -514,6 +520,7 @@ async function runScript() {
   if (!script.name) return;
   if (!bridgeUp) { toast('Start the game first, then Run sends the script to it', true); return; }
   await saveScript();
+  await sendBreakpoints();
   try {
     const r = await api.bridge.run(current.id, script.name, target());
     if (r && r.ok === false) toast(r.error || 'Could not run the script', true);
@@ -523,7 +530,83 @@ async function runScript() {
 
 document.addEventListener('keydown', e => {
   if (e.ctrlKey && e.key.toLowerCase() === 's' && activeTab === 'scripts') { e.preventDefault(); saveScript(); }
+  if (debugState && activeTab === 'scripts' && (e.key === 'F8' || e.key === 'F10')) { e.preventDefault(); debugCommand(e.key === 'F8' ? 'continue' : 'step'); }
 });
+
+// ---- debugger: click a line number for a breakpoint. A script that reaches one waits in the game; the panel under the
+// code shows its variables and call stack, and Continue / Step / Stop answer it. Breakpoints are kept per script.
+const bpKey = name => `luancher.bp.${current.id}.${name}`;
+function loadBreakpoints(name) {
+  try { return (JSON.parse(localStorage.getItem(bpKey(name))) || []).filter(n => Number.isInteger(n) && n > 0); } catch { return []; }
+}
+function saveBreakpoints(lines) {
+  if (!script.name) return;
+  if (lines.length) localStorage.setItem(bpKey(script.name), JSON.stringify(lines)); else localStorage.removeItem(bpKey(script.name));
+  showBreakpointCount();
+}
+function showBreakpointCount() {
+  const n = editor.breakpoints.size, box = $('dbgCount');
+  box.hidden = !n || !script.name;
+  box.textContent = n;
+}
+async function sendBreakpoints() {
+  showBreakpointCount();
+  if (!bridgeUp || !script.name || langOf(script.name) !== 'lua') return;
+  try { await api.bridge.debugBreakpoints(current.id, script.name, [...editor.breakpoints].sort((a, b) => a - b), 'all'); } catch { /* the game may be closing */ }
+}
+let debugState = null, debugBusy = false, debugToastId = 0;
+async function pollDebugger() {
+  if (debugBusy || !current) return;
+  if (!bridgeUp) { if (debugState) showDebugState(null); return; }
+  debugBusy = true;
+  try {
+    const st = await api.bridge.debugState(current.id, 'all');
+    showDebugState(st && st.paused ? st : null);
+  } catch { showDebugState(null); }
+  debugBusy = false;
+}
+setInterval(pollDebugger, 400);
+function showDebugState(st) {
+  const was = debugState;
+  if (was && st && was.id === st.id && was.pid === st.pid) return;
+  debugState = st;
+  $('debugPanel').hidden = !st;
+  editor.setPausedLine(st && st.script === script.name ? st.line : 0);
+  if (!st) return;
+  $('dbgLine').textContent = st.line + (st.script !== script.name ? ' · ' + st.script : '');
+  const table = $('dbgVars');
+  table.innerHTML = '';
+  for (const v of st.variables || []) {
+    const tr = el('tr', v.scope === 'upvalue' ? 'up' : '');
+    tr.title = v.scope;
+    tr.append(el('td', 'v-name', v.name), el('td', 'v-type', v.type), el('td', 'v-val', v.value));
+    table.appendChild(tr);
+  }
+  if (!(st.variables || []).length) { const tr = el('tr'); tr.appendChild(el('td', 'debug-empty', 'No local variables here')); table.appendChild(tr); }
+  const stack = $('dbgStack');
+  stack.innerHTML = '';
+  for (const fr of st.stack || []) {
+    const d = el('div', null, fr);
+    const m = String(fr).match(/:(\d+)$/);
+    if (m && st.script === script.name) d.onclick = () => editor.gotoLine(Number(m[1]));
+    stack.appendChild(d);
+  }
+  if (st.id !== debugToastId) {
+    debugToastId = st.id;
+    if (activeTab !== 'scripts' || st.script !== script.name) {
+      toast('A script is paused at a breakpoint', false, { label: 'Show', run: async () => { switchTab('scripts'); if (st.script !== script.name && scriptFiles.some(f => f.name === st.script)) await openScript(st.script); } });
+    }
+  }
+}
+async function debugCommand(command) {
+  if (!debugState) return;
+  const pid = debugState.pid;
+  showDebugState(null);
+  try { await api.bridge.debugCommand(current.id, command, pid || 'all'); } catch (err) { toast(errText(err), true); }
+}
+$('dbgContinue').onclick = () => debugCommand('continue');
+$('dbgStep').onclick = () => debugCommand('step');
+$('dbgStop').onclick = () => debugCommand('stop');
 $('saveScriptBtn').onclick = saveScript;
 $('runScriptBtn').onclick = runScript;
 $('resetGameBtn').onclick = async () => {
