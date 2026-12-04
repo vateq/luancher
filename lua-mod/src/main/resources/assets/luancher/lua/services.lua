@@ -398,7 +398,7 @@ service("UserInputService", {
   GetMouseLocation = function() local x, y = native.mousePosition(); return { X = x, Y = y } end,
   GetScreenSize = function() local w, h = native.screenSize(); return { X = w, Y = h } end,
   GetOpenScreen = function() return native.screenOpen() end,
-  -- CloseScreen(): closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open.
+  -- CloseScreen(): closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open, unless SetMenuInput(true).
   CloseScreen = function() return native.screenClose() end,
   -- Simulated input, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...)
   -- and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
@@ -407,6 +407,12 @@ service("UserInputService", {
   Hold = function(input) native.simInput(keyOf(input), "down") end,
   Release = function(input) native.simInput(keyOf(input), "up") end,
   ReleaseAll = function() native.simReleaseAll() end,
+  -- SetMenuInput(true): the keys and buttons this script holds keep working while a window is open (inventory,
+  -- chests, chat, the Escape menu on a server): walking, jumping, sneaking, and holding MouseButton1 mines and hits
+  -- the normal way. Your own clicks in the window still work. Ends with the script. SetMenuInput(false) turns it off.
+  SetMenuInput = function(on) native.simMenuInput(on ~= false) end,
+  -- IsMenuInput(): true while a script has SetMenuInput on.
+  IsMenuInput = function() return native.simMenuInput() end,
 })
 Services.UserInputService.InputBegan = InputBegan
 Services.UserInputService.InputEnded = InputEnded

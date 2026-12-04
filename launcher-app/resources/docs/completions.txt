@@ -923,12 +923,14 @@ Services.UserInputService.IsMouseButtonPressed|(button?) true when it is mouse b
 Services.UserInputService.GetMouseLocation|() Returns the mouse location.
 Services.UserInputService.GetScreenSize|() Returns the screen size.
 Services.UserInputService.GetOpenScreen|() Returns the open screen.
-Services.UserInputService.CloseScreen|() closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open.
+Services.UserInputService.CloseScreen|() closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open, unless SetMenuInput(true).
 Services.UserInputService.Click|(input) Simulated input, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...) and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
 Services.UserInputService.Press|(input, seconds?) Press.
 Services.UserInputService.Hold|(input) Hold.
 Services.UserInputService.Release|(input) Release.
 Services.UserInputService.ReleaseAll|() Release all.
+Services.UserInputService.SetMenuInput|(true) the keys and buttons this script holds keep working while a window is open (inventory, chests, chat, the Escape menu on a server): walking, jumping, sneaking, and holding MouseButton1 mines and hits the normal way. Your own clicks in the window still work. Ends with the script. SetMenuInput(false) turns it off.
+Services.UserInputService.IsMenuInput|() true while a script has SetMenuInput on.
 Services.UserInputService.InputBegan|event: :Connect(function(...) end)
 Services.UserInputService.InputEnded|event: :Connect(function(...) end)
 Services.VersionService|VersionService: which Minecraft version…

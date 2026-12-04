@@ -231,6 +231,11 @@ final class ExtraApi {
             return NONE;
         });
         n.put("simReleaseAll", (sc, l) -> { Controls.releaseSimulated(sc); return NONE; });
+        n.put("simMenuInput", (sc, l) -> {
+            if (l.isNoneOrNil(1)) return of(Controls.menuInput());
+            Controls.setMenuInput(sc, l.toBoolean(1));
+            return NONE;
+        });
 
         // ------------------------------------------------------------ speed / fly modes
         n.put("speedMode", (sc, l) -> {

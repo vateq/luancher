@@ -29,4 +29,8 @@ public interface MinecraftAccessor {
     @Invoker("startAttack") boolean luancher$startAttack();
     @Invoker("startUseItem") void luancher$startUseItem();
     @Invoker("pickBlockOrEntity") void luancher$pickBlockOrEntity();
+
+    /** UserInputService.SetMenuInput: holding attack mines and hits while a window is open. */
+    @Accessor("missTime") void luancher$setMissTime(int ticks);
+    @Invoker("continueAttack") void luancher$continueAttack(boolean down);
 }

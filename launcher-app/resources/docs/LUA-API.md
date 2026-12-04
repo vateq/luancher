@@ -2607,12 +2607,14 @@ ClipboardService: the system clipboard.
 - `GetMouseLocation()`: Returns the mouse location.
 - `GetScreenSize()`: Returns the screen size.
 - `GetOpenScreen()`: Returns the open screen.
-- `CloseScreen()`: closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open.
+- `CloseScreen()`: closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open, unless SetMenuInput(true).
 - `Click(input)`: Simulated input, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...) and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
 - `Press(input, seconds?)`: Press.
 - `Hold(input)`: Hold.
 - `Release(input)`: Release.
 - `ReleaseAll()`: Release all.
+- `SetMenuInput(true)`: the keys and buttons this script holds keep working while a window is open (inventory, chests, chat, the Escape menu on a server): walking, jumping, sneaking, and holding MouseButton1 mines and hits the normal way. Your own clicks in the window still work. Ends with the script. SetMenuInput(false) turns it off.
+- `IsMenuInput()`: true while a script has SetMenuInput on.
 - `InputBegan` (event)
 - `InputEnded` (event)
 

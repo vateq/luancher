@@ -30,6 +30,16 @@ public final class Controls {
 
     private static final Map<String, Hold> HELD = new HashMap<>();
 
+    /** UserInputService.SetMenuInput(true): the script's keys and buttons keep acting while a window is open. */
+    private static LuaScript menuInput;
+
+    static void setMenuInput(LuaScript owner, boolean on) {
+        if (on) menuInput = owner;
+        else if (menuInput == owner) menuInput = null;
+    }
+
+    static boolean menuInput() { return menuInput != null; }
+
     private static final class CameraMove {
         LuaScript owner;
         float targetYaw, targetPitch, speed;
@@ -107,6 +117,7 @@ public final class Controls {
             }
         }
         if (camera != null && (owner == null || camera.owner == owner)) camera = null;
+        if (owner == null || menuInput == owner) menuInput = null;
         stopTrack(owner);
         if (owner != null) releaseSimulated(owner);
     }
@@ -173,7 +184,7 @@ public final class Controls {
     static void tick() {
         Minecraft mc = Minecraft.getInstance();
         // Scripts never act while a menu (other than our own) has focus; keys are released then.
-        boolean blocked = mc.player == null || (mc.gui.screen() != null && !(mc.gui.screen() instanceof ScriptsScreen) && !(mc.gui.screen() instanceof LuaUiScreen));
+        boolean blocked = mc.player == null || (menuInput == null && mc.gui.screen() != null && !(mc.gui.screen() instanceof ScriptsScreen) && !(mc.gui.screen() instanceof LuaUiScreen));
         Iterator<Map.Entry<String, Hold>> it = HELD.entrySet().iterator();
         while (it.hasNext()) {
             Hold h = it.next().getValue();
@@ -183,6 +194,19 @@ public final class Controls {
             else { h.key.setDown(true); h.ticksLeft--; }
         }
         tickSimulated();
+        menuAttack(mc);
+    }
+
+    /**
+     * With a window open Minecraft skips the key bindings, so holding attack neither mines nor hits. With menu input
+     * on, a held attack goes on the normal way (the same call as with no window: cracks, swing, the real mining).
+     */
+    private static void menuAttack(Minecraft mc) {
+        if (menuInput == null || mc.player == null || mc.gameMode == null || mc.gui.screen() == null || mc.isPaused()) return;
+        if (!mc.options.keyAttack.isDown()) return;
+        var acc = (dev.luancher.mod.mixin.MinecraftAccessor) mc;
+        acc.luancher$setMissTime(0);
+        acc.luancher$continueAttack(true);
     }
 
     // ---------------------------------------------------------------- camera
