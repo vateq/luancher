@@ -61,18 +61,14 @@ public final class LuancherMod implements ClientModInitializer {
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("luancher", "overlay"), (g, tracker) -> drawHud(g));
     }
 
-    /** The small logo in the top left corner: a green diamond, the name and the mLua version. */
+    /** The watermark in the top left corner: the Luancher logo (in the theme colour), the name and the mLua version. */
     private static void drawLogo(GuiGraphicsExtractor g, net.minecraft.client.gui.Font font) {
-        int x = 4, y = 4;
-        int s = 3;
-        // diamond made of rows
-        for (int i = 0; i <= s; i++) {
-            g.fill(x + s - i, y + i, x + s + i + 1, y + i + 1, Ui.ACCENT);
-            g.fill(x + s - i, y + 2 * s - i, x + s + i + 1, y + 2 * s - i + 1, Ui.ACCENT_DARK);
-        }
-        Ui.text(g, font, "Luancher", x + 2 * s + 5, y - 1, 0xE6FFFFFF, true);
+        int x = 3, y = 3, size = 11;
+        int px = size * Math.max(1, Minecraft.getInstance().getWindow().getGuiScale());
+        g.blit(net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED, Logo.texture(px), x, y, 0, 0, size, size, px, px, px, px);
+        Ui.text(g, font, "Luancher", x + size + 4, y + 2, 0xE6FFFFFF, true);
         int w = Ui.width(font, "Luancher");
-        Ui.text(g, font, LuancherApi.MLUA_VERSION, x + 2 * s + 9 + w, y - 1, (Ui.ACCENT & 0xFFFFFF) | 0x99000000, true);
+        Ui.text(g, font, LuancherApi.MLUA_VERSION, x + size + 8 + w, y + 2, (Ui.ACCENT & 0xFFFFFF) | 0x99000000, true);
     }
 
     private static void drawHud(GuiGraphicsExtractor g) {

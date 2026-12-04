@@ -81,7 +81,7 @@ public final class ScriptManager {
         int slash = rel.lastIndexOf('/');
         String dir = rel.substring(0, slash + 1), name = rel.substring(slash + 1);
         String lower = name.toLowerCase(java.util.Locale.ROOT);
-        int dot = lower.endsWith(".blocks.lua") ? name.length() - 11 : name.lastIndexOf('.');
+        int dot = !ScriptKinds.extension(name).isEmpty() ? name.length() - ScriptKinds.extension(name).length() : name.lastIndexOf('.');
         if (dot <= 0) dot = name.length();
         String base = name.substring(0, dot), ext = name.substring(dot);
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(.*) \\((\\d+)\\)$").matcher(base);

@@ -78,7 +78,7 @@ public final class LuaScript {
         try {
             String source = console ? "" : Files.readString(file, StandardCharsets.UTF_8);
             if (!source.isEmpty() && source.charAt(0) == '﻿') source = source.substring(1);
-            if (!console && name.toLowerCase().endsWith(".py")) {
+            if (!console && ScriptKinds.isPython(name)) {
                 // PyCode: Python is translated to Lua (same line numbers), then runs like any script
                 if (!Addons.enabled("pycode")) {
                     fail("This is a Python script. Turn on the PyCode addon in the launcher (Addons tab) to run .py files.");

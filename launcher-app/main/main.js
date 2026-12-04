@@ -68,8 +68,8 @@ const gameDirOf = id => paths.instanceDir(findInstance(id).id);
 
 // Script names may contain sub-folders ("pvp/aura.lua"), but never leave the scripts folder.
 function safeScriptName(name) {
-  if (typeof name !== 'string' || !/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\/){0,4}[^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\.(lua|py)$/i.test(name)) {
-    throw new Error('A script name must end with .lua or .py and must not contain \\ : * ? " < > |');
+  if (typeof name !== 'string' || !/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\/){0,4}[^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\.(lua|py|mlua|mpy|mblock|block)$/i.test(name)) {
+    throw new Error('A script name must end with .lua, .py, .mlua, .mpy, .mblock or .block and must not contain \\ : * ? " < > |');
   }
   return name;
 }
@@ -315,7 +315,7 @@ async function listLua(root, rel = '') {
     if (e.name.startsWith('.')) continue;
     const r = rel ? rel + '/' + e.name : e.name;
     if (e.isDirectory() && rel.split('/').length < 4) out.push(...await listLua(root, r));
-    else if (e.isFile() && /\.(lua|py)$/i.test(e.name)) {
+    else if (e.isFile() && /\.(lua|py|mlua|mpy|mblock|block)$/i.test(e.name)) {
       const st = await fsp.stat(path.join(root, r));
       out.push({ name: r, size: st.size, modified: st.mtimeMs });
     }

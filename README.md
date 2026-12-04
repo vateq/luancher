@@ -29,6 +29,9 @@ Windows may warn that the app is from an unknown publisher, because the builds a
    - **K** with `itemeditor.lua` running opens the item editor (name, lore, enchantments, /give data).
 5. The `scripts` folder has three system folders: `autorun` (runs by itself when the game starts), `libraries`
    (modules for `require`) and `workspace` (files and configs of your scripts, see `FileService`).
+6. Script files: `.lua` / `.mlua` (Lua), `.py` / `.mpy` (Python, PyCode) and `.block` / `.mblock` (blocks,
+   ScratchCode), each with its own icon. New files are made right in the file tree, like in VS Code: a new row with an
+   empty name box whose icon follows the extension you type.
 
 ## Launcher tabs
 
@@ -62,7 +65,7 @@ Turn on the addons in the **Addons** tab of an instance:
 
 - **ScratchCode**: the Scripts tab gets **New block script**. Snap together events (key pressed, every tick, chat command,
   player joins...), actions, player and camera blocks, game values, logic, loops, variables and functions. The blocks are
-  saved as a normal Lua script (`name.blocks.lua`) that the game runs; the **Lua** button shows the code they make.
+  saved as a normal Lua script (`name.mblock`) that the game runs; the **Lua** button shows the code they make.
 - **PyCode**: `.py` files run in the game. Python is translated to Lua when the script starts (same line numbers in
   errors), so every service, event and Enum works the same:
 
@@ -95,13 +98,15 @@ Bundled examples are copied into every new instance: `hello.lua`, `auto_attack.l
 
 ## VS Code
 
-`luancher-lua-1.1.0.vsix` adds completions, hovers with examples, warnings for unknown `Services` and `Enum` names,
-a script list, **F5** to run the file in the running game, **Ctrl+Enter** to run the selection and a live game log.
-Python scripts (`.py` in an instance's `scripts` folder) get the same completions and run keys, and
-**Luancher: Translate this script to Python / to Lua** converts the open script. Install it from the release with:
+The extension is in the `extensions` folder (and in every release). Version 2.0 gives the languages **mLua**, **mPy**
+and **mBlock** with icons (`.lua` / `.py` files that use the Luancher API are detected as mLua / mPy), a **block
+editor** for `.mblock` / `.block` files, a **debugger** (breakpoints, variables, call stack; Ctrl+F5), completions,
+hovers with examples, warnings for unknown `Services` and `Enum` names, a colour picker for `Color3`, go to
+`require("...")`, an outline, CodeLens Run / Debug / Reset, run on save, new scripts from templates, snippets, a
+script list, **F5** to run the file, **Ctrl+Enter** to run the selection and a live game log. Install it with:
 
 ```powershell
-code --install-extension luancher-lua-1.1.0.vsix
+code --install-extension extensions\luancher-lua-2.0.0.vsix
 ```
 
 The launcher, the console and VS Code talk to the game only on `127.0.0.1`, with a secret token the game writes to
@@ -142,7 +147,7 @@ npm start            # development mode
 npm run dist         # builds dist\Luancher.exe (portable)
 npm run dist:all     # portable + installer (dist\Luancher-Setup-<version>.exe)
 cd ..
-python tools\make-vsix.py   # packs the VS Code extension
+python tools\make-vsix.py   # packs the VS Code extension into extensions\
 ```
 
 ## Limits

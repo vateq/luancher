@@ -1,0 +1,5 @@
+{
+  "name": "mPy",
+  "scopeName": "source.mpy",
+  "patterns": [{ "include": "source.python" }]
+}

@@ -80,7 +80,7 @@ final class CodeEditor extends ScriptTab {
     }
 
     /** Python file: Python colors, 4-space indents and # comments. */
-    private boolean py() { return fileName.toLowerCase(Locale.ROOT).endsWith(".py"); }
+    private boolean py() { return ScriptKinds.isPython(fileName); }
 
     private void reload(String relName) {
         lines.clear();
@@ -105,7 +105,7 @@ final class CodeEditor extends ScriptTab {
     String code() { return text(); }
 
     static String template(String name) {
-        if (name.toLowerCase(Locale.ROOT).endsWith(".py")) {
+        if (ScriptKinds.isPython(name)) {
             return "# " + name + "\n"
                 + "ps = Services.PlayerService\n\n"
                 + "def fast():\n"

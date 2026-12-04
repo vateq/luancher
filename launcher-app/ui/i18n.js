@@ -61,7 +61,7 @@
     'File name: .lua for Lua, .py for Python (PyCode). Use a folder with a slash, e.g. pvp/aura.lua':
       'Nazwa pliku: .lua dla Lua, .py dla Pythona (PyCode). Folder podaj przez ukośnik, np. pvp/aura.lua',
     'Lua file name. Use a folder with a slash, e.g. pvp/aura.lua': 'Nazwa pliku Lua. Folder podaj przez ukośnik, np. pvp/aura.lua',
-    'Name of the block script (ScratchCode). It is saved as name.blocks.lua': 'Nazwa skryptu z bloków (ScratchCode). Zapisuje się jako nazwa.blocks.lua',
+    'Name of the block script (ScratchCode). It is saved as name.mblock': 'Nazwa skryptu z bloków (ScratchCode). Zapisuje się jako nazwa.mblock',
     'Create': 'Utwórz', 'This file name is not allowed': 'Ta nazwa pliku jest niedozwolona', 'Turn on': 'Włącz', 'Turn off': 'Wyłącz',
     'Replace file': 'Zastąp plik', 'Replace': 'Zastąp', 'Change': 'Zmień', 'Undo': 'Cofnij',
     // mods
@@ -178,6 +178,9 @@
     "Breakpoints in this script. Click a line number to add or remove one": "Punkty przerwania w tym skrypcie. Kliknij numer linii, aby dodać lub usunąć",
     "A script is paused at a breakpoint": "Skrypt zatrzymał się na punkcie przerwania",
     "Show": "Pokaż",
+    "name.lua, .py, .mblock...": "nazwa.lua, .py, .mblock...",
+    "Python scripts need the PyCode addon (Addons tab)": "Skrypty Python wymagają dodatku PyCode (zakładka Dodatki)",
+    "Block scripts need the ScratchCode addon (Addons tab)": "Skrypty z bloków wymagają dodatku ScratchCode (zakładka Dodatki)",
   };
 
   // Texts with values inside: [pattern, replacement].
@@ -206,6 +209,7 @@
     [/^Launcher data: (.*)$/, 'Dane launchera: $1'],
     [/^Game (\d+)$/, 'Gra $1'],
     [/^Fabric \(latest stable\)$/, 'Fabric (najnowszy stabilny)'],
+    [/^(.+) already exists: Enter opens it$/, '$1 już istnieje: Enter go otworzy'],
   ];
 
   // texts are looked up trimmed, so the tables are kept trimmed too

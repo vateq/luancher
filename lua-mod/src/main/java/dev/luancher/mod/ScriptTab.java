@@ -38,7 +38,7 @@ abstract class ScriptTab {
     /** The file's text as it is in the editor (block editor: the whole .blocks.lua file). */
     abstract String code();
 
-    static boolean isBlockFile(String name) { return name.toLowerCase(java.util.Locale.ROOT).endsWith(".blocks.lua"); }
+    static boolean isBlockFile(String name) { return ScriptKinds.isBlocks(name); }
 
     static ScriptTab open(String rel) { return isBlockFile(rel) ? new BlockEditor(rel) : new CodeEditor(rel); }
 }

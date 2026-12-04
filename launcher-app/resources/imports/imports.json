@@ -97,5 +97,32 @@
     "tagline": "Find the slow part of your script",
     "description": "Times functions and blocks of code: calls, total, average and worst time, printed as a table or shown on the HUD.",
     "example": "local Profiler = require(\"profiler\")\nlocal scan = Profiler.Wrap(\"scan\", function() return Services.Blocks.FindBlocks(\"diamond_ore\", 32) end)\nscan()\nProfiler.Report()"
+  },
+  {
+    "id": "build",
+    "name": "Build",
+    "file": "build.lua",
+    "icon": "box",
+    "tagline": "Build structures from the blocks in your inventory",
+    "description": "Places a structure block by block: the lowest layer first, nearest first, picking each block from the inventory and walking closer with Pathing when needed. Shapes (Box, Walls, Floor, Line, Cylinder, Sphere), Rotate, Shift and Merge; Copy a region of the world, Save and Load it, check Materials and Missing items, Preview with outlines. /build chat commands through RegisterCommands.",
+    "example": "local Build = require(\"build\")\nlocal hut = Build.Box(Vector3.new(0, 0, 0), Vector3.new(4, 3, 4), \"cobblestone\", { Hollow = true })\nprint(Build.Missing(hut))\nBuild.Run(Services.PlayerService.GetBlockPosition() + Vector3.new(2, 0, 0), hut)"
+  },
+  {
+    "id": "macro",
+    "name": "Macro",
+    "file": "macro.lua",
+    "icon": "play",
+    "tagline": "Record keys, clicks and looking around, then play it back",
+    "description": "Records the keys and mouse buttons you press, where you look and the hotbar slot, tick by tick. Plays it back with simulated buttons (Minecraft bindings react like to real ones), once, a number of times or in a loop, faster or slower, with exact or relative turning. Macros are saved between runs. Macro.Bind gives you a record key and a play key in one line.",
+    "example": "local Macro = require(\"macro\")\nMacro.Bind(Enum.KeyCode.F6, Enum.KeyCode.F7, \"farm\", { Loop = true })\n-- F6: record / stop, F7: play / stop"
+  },
+  {
+    "id": "stats",
+    "name": "Stats",
+    "file": "stats.lua",
+    "icon": "cpu",
+    "tagline": "Session and all-time stats: mined, placed, kills, distance",
+    "description": "Counts play time, distance, blocks mined and placed, hits, kills, deaths, damage taken, jumps and items gained, for this session and for all time (saved). Shows them in your own sidebar, fires OnChange, and takes your own counters with Stats.Add.",
+    "example": "local Stats = require(\"stats\")\nStats.ShowSidebar()\nStats.OnChange:Connect(function(name, value) if name == \"Kills\" then print(\"Kills:\", value) end end)"
   }
 ]

@@ -1,0 +1,5 @@
+{
+  "name": "mLua",
+  "scopeName": "source.mlua",
+  "patterns": [{ "include": "source.lua" }]
+}

@@ -126,10 +126,11 @@ final class NetApi {
         n.put("readModule", (sc, l) -> {
             String name = str(l, 1).replace('\\', '/').replace('.', '/');
             if (name.endsWith("/lua")) name = name.substring(0, name.length() - 4);
+            else if (name.endsWith("/mlua")) name = name.substring(0, name.length() - 5);
             if (name.isEmpty() || name.contains("..") || name.startsWith("/")) throw new IllegalArgumentException("require: bad module name");
             java.nio.file.Path root = ScriptManager.scriptsDir().toAbsolutePath().normalize();
-            for (String dir : new String[] {"", "libraries/", "lib/", "imports/", "addons/"}) {
-                java.nio.file.Path f = root.resolve(dir + name + ".lua").normalize();
+            for (String dir : new String[] {"", "libraries/", "lib/", "imports/", "addons/"}) for (String ext : new String[] {".lua", ".mlua"}) {
+                java.nio.file.Path f = root.resolve(dir + name + ext).normalize();
                 if (!f.startsWith(root)) continue;
                 if (java.nio.file.Files.isRegularFile(f)) {
                     try {

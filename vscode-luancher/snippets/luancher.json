@@ -105,5 +105,141 @@
     "body": [
       "local result = Services.Luancher.MLua.Run([[${1:return 1 + 1}]])"
     ]
+  },
+  "Every tick": {
+    "prefix": "ltick",
+    "description": "RunService.Heartbeat: code that runs every game tick",
+    "body": [
+      "Services.RunService.Heartbeat:Connect(function()",
+      "\tif not Services.PlayerService.InGame() then return end",
+      "\t$0",
+      "end)"
+    ]
+  },
+  "Chat command": {
+    "prefix": "lcommand",
+    "description": "ChatService.CreateCommand: /name runs your function",
+    "body": [
+      "Services.ChatService.CreateCommand(\"${1:hello}\", function(args)",
+      "\t${0:Services.ChatService.Show(\"Hello, \" .. (args[1] or \"world\"))}",
+      "end, \"${2:Says hello}\")"
+    ]
+  },
+  "Toggle with a key": {
+    "prefix": "ltoggle",
+    "description": "A feature switched on and off with a key, with a notification",
+    "body": [
+      "local enabled = false",
+      "Services.BindService.CreateBind({ bind = Enum.KeyCode.${1:R}, name = \"${2:Feature}\", bindstart = function()",
+      "\tenabled = not enabled",
+      "\tServices.NotificationService.Notify({ title = \"${2:Feature}\", text = enabled and \"On\" or \"Off\" })",
+      "end })",
+      "",
+      "Services.RunService.Heartbeat:Connect(function()",
+      "\tif not enabled then return end",
+      "\t$0",
+      "end)"
+    ]
+  },
+  "GUI window": {
+    "prefix": "lwindow",
+    "description": "A draggable window with a title and a button",
+    "body": [
+      "local Create = Services.InstanceService.Create",
+      "local gui = Create(\"LocalGui\")",
+      "local frame = Create(\"Frame\", gui)",
+      "frame.Size = UDim2.fromOffset(${1:180}, ${2:80})",
+      "frame.Position = UDim2.new(0, 20, 0, 40)",
+      "frame.Draggable = true",
+      "Create(\"Corner\", frame).CornerRadius = UDim.new(0, 8)",
+      "Create(\"ListLayout\", frame).Padding = UDim.new(0, 4)",
+      "",
+      "local title = Create(\"TextLabel\", frame)",
+      "title.Size = UDim2.new(1, 0, 0, 16)",
+      "title.Text = \"${3:My window}\"",
+      "",
+      "local button = Create(\"TextButton\", frame)",
+      "button.Size = UDim2.new(1, 0, 0, 20)",
+      "button.Text = \"${4:Click me}\"",
+      "button.MouseButton1Click:Connect(function()",
+      "\t$0",
+      "end)"
+    ]
+  },
+  "Image": {
+    "prefix": "limage",
+    "description": "An ImageLabel: a picture in your GUI (luancher:logo, a PNG in the scripts folder or a URL)",
+    "body": [
+      "local img = Services.InstanceService.Create(\"ImageLabel\", ${1:gui})",
+      "img.Size = UDim2.fromOffset(${2:64}, ${2:64})",
+      "img.Image = \"${3:luancher:logo}\"",
+      "img.ScaleType = \"${4|Stretch,Fit,Crop|}\""
+    ]
+  },
+  "Nearest entity": {
+    "prefix": "lnearest",
+    "description": "The nearest player or mob within a radius",
+    "body": [
+      "local target = Services.EntityService.GetNearest(${1:6}, function(e) return e.${2|IsPlayer,Alive|} end)",
+      "if target then",
+      "\t$0",
+      "end"
+    ]
+  },
+  "Find blocks": {
+    "prefix": "lfind",
+    "description": "Blocks of a kind around you, nearest first",
+    "body": [
+      "for _, block in ipairs(Services.Blocks.FindBlocks(\"${1:minecraft:diamond_ore}\", ${2:32})) do",
+      "\t${0:print(block.Position)}",
+      "end"
+    ]
+  },
+  "Require a library": {
+    "prefix": "lrequire",
+    "description": "Use a Luancher library (libraries folder)",
+    "body": [
+      "local ${1/(.*)/${1:/capitalize}/} = require(\"${1|pathing,build,macro,stats,tools,esplib,humancam,inventory,waypoints,timers,hudstats,quickkeys,speedrun,profiler|}\")$0"
+    ]
+  },
+  "Library module": {
+    "prefix": "lmodule",
+    "description": "A library file: require(\"name\") gives this table",
+    "body": [
+      "local M = {}",
+      "",
+      "function M.${1:hello}(${2:who})",
+      "\t${0:print(\"Hello, \" .. tostring(who))}",
+      "end",
+      "",
+      "return M"
+    ]
+  },
+  "Durability check": {
+    "prefix": "ldurability",
+    "description": "Warn when the held tool is almost broken",
+    "body": [
+      "local item = Services.ItemService.GetHeldItem()",
+      "if item and item:IsLowDurability(${1:10}) then",
+      "\tlocal left, max = item:GetDurability()",
+      "\tServices.NotificationService.Notify({ title = \"Durability\", text = item.Name .. \": \" .. left .. \"/\" .. max })",
+      "end"
+    ]
+  },
+  "Notify": {
+    "prefix": "lnotify",
+    "description": "A notification in the corner",
+    "body": [
+      "Services.NotificationService.Notify({ title = \"${1:Luancher}\", text = \"${2:Hello}\" })"
+    ]
+  },
+  "Spawn": {
+    "prefix": "lspawn",
+    "description": "Run something in the background",
+    "body": [
+      "spawn(function()",
+      "\t$0",
+      "end)"
+    ]
   }
 }

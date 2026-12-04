@@ -394,6 +394,13 @@ const editor = new window.LuaEditor({
   onBreakpoints: lines => { saveBreakpoints(lines); sendBreakpoints(); },
 });
 
+// the icon of a script file: Lua, Python or blocks (by extension, .m* too)
+function fileIcon(name) {
+  const n = String(name || '').toLowerCase();
+  const kind = /\.(blocks\.lua|mblock|block)$/.test(n) ? 'blk' : /\.m?py$/.test(n) ? 'py' : 'lua';
+  return icon('lang-' + kind, 'lang-icon');
+}
+
 let scriptFiles = [];
 async function loadScripts() {
   await refreshAddonState();
@@ -415,7 +422,7 @@ async function loadScripts() {
     }
     folder = dir;
     const li = el('li', dir ? 'sub' : '');
-    li.append(icon(/\.blocks\.lua$/i.test(f.name) ? 'puzzle' : /\.py$/i.test(f.name) ? 'code' : 'file'), el('span', null, f.name.slice(slash + 1)));
+    li.append(fileIcon(f.name), el('span', null, f.name.slice(slash + 1)));
     li.title = f.name;
     li.dataset.name = f.name;
     if (f.name === script.name) li.classList.add('active');
@@ -612,23 +619,69 @@ $('runScriptBtn').onclick = runScript;
 $('resetGameBtn').onclick = async () => {
   try { await api.bridge.reset(current.id, target()); $('savedHint').textContent = 'Reset: code ended, game changes undone'; } catch (err) { toast(errText(err), true); }
 };
-$('newScriptBtn').onclick = async () => {
-  const name = await prompt({
-    title: 'New script',
-    text: addonOn.pycode ? 'File name: .lua for Lua, .py for Python (PyCode). Use a folder with a slash, e.g. pvp/aura.lua'
-      : 'Lua file name. Use a folder with a slash, e.g. pvp/aura.lua',
-    value: 'my_script.lua', ok: 'Create',
-    validate: v => (/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,40}\/)?[^\\/:*?"<>|.][^\\/:*?"<>|]{0,59}$/.test(v) ? null : 'This file name is not allowed'),
+// New script, like VS Code: an empty row at the top of the list; type the name (the icon follows the extension:
+// .lua / .mlua, .py / .mpy, .mblock / .block), Enter makes it, Esc or an empty name cancels.
+const NAME_OK = /^([^\/:*?"<>|.][^\/:*?"<>|]{0,40}\/){0,3}[^\/:*?"<>|.][^\/:*?"<>|]{0,59}$/;
+function scriptFileName(typed) {
+  const t = typed.trim();
+  return /\.(lua|mlua|py|mpy|mblock|block)$/i.test(t) ? t : t + '.lua';
+}
+$('newScriptBtn').onclick = () => {
+  const ul = $('scriptList');
+  const old = ul.querySelector('.new-row');
+  if (old) { old.querySelector('input').focus(); return; }
+  const li = el('li', 'new-row');
+  let ico = fileIcon('x.lua');
+  const input = el('input', 'new-name');
+  input.placeholder = 'name.lua, .py, .mblock...';
+  input.spellcheck = false;
+  const hint = el('li', 'new-hint');
+  hint.hidden = true;
+  li.append(ico, input);
+  ul.prepend(li);
+  li.after(hint);
+  input.focus();
+  let done = false;
+  const close = () => { done = true; li.remove(); hint.remove(); };
+  const check = () => {
+    const t = input.value.trim();
+    const next = fileIcon(t ? scriptFileName(t) : 'x.lua');
+    ico.replaceWith(next); ico = next;
+    let msg = '', bad = false;
+    if (t && !NAME_OK.test(t)) { msg = 'This file name is not allowed'; bad = true; }
+    else if (t) {
+      const file = scriptFileName(t);
+      const k = langOf(file);
+      if (scriptFiles.some(f => f.name === file)) msg = `${file} already exists: Enter opens it`;
+      else if (k === 'python' && !addonOn.pycode) msg = 'Python scripts need the PyCode addon (Addons tab)';
+      else if (k === 'blocks' && !addonOn.scratchcode) msg = 'Block scripts need the ScratchCode addon (Addons tab)';
+    }
+    hint.hidden = !msg; hint.textContent = msg; hint.classList.toggle('bad', bad);
+    li.classList.toggle('bad', bad);
+    return !bad;
+  };
+  const create = async () => {
+    const t = input.value.trim();
+    if (!t) { close(); return; }
+    if (!check()) return;
+    const file = scriptFileName(t);
+    close();
+    if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
+    const k = langOf(file);
+    const template = k === 'python' ? PY_TEMPLATE(file)
+      : k === 'blocks' ? (window.ScratchCode ? window.ScratchCode.starterFile(file) : `-- ${file}\n`)
+      : `-- ${file}\n-- Run it in game (Right Shift) or with "Run" here. Reset (End in game) ends all code and undoes its changes.\n\nlocal ps = Services.PlayerService\n\nprint("Hello from " .. script.name)\n\nServices.RunService.Heartbeat:Connect(function()\n  if ps.InGame() then\n    -- runs every tick (20 times a second) until Reset\n  end\nend)\n`;
+    await call(api.writeScript, current.id, file, template);
+    script.dirty = false;
+    await loadScripts();
+    await openScript(file);
+  };
+  input.addEventListener('input', check);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); create(); }
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
   });
-  if (!name) return;
-  const isPy = addonOn.pycode && name.toLowerCase().endsWith('.py');
-  const file = isPy || name.toLowerCase().endsWith('.lua') ? name : name + '.lua';
-  if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
-  const template = isPy ? PY_TEMPLATE(file) : `-- ${file}\n-- Run it in game (Right Shift) or with "Run" here. Reset (End in game) ends all code and undoes its changes.\n\nlocal ps = Services.PlayerService\n\nprint("Hello from " .. script.name)\n\nServices.RunService.Heartbeat:Connect(function()\n  if ps.InGame() then\n    -- runs every tick (20 times a second) until Reset\n  end\nend)\n`;
-  await call(api.writeScript, current.id, file, template);
-  script.dirty = false;
-  await loadScripts();
-  await openScript(file);
+  input.addEventListener('blur', () => setTimeout(() => { if (!done) { if (input.value.trim() && check()) create(); else close(); } }, 120));
 };
 
 // ---- PyCode and ScratchCode in the Scripts tab
@@ -689,11 +742,11 @@ function refreshScriptTools() {
 
 $('newBlockBtn').onclick = async () => {
   const name = await prompt({
-    title: 'New block script', text: 'Name of the block script (ScratchCode). It is saved as name.blocks.lua', value: 'my_blocks', ok: 'Create',
+    title: 'New block script', text: 'Name of the block script (ScratchCode). It is saved as name.mblock', value: 'my_blocks', ok: 'Create',
     validate: v => (/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,40}\/)?[^\\/:*?"<>|.][^\\/:*?"<>|]{0,59}$/.test(v) ? null : 'This file name is not allowed'),
   });
   if (!name) return;
-  const file = name.replace(/(\.blocks)?\.lua$/i, '') + '.blocks.lua';
+  const file = name.replace(/\.(blocks\.lua|mblock|block)$/i, '') + '.mblock';
   if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
   await call(api.writeScript, current.id, file, window.ScratchCode.starterFile(file));
   script.dirty = false;
@@ -702,11 +755,14 @@ $('newBlockBtn').onclick = async () => {
 };
 
 // ---- language switch (top right of the editor): mBlock / mLua / mPy. Picking another language translates the script.
-const LANG_EXT = { blocks: '.blocks.lua', lua: '.lua', python: '.py' };
+const LANG_EXT = { blocks: '.block', lua: '.lua', python: '.py' };
+const M_EXT = { blocks: '.mblock', lua: '.mlua', python: '.mpy' };
+// every script extension, longest first: the language and the "m" family (.mlua, .mpy, .mblock)
+const SCRIPT_EXT = /\.(blocks\.lua|mblock|block|mlua|lua|mpy|py)$/i;
 const LANG_NAME = { blocks: 'blocks', lua: 'Lua', python: 'Python' };
 function langOf(name) {
-  if (/\.blocks\.lua$/i.test(name || '')) return 'blocks';
-  if (/\.py$/i.test(name || '')) return 'python';
+  if (/\.(blocks\.lua|mblock|block)$/i.test(name || '')) return 'blocks';
+  if (/\.m?py$/i.test(name || '')) return 'python';
   return 'lua';
 }
 function updateLangSwitch() {
@@ -755,8 +811,8 @@ async function switchLanguage(to) {
     toast(`Could not translate to ${LANG_NAME[to]}: ${msg}. Fix it first, nothing was changed`, true);
     return;
   }
-  const base = script.name.replace(/(\.blocks)?\.lua$|\.py$/i, '');
-  const file = base + LANG_EXT[to];
+  const base = script.name.replace(SCRIPT_EXT, '');
+  const file = base + (/\.m(lua|py|block)$/i.test(script.name) ? M_EXT : LANG_EXT)[to];
   if (scriptFiles.some(f => f.name === file) && !(await confirmBox('Replace file', `${file} already exists. Replace it with the translated script?`, 'Replace'))) {
     if (to === 'blocks') { setBlockMode(Boolean(script.blocks)); if (script.blocks) await openScript(script.name); }
     return;

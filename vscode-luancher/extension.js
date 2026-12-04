@@ -28,9 +28,9 @@ async function translateFile(context, to) {
   const ed = vscode.window.activeTextEditor;
   if (!ed) return;
   const doc = ed.document;
-  const from = doc.languageId === 'python' || /\.py$/i.test(doc.fileName) ? 'python' : 'lua';
+  const from = doc.languageId === 'python' || doc.languageId === 'mpy' || /\.m?py$/i.test(doc.fileName) ? 'python' : 'lua';
   if (from === to) return;
-  if (/\.blocks\.lua$/i.test(doc.fileName) && to === 'lua') return;
+  if (/\.(blocks\.lua|mblock|block)$/i.test(doc.fileName)) return;
   let out;
   try {
     const T = getTranslator(context);
@@ -41,12 +41,13 @@ async function translateFile(context, to) {
     return;
   }
   if (doc.isUntitled) {
-    const nd = await vscode.workspace.openTextDocument({ language: to, content: out });
+    const nd = await vscode.workspace.openTextDocument({ language: to === 'python' ? 'mpy' : 'mlua', content: out });
     await vscode.window.showTextDocument(nd, vscode.ViewColumn.Beside);
     return;
   }
-  const base = doc.fileName.replace(/(\.blocks)?\.lua$|\.py$/i, '');
-  const file = base + (to === 'python' ? '.py' : '.lua');
+  const base = doc.fileName.replace(/(\.blocks)?\.lua$|\.m?py$|\.mlua$/i, '');
+  const m = /\.m(lua|py)$/i.test(doc.fileName);
+  const file = base + (to === 'python' ? (m ? '.mpy' : '.py') : (m ? '.mlua' : '.lua'));
   if (fs.existsSync(file)) {
     const pick = await vscode.window.showWarningMessage(`${path.basename(file)} already exists. Replace it?`, { modal: true }, 'Replace');
     if (pick !== 'Replace') return;
@@ -61,6 +62,7 @@ let output;
 let status;
 let execItem;
 let resetItem;
+let saveItem;
 let logTimer = null;
 let logSince = 0;
 let lastBridge = null;
@@ -144,10 +146,28 @@ function needBridge(file) {
 }
 
 // ---------------------------------------------------------------- commands
-async function runFile() {
-  const ed = vscode.window.activeTextEditor;
-  if (!ed) return;
-  const doc = ed.document;
+const isPy = doc => doc.languageId === 'python' || doc.languageId === 'mpy' || /\.m?py$/i.test(doc.fileName);
+
+/** The script's name in the game (path inside the instance's scripts folder), or null for a file elsewhere. */
+function scriptName(file, b) {
+  if (!file || !b) return null;
+  const rel = path.relative(path.join(b.dir, 'scripts'), file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join('/');
+}
+
+async function runFile(uri) {
+  let doc;
+  if (uri instanceof vscode.Uri) doc = await vscode.workspace.openTextDocument(uri);
+  else {
+    const ed = vscode.window.activeTextEditor;
+    if (ed) doc = ed.document;
+    else {
+      const tab = vscode.window.tabGroups && vscode.window.tabGroups.activeTabGroup.activeTab;
+      if (tab && tab.input && tab.input.uri) doc = await vscode.workspace.openTextDocument(tab.input.uri);
+    }
+  }
+  if (!doc) return;
   const b = needBridge(doc.fileName);
   if (!b) return;
   if (doc.isDirty) await doc.save();
@@ -163,7 +183,7 @@ async function runFile() {
       vscode.window.setStatusBarMessage('Luancher: ' + name + ' is running in game', 3000);
     } else {
       // A file outside the instance: run its text in the console state (like the F9 console).
-      const code = doc.languageId === 'python' ? getTranslator(extContext).pyToLua(doc.getText()) : doc.getText();
+      const code = isPy(doc) ? getTranslator(extContext).pyToLua(doc.getText()) : doc.getText();
       await request(b, 'POST', '/eval', { code });
       vscode.window.setStatusBarMessage('Luancher: code sent to the game console', 3000);
     }
@@ -175,7 +195,7 @@ async function runSelection() {
   if (!ed) return;
   let code = ed.selection.isEmpty ? ed.document.lineAt(ed.selection.active.line).text : ed.document.getText(ed.selection);
   // the game console runs Lua: Python is translated first
-  if (ed.document.languageId === 'python') {
+  if (isPy(ed.document)) {
     try { code = getTranslator(extContext).pyToLua(code); } catch (e) { vscode.window.showErrorMessage('Luancher: ' + (e.message || e)); return; }
   }
   const b = needBridge(ed.document.fileName);
@@ -255,7 +275,7 @@ function exampleFor(c) {
 
 // ---------------------------------------------------------------- diagnostics: unknown services and functions
 function lint(doc) {
-  if ((doc.languageId !== 'lua' && !(doc.languageId === 'python' && /[\\/]scripts[\\/]/.test(doc.fileName))) || !completions.length) return;
+  if ((!['lua', 'mlua', 'mblock', 'mpy'].includes(doc.languageId) && !(doc.languageId === 'python' && /[\\/]scripts[\\/]/.test(doc.fileName))) || !completions.length) return;
   if (!vscode.workspace.getConfiguration('luancher').get('diagnostics', true)) { diagnostics.delete(doc.uri); return; }
   const keys = new Set(completions.map(c => c.key.toLowerCase()));
   const out = [];
@@ -316,7 +336,7 @@ class ScriptsProvider {
     return list.map(s => {
       const i = new vscode.TreeItem(s.name);
       i.description = s.running ? 'running' + (s.executions > 1 ? ' x' + s.executions : '') : '';
-      i.iconPath = new vscode.ThemeIcon(s.running ? 'debug-start' : 'file-code', s.running ? new vscode.ThemeColor('charts.green') : undefined);
+      if (s.running) i.iconPath = new vscode.ThemeIcon('debug-start', new vscode.ThemeColor('charts.green'));
       i.contextValue = 'luancherScript';
       i.scriptName = s.name;
       i.resourceUri = vscode.Uri.file(path.join(b.dir, 'scripts', s.name));
@@ -348,24 +368,48 @@ async function evalPrompt() {
   try { await request(b, 'POST', '/eval', { code }); } catch (e) { vscode.window.showErrorMessage('Luancher: ' + e.message); }
 }
 
-async function newScript() {
-  const b = findBridge(vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName);
-  let dir = b && path.join(b.dir, 'scripts');
-  if (!dir) {
-    let ids = [];
-    try { ids = fs.readdirSync(instancesRoot()).filter(id => fs.existsSync(path.join(instancesRoot(), id, 'scripts'))); } catch { /* none */ }
-    if (!ids.length) { vscode.window.showWarningMessage('Luancher: no instances found'); return; }
-    const pick = ids.length === 1 ? ids[0] : await vscode.window.showQuickPick(ids, { placeHolder: 'Instance for the new script' });
-    if (!pick) return;
-    dir = path.join(instancesRoot(), pick, 'scripts');
+/** The scripts folder of the running instance, or of an instance the user picks. */
+async function scriptsDir() {
+  const ed = vscode.window.activeTextEditor;
+  const b = findBridge(ed && ed.document.fileName);
+  if (b) return path.join(b.dir, 'scripts');
+  const own = ed && instanceOfFile(ed.document.fileName);
+  if (own) return path.join(own, 'scripts');
+  let ids = [];
+  try { ids = fs.readdirSync(instancesRoot()).filter(id => fs.existsSync(path.join(instancesRoot(), id, 'scripts'))); } catch { /* none */ }
+  if (!ids.length) { vscode.window.showWarningMessage('Luancher: no instances found in ' + instancesRoot()); return null; }
+  const pick = ids.length === 1 ? ids[0] : await vscode.window.showQuickPick(ids, { placeHolder: 'Instance for the new script' });
+  return pick ? path.join(instancesRoot(), pick, 'scripts') : null;
+}
+
+async function debugFile() {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed) return;
+  if (ed.document.isDirty) await ed.document.save();
+  vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(ed.document.uri), {
+    type: 'luancher', request: 'launch', name: 'Run in Minecraft', program: ed.document.fileName,
+  });
+}
+
+// Lua -> blocks: a .mblock file next to it with the same Lua; the block editor offers to make blocks from it.
+async function toBlocks() {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed) return;
+  const doc = ed.document;
+  const file = doc.fileName.replace(/\.m?lua$/i, '') + '.mblock';
+  if (fs.existsSync(file)) {
+    const pick = await vscode.window.showWarningMessage(`${path.basename(file)} already exists. Replace it?`, { modal: true }, 'Replace');
+    if (pick !== 'Replace') return;
   }
-  const name = await vscode.window.showInputBox({ prompt: 'Name of the new script', value: 'my_script.lua' });
-  if (!name) return;
-  const file = path.join(dir, name.endsWith('.lua') ? name : name + '.lua');
-  if (!fs.existsSync(file)) fs.writeFileSync(file, '-- ' + path.basename(file) + '\nlocal Players = Services.PlayerService\n\nprint("Hello from " .. Players.GetName())\n');
-  const doc = await vscode.workspace.openTextDocument(file);
-  vscode.window.showTextDocument(doc);
-  scriptsTree.refresh();
+  fs.writeFileSync(file, doc.getText(), 'utf8');
+  await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), 'luancher.blocks');
+}
+
+async function evalCode(code) {
+  const b = needBridge(vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName);
+  if (!b) return;
+  showLog(false);
+  try { await request(b, 'POST', '/eval', { code }); } catch (e) { vscode.window.showErrorMessage('Luancher: ' + e.message); }
 }
 
 // What the script's variables are: `local ps = Services.PlayerService` makes `ps.` complete like
@@ -551,7 +595,8 @@ function activate(context) {
     vscode.commands.registerCommand('luancher.refreshScripts', () => scriptsTree.refresh()),
     vscode.commands.registerCommand('luancher.runScript', runScriptByName),
     vscode.commands.registerCommand('luancher.evalPrompt', evalPrompt),
-    vscode.commands.registerCommand('luancher.newScript', newScript),
+    vscode.commands.registerCommand('luancher.debugFile', debugFile),
+    vscode.commands.registerCommand('luancher.toBlocks', toBlocks),
     vscode.workspace.onDidOpenTextDocument(lint),
     vscode.workspace.onDidChangeTextDocument(e => lintSoon(e.document)),
     vscode.workspace.onDidCloseTextDocument(d => diagnostics.delete(d.uri)),
@@ -571,13 +616,28 @@ function activate(context) {
     vscode.commands.registerCommand('luancher.toPython', () => translateFile(context, 'python')),
     vscode.commands.registerCommand('luancher.toLua', () => translateFile(context, 'lua')),
   );
+  saveItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
+  saveItem.text = '$(sync) Run on save';
+  saveItem.tooltip = 'Scripts run in the game every time you save them. Click to turn it off.';
+  saveItem.command = 'luancher.toggleRunOnSave';
+  const showSave = () => vscode.workspace.getConfiguration('luancher').get('runOnSave') ? saveItem.show() : saveItem.hide();
+  showSave();
+  context.subscriptions.push(saveItem, vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('luancher.runOnSave')) showSave(); }));
+
+  require('./features').register(context, {
+    instanceOfFile, scriptsDir, evalCode, runUri: uri => runFile(uri), refreshTree: () => scriptsTree.refresh(),
+  });
+  require('./debugger').register(context, { findBridge, request, scriptName });
+  require('./blocks').register(context, { runFile, resetGame });
+
   logTimer = setInterval(tick, 1000);
   context.subscriptions.push({ dispose: () => clearInterval(logTimer) });
   tick();
 }
 
-// Lua files everywhere; Python only inside a Luancher instance's scripts folder (other Python projects stay untouched).
-const LANGS = [{ language: 'lua' }, { language: 'python', pattern: '**/scripts/**/*.py' }];
+// Lua and mLua / mPy / mBlock files everywhere; plain Python only inside a Luancher instance's scripts folder (other Python projects stay untouched).
+const LANGS = [{ language: 'lua' }, { language: 'mlua' }, { language: 'mblock' }, { language: 'mpy' },
+  { language: 'python', pattern: '**/scripts/**/*.py' }];
 
 function deactivate() {}
 

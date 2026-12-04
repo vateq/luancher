@@ -1,8 +1,8 @@
 {
   "name": "luancher-lua",
   "displayName": "Luancher Lua",
-  "description": "Write Luancher Lua and Python (PyCode) scripts with completions, hovers with examples, signatures and API checks, see and run the instance's scripts from the side bar, and run code in Minecraft from VS Code. Translate scripts between Lua and Python.",
-  "version": "1.3.1",
+  "description": "Write Luancher scripts for Minecraft in mLua, mPy and mBlock: completions, hovers with examples, a block editor, a debugger with breakpoints and variables, colour pickers, go to require, an outline, CodeLens and run on save, and run code in the game from VS Code.",
+  "version": "2.0.0",
   "publisher": "luancher",
   "license": "MIT",
   "repository": {
@@ -15,165 +15,181 @@
   "categories": [
     "Programming Languages",
     "Snippets",
+    "Debuggers",
     "Other"
   ],
+  "keywords": ["minecraft", "lua", "luancher", "mlua", "blockly"],
   "icon": "icon.png",
   "main": "./extension.js",
   "activationEvents": [
     "onLanguage:lua",
     "onLanguage:python",
     "onStartupFinished",
-    "onView:luancherScripts"
+    "onView:luancherScripts",
+    "onDebugResolve:luancher",
+    "onDebugDynamicConfigurations:luancher"
   ],
   "contributes": {
-    "commands": [
+    "languages": [
       {
-        "command": "luancher.runFile",
-        "title": "Execute file in game",
-        "category": "Luancher",
-        "icon": "$(play)"
+        "id": "mlua",
+        "aliases": ["mLua", "Luancher Lua"],
+        "extensions": [".mlua"],
+        "configuration": "./languages/lua.json",
+        "icon": { "light": "./icons/mlua.svg", "dark": "./icons/mlua.svg" }
       },
       {
-        "command": "luancher.runSelection",
-        "title": "Run selection in game",
-        "category": "Luancher"
+        "id": "mpy",
+        "aliases": ["mPy", "Luancher Python"],
+        "extensions": [".mpy"],
+        "configuration": "./languages/python.json",
+        "icon": { "light": "./icons/mpy.svg", "dark": "./icons/mpy.svg" }
       },
       {
-        "command": "luancher.resetGame",
-        "title": "Reset (end all running code, undo its game changes)",
-        "category": "Luancher",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "luancher.showLog",
-        "title": "Show game Lua log",
-        "category": "Luancher"
-      },
-      {
-        "command": "luancher.pickInstance",
-        "title": "Choose instance",
-        "category": "Luancher"
-      },
-      {
-        "command": "luancher.openDocs",
-        "title": "Open API reference",
-        "category": "Luancher"
-      },
-      {
-        "command": "luancher.openGuide",
-        "title": "Open the Luancher guide",
-        "category": "Luancher"
-      },
-      {
-        "command": "luancher.refreshScripts",
-        "title": "Refresh",
-        "category": "Luancher",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "luancher.runScript",
-        "title": "Run in game",
-        "category": "Luancher",
-        "icon": "$(play)"
-      },
-      {
-        "command": "luancher.evalPrompt",
-        "title": "Run a line of Lua in game",
-        "category": "Luancher",
-        "icon": "$(terminal)"
-      },
-      {
-        "command": "luancher.newScript",
-        "title": "New script",
-        "category": "Luancher",
-        "icon": "$(new-file)"
-      },
-      {
-        "command": "luancher.toPython",
-        "title": "Translate this script to Python (PyCode)",
-        "category": "Luancher"
-      },
-      {
-        "command": "luancher.toLua",
-        "title": "Translate this script to Lua",
-        "category": "Luancher"
+        "id": "mblock",
+        "aliases": ["mBlock", "Luancher blocks"],
+        "extensions": [".mblock", ".block"],
+        "filenamePatterns": ["*.blocks.lua"],
+        "configuration": "./languages/lua.json",
+        "icon": { "light": "./icons/mblock.svg", "dark": "./icons/mblock.svg" }
       }
+    ],
+    "grammars": [
+      { "language": "mlua", "scopeName": "source.mlua", "path": "./syntaxes/mlua.tmLanguage.json", "embeddedLanguages": { "source.lua": "lua" } },
+      { "language": "mpy", "scopeName": "source.mpy", "path": "./syntaxes/mpy.tmLanguage.json", "embeddedLanguages": { "source.python": "python" } },
+      { "language": "mblock", "scopeName": "source.mblock", "path": "./syntaxes/mblock.tmLanguage.json" },
+      {
+        "injectTo": ["source.lua", "source.mlua", "source.mblock"],
+        "scopeName": "luancher.injection",
+        "path": "./syntaxes/luancher.injection.json"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "luancher.blocks",
+        "displayName": "Luancher block editor",
+        "selector": [
+          { "filenamePattern": "*.mblock" },
+          { "filenamePattern": "*.block" },
+          { "filenamePattern": "*.blocks.lua" }
+        ],
+        "priority": "default"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "luancher",
+        "label": "Luancher (Minecraft)",
+        "languages": ["lua", "mlua"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "The script to run in the game (a file in the instance's scripts folder).", "default": "${file}" },
+              "resetOnStop": { "type": "boolean", "description": "Stopping the debugger also ends the script and undoes its game changes (like Reset).", "default": true }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "luancher", "request": "launch", "name": "Run in Minecraft", "program": "${file}" }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Luancher: Run in Minecraft",
+            "description": "Run the open script in the game with breakpoints",
+            "body": { "type": "luancher", "request": "launch", "name": "Run in Minecraft", "program": "^\"\\${file}\"" }
+          }
+        ]
+      }
+    ],
+    "breakpoints": [
+      { "language": "lua" },
+      { "language": "mlua" }
+    ],
+    "commands": [
+      { "command": "luancher.runFile", "title": "Execute file in game", "category": "Luancher", "icon": "$(play)" },
+      { "command": "luancher.debugFile", "title": "Debug file in game (breakpoints)", "category": "Luancher", "icon": "$(debug-alt)" },
+      { "command": "luancher.runSelection", "title": "Run selection in game", "category": "Luancher" },
+      { "command": "luancher.resetGame", "title": "Reset (end all running code, undo its game changes)", "category": "Luancher", "icon": "$(discard)" },
+      { "command": "luancher.showLog", "title": "Show game Lua log", "category": "Luancher" },
+      { "command": "luancher.pickInstance", "title": "Choose instance", "category": "Luancher" },
+      { "command": "luancher.openDocs", "title": "Open API reference", "category": "Luancher" },
+      { "command": "luancher.openGuide", "title": "Open the Luancher guide", "category": "Luancher" },
+      { "command": "luancher.refreshScripts", "title": "Refresh", "category": "Luancher", "icon": "$(refresh)" },
+      { "command": "luancher.runScript", "title": "Run in game", "category": "Luancher", "icon": "$(play)" },
+      { "command": "luancher.evalPrompt", "title": "Run a line of Lua in game", "category": "Luancher", "icon": "$(terminal)" },
+      { "command": "luancher.newScript", "title": "New script from a template", "category": "Luancher", "icon": "$(new-file)" },
+      { "command": "luancher.openBlocks", "title": "Open in the block editor", "category": "Luancher", "icon": "$(extensions)" },
+      { "command": "luancher.openAsText", "title": "Open as text", "category": "Luancher", "icon": "$(go-to-file)" },
+      { "command": "luancher.toBlocks", "title": "Convert this script to blocks (mBlock)", "category": "Luancher" },
+      { "command": "luancher.toggleRunOnSave", "title": "Toggle run on save", "category": "Luancher" },
+      { "command": "luancher.setLanguage", "title": "Switch between mLua and plain Lua / Python", "category": "Luancher" },
+      { "command": "luancher.toPython", "title": "Translate this script to Python (PyCode)", "category": "Luancher" },
+      { "command": "luancher.toLua", "title": "Translate this script to Lua", "category": "Luancher" }
     ],
     "keybindings": [
       {
         "command": "luancher.runFile",
         "key": "f5",
-        "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/) && !inDebugMode"
+        "when": "(editorLangId == mlua || editorLangId == mpy || editorLangId == mblock || editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/) && !inDebugMode"
+      },
+      {
+        "command": "luancher.debugFile",
+        "key": "ctrl+f5",
+        "when": "(editorLangId == mlua || editorLangId == lua) && !inDebugMode"
       },
       {
         "command": "luancher.runSelection",
         "key": "ctrl+enter",
-        "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/) && editorHasSelection"
+        "when": "(editorLangId == mlua || editorLangId == mpy || editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/) && editorHasSelection"
       }
     ],
     "menus": {
       "editor/title": [
         {
           "command": "luancher.runFile",
-          "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/)",
-          "group": "navigation"
-        },
-        {
-          "command": "luancher.resetGame",
-          "when": "(editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/)",
-          "group": "navigation"
-        }
-      ],
-      "view/title": [
-        {
-          "command": "luancher.newScript",
-          "when": "view == luancherScripts",
+          "when": "editorLangId == mlua || editorLangId == mpy || editorLangId == mblock || editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/",
           "group": "navigation@1"
         },
         {
-          "command": "luancher.evalPrompt",
-          "when": "view == luancherScripts",
+          "command": "luancher.debugFile",
+          "when": "editorLangId == mlua || editorLangId == lua",
           "group": "navigation@2"
         },
         {
           "command": "luancher.resetGame",
-          "when": "view == luancherScripts",
+          "when": "editorLangId == mlua || editorLangId == mpy || editorLangId == mblock || editorLangId == lua || editorLangId == python && resourcePath =~ /[\\\\/]scripts[\\\\/]/",
           "group": "navigation@3"
         },
         {
-          "command": "luancher.refreshScripts",
-          "when": "view == luancherScripts",
+          "command": "luancher.openBlocks",
+          "when": "editorLangId == mblock",
           "group": "navigation@4"
         }
       ],
+      "view/title": [
+        { "command": "luancher.newScript", "when": "view == luancherScripts", "group": "navigation@1" },
+        { "command": "luancher.evalPrompt", "when": "view == luancherScripts", "group": "navigation@2" },
+        { "command": "luancher.resetGame", "when": "view == luancherScripts", "group": "navigation@3" },
+        { "command": "luancher.refreshScripts", "when": "view == luancherScripts", "group": "navigation@4" }
+      ],
       "view/item/context": [
-        {
-          "command": "luancher.runScript",
-          "when": "view == luancherScripts && viewItem == luancherScript",
-          "group": "inline"
-        }
+        { "command": "luancher.runScript", "when": "view == luancherScripts && viewItem == luancherScript", "group": "inline" }
       ],
       "editor/context": [
-        {
-          "command": "luancher.toPython",
-          "when": "editorLangId == lua",
-          "group": "luancher@1"
-        },
-        {
-          "command": "luancher.toLua",
-          "when": "editorLangId == python",
-          "group": "luancher@2"
-        }
+        { "command": "luancher.toPython", "when": "editorLangId == lua || editorLangId == mlua", "group": "luancher@1" },
+        { "command": "luancher.toLua", "when": "editorLangId == python || editorLangId == mpy", "group": "luancher@2" },
+        { "command": "luancher.toBlocks", "when": "editorLangId == lua || editorLangId == mlua", "group": "luancher@3" },
+        { "command": "luancher.setLanguage", "when": "editorLangId == lua || editorLangId == mlua || editorLangId == python || editorLangId == mpy", "group": "luancher@4" }
+      ],
+      "explorer/context": [
+        { "command": "luancher.openBlocks", "when": "resourceExtname == .mblock || resourceExtname == .block || resourceFilename =~ /\\.blocks\\.lua$/", "group": "navigation@9" }
       ],
       "commandPalette": [
-        {
-          "command": "luancher.toPython",
-          "when": "editorLangId == lua"
-        },
-        {
-          "command": "luancher.toLua",
-          "when": "editorLangId == python"
-        }
+        { "command": "luancher.toPython", "when": "editorLangId == lua || editorLangId == mlua" },
+        { "command": "luancher.toLua", "when": "editorLangId == python || editorLangId == mpy" },
+        { "command": "luancher.toBlocks", "when": "editorLangId == lua || editorLangId == mlua" },
+        { "command": "luancher.runScript", "when": "false" }
       ]
     },
     "configuration": {
@@ -193,37 +209,43 @@
           "type": "boolean",
           "default": true,
           "description": "Underline Services.X / Enum.X names that are not in the Luancher API."
+        },
+        "luancher.detectLanguage": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open .lua and .py files that use the Luancher API (Services, Enum, Luancher libraries) or live in an instance's scripts folder as mLua / mPy."
+        },
+        "luancher.runOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run a script in the game every time you save it (while the game runs)."
+        },
+        "luancher.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Run / Debug / Reset (and Open blocks) at the top of scripts."
+        },
+        "luancher.colorPicker": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show colour squares and a colour picker on Color3.fromRGB / Color3.new / Color3.fromHex."
         }
       }
     },
-    "grammars": [
-      {
-        "injectTo": [
-          "source.lua"
-        ],
-        "scopeName": "luancher.injection",
-        "path": "./syntaxes/luancher.injection.json"
-      }
-    ],
     "configurationDefaults": {
-      "[lua]": {
-        "editor.semanticHighlighting.enabled": true
-      }
+      "[lua]": { "editor.semanticHighlighting.enabled": true },
+      "[mlua]": { "editor.semanticHighlighting.enabled": true, "editor.tabSize": 2, "editor.insertSpaces": true },
+      "[mpy]": { "editor.tabSize": 4, "editor.insertSpaces": true }
     },
     "views": {
       "explorer": [
-        {
-          "id": "luancherScripts",
-          "name": "Luancher scripts",
-          "icon": "icon.png"
-        }
+        { "id": "luancherScripts", "name": "Luancher scripts", "icon": "icon.png" }
       ]
     },
     "snippets": [
-      {
-        "language": "lua",
-        "path": "./snippets/luancher.json"
-      }
+      { "language": "lua", "path": "./snippets/luancher.json" },
+      { "language": "mlua", "path": "./snippets/luancher.json" },
+      { "language": "mpy", "path": "./snippets/luancher-py.json" }
     ]
   }
 }

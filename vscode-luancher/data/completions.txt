@@ -635,6 +635,7 @@ Services.InventoryService.SelectSlot|(slot) Select slot.
 Services.InventoryService.GetSelectedSlot|() Returns the selected slot.
 Services.InventoryService.EquipItem|(q, hotbarSlot) finds an item, moves it to the hotbar if needed and selects it.
 Services.InventoryService.SlotClick|(slot, clickType) InventoryService.SlotClick(slot, clickType?): clicks a slot of the open menu (chest, furnace, your inventory...). clickType: Enum.InventoryClickType.M1 (default), M2, ShiftM1, ShiftM2, Middle, Drop, DropAll, DoubleClick, Key1-Key9 (swap with that hotbar slot), Offhand; or its name as a string ("ShiftM1"). slot -1 = outside the window.
+Services.InventoryService.GetDamagedItems|(percent) InventoryService.GetDamagedItems(percent?): every item at or under percent durability (default 100 = any wear), the most worn first. Armor and the offhand count too.
 Services.ItemService|service
 Services.ItemService.WriteBook|(pages, title?) writes the book and quill in your hand ({"page 1", "page 2", ...}, up to 100 pages of 1024 characters). With a title (up to 32 characters) the book is signed. Returns the number of pages.
 Services.ItemService.GetItem|(slot) Returns the item.
@@ -666,6 +667,7 @@ Services.ItemService.GetNbtTable|(item) GetNbtTable(item?): the same as GetNbt(i
 Services.ItemService.SetNbt|(item, nbt) SetNbt(item, nbt): replaces the item in that slot (text or table, like GetNbt gives). Creative mode only. Returns true, or false and why. Example: change the name with components = {["minecraft:custom_name"] = "Hi"}.
 Services.ItemService.ToSnbt|(t) ToSnbt(table): a table as SNBT text. IsValidNbt(text): true when it is a valid item (id, count), else false, error.
 Services.ItemService.IsValidNbt|(text) 
+Services.ItemService.GetDurability|(slot) ItemService.GetDurability(slot?): left, max, percent of the item in a slot (the held item when nil).
 Services.JavaService|service
 Services.JavaService.ExecuteJavaCode|(code, ...) compiles (once) and runs the code now. Extra arguments arrive in args[0], args[1]...
 Services.JavaService.Compile|(code) returns a Lua function that runs the compiled code: local f = Compile(src); f(1, 2)

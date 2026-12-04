@@ -4,7 +4,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 
-const USER_AGENT = 'Luancher/0.5.3';
+const USER_AGENT = 'Luancher/0.6.0';
 
 async function fetchWithRetry(url, options = {}, attempts = 4) {
   let lastError;

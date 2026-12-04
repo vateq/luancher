@@ -1,0 +1,63 @@
+{
+  "Luancher script (Python)": {
+    "prefix": "lscript",
+    "description": "A new PyCode script",
+    "body": [
+      "# ${TM_FILENAME}",
+      "ps = Services.PlayerService",
+      "",
+      "$0"
+    ]
+  },
+  "Every tick": {
+    "prefix": "ltick",
+    "description": "Code that runs every tick",
+    "body": [
+      "def on_tick(dt, n):",
+      "    if not Services.PlayerService.InGame():",
+      "        return",
+      "    $0",
+      "",
+      "Services.RunService.Heartbeat.Connect(on_tick)"
+    ]
+  },
+  "Key bind": {
+    "prefix": "lbind",
+    "description": "A key bind",
+    "body": [
+      "def pressed():",
+      "    $0",
+      "",
+      "Services.BindService.CreateBind(bind=Enum.KeyCode.${1:R}, bindstart=pressed)"
+    ]
+  },
+  "Chat command": {
+    "prefix": "lcommand",
+    "description": "A /command",
+    "body": [
+      "def ${1:hello}(args, raw):",
+      "    ${0:Services.ChatService.Show(\"Hello!\")}",
+      "",
+      "Services.ChatService.CreateCommand(\"${1:hello}\", ${1:hello}, \"${2:Says hello}\")"
+    ]
+  },
+  "Connect an event": {
+    "prefix": "lconnect",
+    "description": "EventService.On...",
+    "body": [
+      "def handler(data, event):",
+      "    $0",
+      "",
+      "Services.EventService.On${1|Attack,Break,Place,Click,Chat,Damage,Death|}.Connect(handler)"
+    ]
+  },
+  "Loop": {
+    "prefix": "lloop",
+    "description": "A loop with wait",
+    "body": [
+      "while True:",
+      "    $0",
+      "    wait(${1:0.05})"
+    ]
+  }
+}

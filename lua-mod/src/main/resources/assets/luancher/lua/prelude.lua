@@ -527,7 +527,7 @@ local function dispatch(event, a, b, c, d, ...)
 end
 
 -- PyCode: a .py script arrives already translated to Lua; its first line takes the runtime helpers from here
-if not IS_CONSOLE and NAME:lower():sub(-3) == ".py" then
+if not IS_CONSOLE and (NAME:lower():sub(-3) == ".py" or NAME:lower():sub(-4) == ".mpy") then
   local fn, err = rawloadstring(native.resource("pyrt"), "=pyrt.lua")
   if not fn then rawerror(err, 0) end
   local rt = fn()

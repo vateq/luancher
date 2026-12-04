@@ -1,0 +1,5 @@
+{
+  "name": "mBlock",
+  "scopeName": "source.mblock",
+  "patterns": [{ "include": "source.lua" }]
+}

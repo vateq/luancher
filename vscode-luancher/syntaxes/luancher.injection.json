@@ -1,21 +1,39 @@
 {
   "scopeName": "luancher.injection",
-  "injectionSelector": "L:source.lua -comment -string",
+  "injectionSelector": "L:source.lua -comment -string, L:source.mlua -comment -string, L:source.mblock -comment -string",
   "patterns": [
-    { "include": "#enum" },
-    { "include": "#roots" },
-    { "include": "#services" },
-    { "include": "#types" },
-    { "include": "#globals" },
-    { "include": "#methods" }
+    {
+      "include": "#enum"
+    },
+    {
+      "include": "#roots"
+    },
+    {
+      "include": "#services"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#globals"
+    },
+    {
+      "include": "#methods"
+    }
   ],
   "repository": {
     "enum": {
       "match": "\\b(Enum)\\s*\\.\\s*([A-Za-z_]\\w*)(?:\\s*\\.\\s*([A-Za-z_]\\w*))?",
       "captures": {
-        "1": { "name": "support.class.luancher.enum" },
-        "2": { "name": "entity.name.type.enum.luancher" },
-        "3": { "name": "variable.other.enummember.luancher constant.other.enum.luancher" }
+        "1": {
+          "name": "support.class.luancher.enum"
+        },
+        "2": {
+          "name": "entity.name.type.enum.luancher"
+        },
+        "3": {
+          "name": "variable.other.enummember.luancher constant.other.enum.luancher"
+        }
       }
     },
     "roots": {
@@ -36,7 +54,11 @@
     },
     "methods": {
       "match": "(?<=[.:])\\s*([A-Z]\\w*)(?=\\s*[(\"'{])",
-      "captures": { "1": { "name": "entity.name.function.luancher" } }
+      "captures": {
+        "1": {
+          "name": "entity.name.function.luancher"
+        }
+      }
     }
   }
 }

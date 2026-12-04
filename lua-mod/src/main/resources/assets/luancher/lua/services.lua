@@ -4240,6 +4240,37 @@ I.extend(Services.InventoryService, {
 
 -- item:Drop(all?), item:Equip(hotbar?), item:MoveTo(slot, count?), item:CountAll() (same kind in the whole inventory),
 -- item:IsArmor(), item:IsFood(), item:IsTool(), item:IsWeapon() (item.IsBlock is a field).
+
+-- Durability: item.Durability (uses left), item.MaxDurability, item.Damage and item.DurabilityPercent are fields.
+-- item:GetDurability() -> left, max, percent (nil for items that do not wear out or are unbreakable).
+-- item:IsDamageable(), item:IsLowDurability(percent?) (default 10 %).
+ItemMT.__index.IsDamageable = function(it) return (it.MaxDurability or 0) > 0 and not it.Unbreakable end
+ItemMT.__index.GetDurability = function(it)
+  if not ItemMT.__index.IsDamageable(it) then return nil end
+  local left = it.Durability or it.MaxDurability
+  return left, it.MaxDurability, left * 100 / it.MaxDurability
+end
+ItemMT.__index.IsLowDurability = function(it, percent)
+  local _, _, p = ItemMT.__index.GetDurability(it)
+  return p ~= nil and p <= (percent or 10)
+end
+-- ItemService.GetDurability(slot?): left, max, percent of the item in a slot (the held item when nil).
+Services.ItemService.GetDurability = function(slot)
+  local it = slot == nil and Services.ItemService.GetHeldItem() or Services.ItemService.GetItem(slot)
+  if not it or it.Empty then return nil end
+  return it:GetDurability()
+end
+-- InventoryService.GetDamagedItems(percent?): every item at or under percent durability (default 100 = any wear),
+-- the most worn first. Armor and the offhand count too.
+Services.InventoryService.GetDamagedItems = function(percent)
+  local out = {}
+  for _, it in ipairs(allItems()) do
+    local left, max, p = it:GetDurability()
+    if p and left < max and p <= (percent or 100) then out[#out + 1] = it end
+  end
+  table.sort(out, function(a, b) return a.DurabilityPercent < b.DurabilityPercent end)
+  return out
+end
 ItemMT.__index.Drop = function(it, all) return Services.InventoryService.Drop(it.Slot, all) end
 ItemMT.__index.Equip = function(it, hotbar) return Services.InventoryService.EquipItem(it, hotbar) end
 ItemMT.__index.MoveTo = function(it, slot, count) return Services.InventoryService.MoveItem(it.Slot, slot, count) end

@@ -1,6 +1,31 @@
 # Luancher Lua for VS Code
 
-Write Luancher Lua scripts in VS Code and run them in Minecraft.
+Write Luancher scripts in VS Code and run them in Minecraft: in mLua, mPy or with blocks.
+
+## New in 2.0
+
+* **Languages mLua, mPy and mBlock** (`.mlua`, `.mpy`, `.mblock` / `.block`), each with its own file icon. A `.lua` or
+  `.py` file that uses the Luancher API (`Services.`, `Enum.`, `Color3.new`, a Luancher library) or lives in an
+  instance's `scripts` folder opens as mLua / mPy by itself (setting `luancher.detectLanguage`). The language badge in
+  the status bar and the editor's right click menu switch between mLua and plain Lua / Python.
+* **Block editor**: `.mblock`, `.block` and `.blocks.lua` files open as blocks, the same ScratchCode blocks as in the
+  launcher and in the game. Drag blocks from the categories, **Tidy up**, **Show Lua**, **Run**, **Open as text**.
+  Undo, Ctrl+S and the unsaved dot work like in a text file. Right click a Lua script, **Convert this script to blocks**.
+* **Debugger**: click left of a line number for a breakpoint, press **Ctrl+F5** (or Run and Debug, "Run in
+  Minecraft"). When the script stops, VS Code shows the line, the variables (locals, upvalues, globals) and the call
+  stack; Continue, Step Over / Into and Stop work. Stop also ends the script and undoes its changes (`resetOnStop`).
+* **CodeLens** Run / Debug / Reset above every script (`luancher.codeLens`).
+* **Colour picker** on `Color3.fromRGB`, `Color3.new` and `Color3.fromHex`, with a colour square in front of each one.
+* **Go to definition** on `require("name")` (opens `libraries/name.lua` or `.mlua`) and on your own functions and locals.
+* **Outline** and breadcrumbs: functions, modules, services, chat commands, key binds, events and every-tick loops.
+* **Run on save** (`luancher.runOnSave`, or **Luancher: Toggle run on save**; the status bar shows when it is on).
+* **New script from a template**: empty, every tick, toggle with a key, chat command, GUI window (with an image),
+  events, session stats, macro, builder, library module, Python and block scripts. The name box warns when it is taken.
+* **More snippets**: `ltick`, `lcommand`, `ltoggle`, `lwindow`, `limage`, `lnearest`, `lfind`, `lrequire`, `lmodule`,
+  `ldurability`, `lnotify`, `lspawn`, and Python ones for mPy.
+* MLua 1.0.9: `ImageLabel` / `ImageButton` (pictures in your GUI, also `"luancher:logo"`), durability helpers on items
+  (`IsDamageable`, `GetDurability`, `IsLowDurability`, `ItemService.GetDurability`, `InventoryService.GetDamagedItems`)
+  and the libraries `build`, `macro` and `stats`.
 
 ## New in 1.3
 

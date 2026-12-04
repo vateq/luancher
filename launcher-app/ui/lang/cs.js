@@ -18,7 +18,7 @@ I18N.add('cs', 'Čeština', [
   "Reset: ukončit všechen běžící kód a vrátit jeho změny ve hře (End ve hře)", "Reset: kód ukončen, změny ve hře vráceny", "Která hra dostane Spustit a Reset", "Všechny hry",
   /* 80 */ "Jazyk tohoto skriptu. Výběr jiného přeloží kód", "mLua: Lua", "mPy: Python (PyCode)", "mBlock: bloky ScratchCode", "Ukázat Lua, které tyto bloky vytvoří", "Klikni nebo táhni pro posun", "Neuložené změny", "Zahodit", "Běží", "Žádné skripty Lua",
   /* 90 */ "Zatím žádné skripty", "Spusť hru, abys odsud mohl spouštět skripty", "Uloženo. Ve hře: pravý Shift, potom Spustit", "Nejdřív spusť hru, pak jí Spustit pošle skript", "Skript se nepodařilo spustit", "Klikni pro přechod na řádek",
-  "Název souboru: .lua pro Lua, .py pro Python (PyCode). Složku zadej s lomítkem, např. pvp/aura.lua", "Název souboru Lua. Složku zadej s lomítkem, např. pvp/aura.lua", "Název blokového skriptu (ScratchCode). Uloží se jako nazev.blocks.lua", "Vytvořit",
+  "Název souboru: .lua pro Lua, .py pro Python (PyCode). Složku zadej s lomítkem, např. pvp/aura.lua", "Název souboru Lua. Složku zadej s lomítkem, např. pvp/aura.lua", "Název blokového skriptu (ScratchCode). Uloží se jako nazev.mblock", "Vytvořit",
   /* 100 */ "Tento název souboru není povolený", "Zapnout", "Vypnout", "Nahradit soubor", "Nahradit", "Změnit", "Zpět", "Procházet Modrinth", "Nainstalované", "Načíst další",
   /* 110 */ "Hledat mody pro tuto verzi…", "Relevance", "Stažení", "Sledující", "Aktualizováno", "Zapnutý", "Vypnutý", "Odebrat mod", "Odebrat", "Nainstalovat",
   /* 120 */ "Aktualizovat", "Hledám na Modrinthu…", "Nelze se spojit s Modrinthem: ", "Ještě nestaženo", "Zatím žádné mody. Fabric API a mod Lua se přidají po kliknutí na HRÁT.",
@@ -38,11 +38,12 @@ I18N.add('cs', 'Čeština', [
   /* 210 */ "HRAJE JINDE", "NAINSTALOVAT A HRÁT", "používá HRÁT", "Fabric nejnovější", "Samostatná složka hry s vlastními mody, skripty a světy.", "Musí zůstat aspoň jedna instance", "Nejdřív zavři hru", "Taková instance neexistuje", "Neznámá verze Minecraftu", "Probíhá instalace", "Složka není povolená",
   /* 221 */ "Vzhled", "Obnovit vzhled", "Barva motivu", "Druhá barva", "Pozadí", "Vzor", "Síla vzoru", "Velikost vzoru", "Zaoblení rohů", "Velikost launcheru", "Záře", "Animace", "Vzor na kartách", "Vzhled platí pro celý launcher. Barva motivu jde i do hry (menu Luancheru), hned, pokud hra běží.", "Půlnoc", "Grafit", "Námořní", "Les", "Víno", "Černá", "Tónované", "Mřížka", "Plán", "Tečky", "Čáry", "Žádný",
   /* updates */ "Aktualizace", "Zkontrolovat aktualizace", "Aktuální", "Nová verze:", "Vyšla nová verze Luancheru", "Stahuji aktualizaci...",
-  /* debugger */ "Pozastaveno na řádku", "Pokračovat", "Krok", "Zastavit", "Proměnné", "Zásobník volání", "Žádné lokální proměnné", "Pokračovat k další zarážce (F8)", "Provést jeden řádek a znovu zastavit (F10)", "Ukončit tento skript", "Zarážky v tomto skriptu. Kliknutím na číslo řádku ji přidáš nebo odebereš", "Skript je pozastaven na zarážce", "Zobrazit",
+  /* debugger */ "Pozastaveno na řádku", "Pokračovat", "Krok", "Zastavit", "Proměnné", "Zásobník volání", "Žádné lokální proměnné", "Pokračovat k další zarážce (F8)", "Provést jeden řádek a znovu zastavit (F10)", "Ukončit tento skript", "Zarážky v tomto skriptu. Kliknutím na číslo řádku ji přidáš nebo odebereš", "Skript je pozastaven na zarážce", "Zobrazit", "název.lua, .py, .mblock...", "Skripty v Pythonu potřebují doplněk PyCode (karta Doplňky)", "Blokové skripty potřebují doplněk ScratchCode (karta Doplňky)",
 ], [
   "Zahodit změny v $1?", "Skripty Lua potřebují Minecraft $1. Mody z Modrinthu tu fungují dál.", "Lua potřebuje instanci Minecraft $1", "Lua potřebuje Minecraft $1", "Lua potřebuje $1", "Řádek $1: $2",
   "Bloky se nepodařilo otevřít: $1", "Překlad do $1 se nepodařil: $2. Nejdřív to oprav, nic se nezměnilo", "Přeložit do $1?", "Přeloženo do $1: $2. Starý $3 je v koši", "Zpět na $1", "Přesunout $1 do koše?",
   "Pro Minecraft $1 nebyly nalezeny žádné mody.", "Nainstalováno $1 a $2 závislostí", "Nainstalováno $1", "Doplňky a knihovny fungují v instanci Minecraft $1, kde běží mod Lua.",
   "Odebrat „$1“ ze seznamu? Její soubory (světy, skripty, mody) zůstanou na disku.", "Odebrat $1 z Luancheru? Později ho můžeš přidat znovu.", "Skripty Lua fungují jen v $1. Tato verze dostane Fabric a mody z Modrinthu.",
   "$1 nainstalováno do scripts/libraries", "$1 přesunuto do koše", "Data launcheru: $1", "Hra $1", "Fabric (nejnovější stabilní)",
+  "$1 už existuje: Enter ho otevře",
 ]);

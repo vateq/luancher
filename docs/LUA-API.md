@@ -54,8 +54,13 @@ Part 2 (generated from the source code) lists every service function, object met
 
 ## 1. Scripts, files and the editor
 
-* Every `.lua` file in the instance's `scripts` folder is a separate script with its own Lua state. Sub-folders are allowed
+* Every script file in the instance's `scripts` folder is a separate script with its own Lua state. Sub-folders are allowed
   (`scripts/pvp/aura.lua`, the script's name is then `pvp/aura.lua`).
+* Script files: **`.lua` / `.mlua`** (Lua), **`.py` / `.mpy`** (Python, with the PyCode addon) and **`.block` / `.mblock`**
+  (blocks, with the ScratchCode addon; the older `name.blocks.lua` still works). The `m` names (mLua, mPy, mBlock) mark
+  a file as a Luancher script, so editors such as VS Code know it at once; both spellings run the same.
+  `require("name")` finds `name.lua` and `name.mlua`. Every file has an icon: a planet for Lua, the blue and yellow
+  snake halves for Python and an orange puzzle piece for blocks.
 * Three **system folders** are always there and cannot be renamed, moved or deleted (they have a lock in the file tree):
   * `autorun/`: every script in it runs by itself once when Minecraft starts (in the main menu, before any world).
   * `libraries/`: modules for `require` (section 4). Libraries installed from the launcher go here.
@@ -64,13 +69,15 @@ Part 2 (generated from the source code) lists every service function, object met
   Copy path, Show in Explorer and Delete. A new name may contain a path (`pvp/aura` makes the folder `pvp` and
   `pvp/aura.lua`), `.lua` is added when missing, and a name that is taken becomes `aura (1).lua`, `aura (2).lua` and so on.
   Files and folders can be dragged onto folders.
-* **New script** (`+ File`, **Ctrl+N** or a double click on an empty spot of the file tree) opens a window in the
-  middle of the screen: type the name (it is selected, so typing replaces it; arrows, Home / End, Ctrl+A / C / V / X and
-  Ctrl+Backspace work), pick the language (Lua, Python with PyCode, Blocks with ScratchCode), the folder (scripts,
-  autorun, libraries or the one you selected) and what the file starts with: **Empty**, **Toggle on a key**, **Every
-  tick**, **Chat command**, **Window**, **Events** or **Library module** (picked by itself in `libraries`). Up / Down
-  change the template, Tab the language, and the window shows the path it will make before you press Enter.
-  **Ctrl+Shift+N** makes a new folder; Rename uses the same window with the name selected without its extension.
+* **New script** (`+ File`, **Ctrl+N** or a double click on an empty spot of the file tree) works like in VS Code: a
+  new row appears right in the file tree (in the selected folder) with an empty name box, and nothing else on the
+  screen changes. Type the name: the row's icon follows the extension as you type (`.lua` / `.mlua`, `.py` / `.mpy`,
+  `.block` / `.mblock`; no extension = `.lua`). Enter makes the file and opens it, Esc or a click elsewhere with an
+  empty name cancels. A taken name shows a yellow note with the name it gets instead (`aura (1).lua`), a name that is
+  not allowed a red one. Arrows, Home / End, Ctrl+A / C / V / X and Ctrl+Backspace work in the box. A new file in
+  `libraries` starts as a module (`local M = {} ... return M`), a block file starts with empty blocks.
+  **Ctrl+Shift+N** (`+ Folder`) makes a new folder the same way; **Rename** turns the row itself into the name box,
+  with the name selected without its extension.
 * **Right Shift** in game and in every menu (or the "◆ Luancher Lua" button in the main menu) opens the script panel: a file tree,
   editor tabs with a minimap and a scrollbar, **Run**, **Reset** and Save.
   **F9** opens the console in game and in every menu (logs, errors and a Lua prompt; drag over the log to select text, Ctrl+C copies, Ctrl+A selects all).
@@ -78,9 +85,11 @@ Part 2 (generated from the source code) lists every service function, object met
 * Run starts a new run every time (the file list shows how many are running). Code runs in the main menu too,
   so a script can show UI there (`gui.ShowOn`) and react with `GameService.OnMenuChange`.
 * Editor keys: Ctrl+S save, F5 or Ctrl+Enter save and run, Ctrl+Space completions, Ctrl+/ comment, Ctrl+D duplicate line.
-* The launcher's **Scripts** tab has the same files with a code editor (with a minimap) and Run / Reset.
-* With the **PyCode** addon, `.py` files are scripts too (written in Python, section 4b). With **ScratchCode**,
-  `name.blocks.lua` files open in a block editor in the launcher.
+* The launcher's **Scripts** tab has the same files with a code editor (with a minimap) and Run / Reset. Its **+**
+  button also adds the new file as a row in the list, with the live icon and a note when the name is taken or the
+  language needs an addon.
+* With the **PyCode** addon, `.py` / `.mpy` files are scripts too (written in Python, section 4b). With **ScratchCode**,
+  `.mblock` / `.block` files open in a block editor in the launcher, in the game and in VS Code.
 
 ## 2. Runtime: threads, waiting and events
 
@@ -290,6 +299,13 @@ return {
 * `pathing`: Baritone-like movement (`Pathing.Goto(pos)`, `GotoBlock(id)`, `Follow(name)`, `Mine(id, count)`, `Stop()`,
   `RegisterCommands()` for `/goto`, `/follow`, `/mine`, `/stop`).
 * `esplib`: entity and block ESP with boxes, tracers, names and health (section 6).
+* `build`: builds structures from the blocks in your inventory, lowest layer first (`Build.Run(origin, list)`); shapes
+  `Box`, `Walls`, `Floor`, `Line`, `Cylinder`, `Sphere`, plus `Rotate`, `Shift`, `Merge`; `Copy` a region of the world,
+  `Save` / `Load` it, `Materials` / `Missing` items, `Preview`, and `/build` commands (`RegisterCommands()`).
+* `macro`: records keys, mouse buttons, where you look and the hotbar slot, and plays it back with simulated buttons
+  (`Record`, `StopRecording`, `Play(m, {Loop, Times, Speed, RelativeLook})`, `Save` / `Load`, `Bind(recordKey, playKey)`).
+* `stats`: session and all-time stats: play time, distance, blocks mined and placed, hits, kills, deaths, damage taken,
+  jumps, items gained (`Stats.Get()`, `GetTotal()`, `ShowSidebar()`, `OnChange`, your own counters with `Add`).
 
 ```lua
 -- humancam: look around like a person, then glance at the nearest player
@@ -305,6 +321,24 @@ Pathing.RegisterCommands()                           -- /goto x y z, /follow nam
 Pathing.Goto(Vector3.new(120, 64, -40))
 Pathing.Mine(Enum.Blocks.Iron_Ore, 5)
 ```
+
+```lua
+-- build: a hollow 5 x 4 x 5 hut two blocks in front of you, from cobblestone in your inventory
+local Build = require("build")
+local hut = Build.Box(Vector3.new(0, 0, 0), Vector3.new(4, 3, 4), "cobblestone", { Hollow = true })
+print(Build.Missing(hut))                            -- nil when you have enough, else {["minecraft:cobblestone"] = 12}
+local ok, progress = Build.Run(Services.PlayerService.GetBlockPosition() + Vector3.new(2, 0, 0), hut)
+print(ok, progress.Placed .. "/" .. progress.Total)
+
+-- macro: F6 records / stops, F7 plays it in a loop / stops
+require("macro").Bind(Enum.KeyCode.F6, Enum.KeyCode.F7, "farm", { Loop = true })
+
+-- stats: your session in the sidebar
+require("stats").ShowSidebar()
+```
+
+Script actions do not fire the same script's events, so blocks placed by `build` in your own script are not counted
+by `stats` running in that script; run `stats` in its own script to count everything.
 
 ```lua
 -- a full HUD, a death compass and handy keys in 6 lines
@@ -564,7 +598,24 @@ b.MouseButton1Click:Connect(function() Services.SoundService.PlayClick() end)
 
 * **Classes:** guis `LocalGui`, `MinecraftGui`, `WorldGui`; elements `Frame`, `ScrollingFrame`, `TextLabel`, `TextButton`,
   `TextBox`, `Toggle`, `Checkbox`, `Slider` (`Min`, `Max`, `Step`, `Value`), `Dropdown` (`Options`, `Selected`),
-  `ItemIcon` (`Item`), `ListLayout` (`Padding`, `FillDirection`). `Services.InstanceService.GetClasses()` lists them.
+  `ItemIcon` (`Item`), `ImageLabel` and `ImageButton` (pictures, below), `ListLayout` (`Padding`, `FillDirection`).
+  `Services.InstanceService.GetClasses()` lists them.
+* **Pictures:** `ImageLabel` shows a picture, `ImageButton` is a picture you can click (`MouseButton1Click`, it lights
+  up under the mouse). `Image` = a PNG in the instance's `textures` folder (`"icon.png"` or `"icon"`), a full path, an
+  `https://` URL (downloaded once) or `"luancher:logo"` (the Luancher logo in your theme colour). `ImageColor` tints it
+  (white = as it is), `ImageTransparency` fades it (0 to 1), `ScaleType` = `"Stretch"` (fill the element), `"Fit"`
+  (all of it, kept in shape) or `"Crop"` (fill, cut to shape).
+
+```lua
+local Create = Services.InstanceService.Create
+local gui = Create("LocalGui")
+local logo = Create("ImageButton", gui)
+logo.Size = UDim2.fromOffset(48, 48)
+logo.Position = UDim2.new(1, -60, 0, 12)
+logo.Image = "luancher:logo"            -- or "https://example.com/picture.png", or "my_icon.png" in textures/
+logo.ScaleType = "Fit"
+logo.MouseButton1Click:Connect(function() print("logo clicked") end)
+```
 * **Modifiers** (put inside an element): `Corner` (`CornerRadius`), `Stroke` (`Color`, `Thickness`, `Transparency`, `Enabled`),
   `Gradient` (`StartColor`, `EndColor`, `StartTransparency`, `EndTransparency`, `Rotation`), `Padding` (`PaddingLeft/Top/Right/Bottom`).
 * **Properties:** `Name`, `Parent`, `Position`, `Size`, `AnchorPoint`, `Visible`, `ZIndex`, `LayoutOrder`, `BackgroundColor`,
@@ -647,6 +698,20 @@ inv.MoveItem(5, 20, 8)         -- only 8 items; returns how many moved
 inv.SwapSlots(1, 36)
 inv.ToOffhand("totem")         -- slot number, item object or item query
 inv.FromOffhand()              -- to the first empty slot, or inv.FromOffhand(9)
+```
+
+**Durability.** Every item tells how worn it is; no extra service is needed:
+
+```lua
+local it = Services.ItemService.GetHeldItem()
+if it and it:IsDamageable() then
+  local left, max, percent = it:GetDurability()     -- 61, 1561, 3.9
+  if it:IsLowDurability(10) then print(it.Name .. " is almost broken: " .. left .. " uses left") end
+end
+print(Services.ItemService.GetDurability(1))      -- the same for a slot (nil when it does not wear out)
+for _, worn in ipairs(Services.InventoryService.GetDamagedItems(50)) do   -- below 50 %, the most worn first
+  print(worn.Slot, worn.Name, worn.DurabilityPercent)
+end
 ```
 
 ## 6b. Game state and menus (GameService)
@@ -1054,7 +1119,9 @@ print(F.GetFolder())                   -- the full path of the workspace folder
 
 ## 6q. The Luancher logo
 
-A small Luancher logo with the MLua version is shown in the top left corner of the game (not on the F3 screen).
+The Luancher logo (the planet and moon from the launcher, in your theme colour), the name and the MLua version are
+shown in the top left corner of the game (not on the F3 screen). The same picture works in your own GUI:
+`ImageLabel.Image = "luancher:logo"` (section 5).
 Turn it off in the settings (Right Shift, Settings) or from code:
 
 ```lua
@@ -1763,6 +1830,26 @@ While the game runs, the mod listens on `127.0.0.1` only, with a random port and
 `<instance>/luancher-bridge.json`. The launcher's Scripts tab (**Run**, **Reset**) and Console tab (**Lua prompt**),
 and the Luancher VS Code extension use it to run code, reset and stream the Lua log.
 
+### VS Code
+
+Install `extensions/luancher-lua-<version>.vsix` from the repository (Extensions view, `...`, Install from VSIX). It gives:
+
+* the languages **mLua**, **mPy** and **mBlock** with their icons. A `.lua` or `.py` file that uses the Luancher API
+  (`Services.`, `Enum.`, `Color3.new`, a Luancher library) or lives in an instance's `scripts` folder opens as mLua /
+  mPy by itself (setting `luancher.detectLanguage`; the right click menu switches back);
+* completions, hovers with examples, signatures and checks of `Services.X` / `Enum.X` names;
+* **the block editor**: `.mblock`, `.block` and `.blocks.lua` files open as blocks, the same blocks as in the launcher
+  (drag them from the categories, Tidy up, Show Lua, Run). A Lua file can become blocks: right click, Convert this
+  script to blocks;
+* **the debugger**: breakpoints in the gutter, Ctrl+F5 (or Run and Debug, "Run in Minecraft") runs the script in the
+  game; when it stops, VS Code shows the line, the variables (locals, upvalues) and the call stack; Continue, Step and
+  Stop work like in the launcher;
+* the status bar (connection, Execute, Reset, Run on save), **CodeLens** Run / Debug / Reset above every script, a
+  **colour picker** on `Color3.fromRGB` / `Color3.new` / `Color3.fromHex`, **go to definition** on `require("name")` and
+  on your functions, the **outline** (functions, chat commands, binds, events), **run on save** (`luancher.runOnSave`),
+  **New script from a template** and snippets (`ltick`, `lcommand`, `ltoggle`, `lwindow`, `limage`, `lrequire`...);
+* F5 runs the file, Ctrl+Enter the selection, and the Luancher scripts view in the Explorer lists the game's scripts.
+
 ### Debugger
 
 In the launcher's Scripts tab, click a line number to put a breakpoint on it (a red dot; click again to remove it).
@@ -1771,6 +1858,8 @@ that line and the game waits, like in any debugger. The panel under the code sho
 
 * **Variables**: the locals of the function that stopped and the upvalues it uses, with their type and value;
 * **Call stack**: the functions that led there (click one to jump to its line).
+
+In VS Code, click left of a line number for a breakpoint and press Ctrl+F5 (section 10, VS Code).
 
 **Continue** (F8) runs on to the next breakpoint, **Step** (F10) runs one line and stops again (also inside a function
 it calls), **Stop** ends the script. Breakpoints work in `spawn` coroutines and in events too. A script that waits
@@ -2185,6 +2274,7 @@ ClipboardService: the system clipboard.
 - `GetSelectedSlot()`: Returns the selected slot.
 - `EquipItem(q, hotbarSlot)`: finds an item, moves it to the hotbar if needed and selects it.
 - `SlotClick(slot, clickType)`: InventoryService.SlotClick(slot, clickType?): clicks a slot of the open menu (chest, furnace, your inventory...). clickType: Enum.InventoryClickType.M1 (default), M2, ShiftM1, ShiftM2, Middle, Drop, DropAll, DoubleClick, Key1-Key9 (swap with that hotbar slot), Offhand; or its name as a string ("ShiftM1"). slot -1 = outside the window.
+- `GetDamagedItems(percent)`: InventoryService.GetDamagedItems(percent?): every item at or under percent durability (default 100 = any wear), the most worn first. Armor and the offhand count too.
 
 ### Services.ItemService
 
@@ -2220,6 +2310,7 @@ ClipboardService: the system clipboard.
 - `SetNbt(item, nbt)`: SetNbt(item, nbt): replaces the item in that slot (text or table, like GetNbt gives). Creative mode only. Returns true, or false and why. Example: change the name with components = {["minecraft:custom_name"] = "Hi"}.
 - `ToSnbt(t)`: ToSnbt(table): a table as SNBT text. IsValidNbt(text): true when it is a valid item (id, count), else false, error.
 - `IsValidNbt(text)`
+- `GetDurability(slot)`: ItemService.GetDurability(slot?): left, max, percent of the item in a slot (the held item when nil).
 
 ### Services.JavaService
 

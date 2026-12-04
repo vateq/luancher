@@ -43,7 +43,6 @@ public final class Addons {
 
     /** True for files the game can run: .lua always, .py when PyCode is on. */
     public static boolean runnable(String fileName) {
-        String n = fileName.toLowerCase();
-        return n.endsWith(".lua") || (n.endsWith(".py") && enabled("pycode"));
+        return ScriptKinds.runnable(fileName);
     }
 }

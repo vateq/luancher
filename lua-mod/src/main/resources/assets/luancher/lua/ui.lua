@@ -80,18 +80,19 @@ _G.Color3 = Color3
 -- WorldGui (floats above an entity, a block or a point).
 local NATIVE_CLASSES = { LocalGui = "ScreenGui", MinecraftGui = "ScreenGui", WorldGui = "BillboardGui", Frame = "Frame",
   TextLabel = "TextLabel", TextButton = "TextButton", TextBox = "TextBox", Toggle = "Toggle", Checkbox = "Checkbox",
-  Slider = "Slider", Dropdown = "Dropdown", ScrollingFrame = "ScrollingFrame", ListLayout = "UIListLayout", ItemIcon = "ItemIcon" }
+  Slider = "Slider", Dropdown = "Dropdown", ScrollingFrame = "ScrollingFrame", ListLayout = "UIListLayout", ItemIcon = "ItemIcon",
+  ImageLabel = "ImageLabel", ImageButton = "ImageButton" }
 local ROOTS = { LocalGui = true, MinecraftGui = true, WorldGui = true }
 -- Modifiers: put them inside an element and they change how it is drawn.
 local DECORATIVE = { Corner = true, Stroke = true, Padding = true, Gradient = true }
 local CLASS_LIST = "LocalGui, MinecraftGui, WorldGui, Frame, TextLabel, TextButton, TextBox, Toggle, Checkbox, Slider, Dropdown, "
-  .. "ScrollingFrame, ListLayout, ItemIcon, Corner, Stroke, Gradient, Padding"
+  .. "ScrollingFrame, ListLayout, ItemIcon, ImageLabel, ImageButton, Corner, Stroke, Gradient, Padding"
 -- Old property names -> new ones (for a clear error message).
 local RENAMED = { BackgroundColor3 = "BackgroundColor", BorderColor3 = "BorderColor", TextColor3 = "TextColor",
-  AccentColor3 = "AccentColor", BorderSizePixel = "BorderSize" }
+  AccentColor3 = "AccentColor", BorderSizePixel = "BorderSize", ImageColor3 = "ImageColor" }
 -- Lua property -> Java key
 local JAVA_KEY = { BackgroundColor = "BackgroundColor3", BorderColor = "BorderColor3", TextColor = "TextColor3",
-  AccentColor = "AccentColor3", BorderSize = "BorderSizePixel" }
+  AccentColor = "AccentColor3", BorderSize = "BorderSizePixel", ImageColor = "ImageColor3" }
 
 local C = Color3.fromInt
 local function defaults(cls)
@@ -103,7 +104,7 @@ local function defaults(cls)
   if cls == "LocalGui" or cls == "MinecraftGui" then
     d = { Name = cls, Enabled = true, Visible = true, DisplayOrder = 0, ShowOn = "game", Style = cls == "MinecraftGui" and "Minecraft" or "Local" }
   elseif cls == "TextLabel" or cls == "TextButton" or cls == "TextBox" or cls == "Toggle" or cls == "Checkbox"
-      or cls == "Slider" or cls == "Dropdown" or cls == "ItemIcon" then
+      or cls == "Slider" or cls == "Dropdown" or cls == "ItemIcon" or cls == "ImageLabel" or cls == "ImageButton" then
     d.Text, d.TextColor, d.TextSize, d.TextTransparency, d.TextWrapped = "", C(0xE8EBF2), 8, 0, false
     d.TextXAlignment, d.TextYAlignment = Enum.TextXAlignment.Center, Enum.TextYAlignment.Center
     d.AccentColor = C(native.themeGet and native.themeGet() or 0x3DDC84)
@@ -122,6 +123,13 @@ local function defaults(cls)
     end
     if cls == "Dropdown" then d.Size, d.BackgroundColor, d.Options, d.Selected = UDim2.fromOffset(120, 18), C(0x232A3A), {}, "" end
     if cls == "ItemIcon" then d.Size, d.BackgroundTransparency, d.BorderSize, d.Item = UDim2.fromOffset(20, 20), 1, 0, "" end
+    -- ImageLabel / ImageButton: Image = a PNG in the textures folder, a full path, an http(s) URL or "luancher:logo";
+    -- ScaleType = "Stretch" (fill), "Fit" (whole picture, kept in shape) or "Crop" (fill, cut to shape)
+    if cls == "ImageLabel" or cls == "ImageButton" then
+      d.Size, d.BackgroundTransparency, d.BorderSize = UDim2.fromOffset(100, 100), 1, 0
+      d.Image, d.ImageColor, d.ImageTransparency, d.ScaleType = "", C(0xFFFFFF), 0, "Stretch"
+      if cls == "ImageButton" then d.AutoButtonColor = true end
+    end
   elseif cls == "WorldGui" then
     d.Size, d.BackgroundTransparency, d.BorderSize = UDim2.fromOffset(100, 30), 1, 0
     d.Adornee, d.StudsOffset, d.MaxDistance, d.AlwaysOnTop, d.Enabled = false, Vector3.new(0, 0.5, 0), 256, true, true
@@ -148,7 +156,8 @@ local EVENTS = { MouseButton1Click = true, MouseButton2Click = true, Activated =
   Destroying = true, Scrolled = true }
 
 local UDIM2_PROPS = { Position = true, Size = true }
-local COLOR_PROPS = { BackgroundColor = true, BorderColor = true, TextColor = true, AccentColor = true, StartColor = true, EndColor = true }
+local COLOR_PROPS = { BackgroundColor = true, BorderColor = true, TextColor = true, AccentColor = true, StartColor = true, EndColor = true,
+  ImageColor = true }
 local ENUM_PROPS = { TextXAlignment = true, TextYAlignment = true, FillDirection = true }
 
 local state = setmetatable({}, { __mode = "k" })

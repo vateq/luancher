@@ -6,7 +6,7 @@ const ACCENT_NOW = () => getComputedStyle(document.documentElement).getPropertyV
 (function () {
 
   const { C, KEYS, COLORS, defs, toolbox, patchGenerator, localsLine, header, MARK, END } = window.CodeTranslate.BLOCKS;
-  const isBlockFile = name => /\.blocks\.lua$/i.test(name || '');
+  const isBlockFile = name => /\.(blocks\.lua|mblock|block)$/i.test(name || '');
 
   // ------------------------------------------------------------------ setup
   let ready = false, workspace = null, onChange = null;
@@ -38,7 +38,7 @@ const ACCENT_NOW = () => getComputedStyle(document.documentElement).getPropertyV
     onChange = change;
     if (workspace) return workspace;
     workspace = window.Blockly.inject(div, {
-      toolbox, theme: 'luancher', media: 'vendor/blockly/media/', renderer: 'zelos', trashcan: true, sounds: false,
+      toolbox, theme: 'luancher', media: window.BLOCKLY_MEDIA || 'vendor/blockly/media/', renderer: 'zelos', trashcan: true, sounds: false,
       grid: { spacing: 24, length: 2, colour: '#1f2533', snap: true },
       zoom: { controls: true, wheel: true, startScale: 0.75, maxScale: 2, minScale: 0.3, scaleSpeed: 1.15 },
       move: { scrollbars: true, drag: true, wheel: false },

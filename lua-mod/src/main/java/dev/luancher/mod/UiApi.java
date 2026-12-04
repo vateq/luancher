@@ -49,6 +49,10 @@ final class UiApi {
         double value, min, max = 100, step;
         String[] options = new String[0];
         ItemStack item = ItemStack.EMPTY;
+        /** ImageLabel / ImageButton: a PNG (textures folder, full path or URL, or "luancher:logo"), tint, how it fits. */
+        String image = "", scaleType = "stretch";
+        int imageColor = 0xFFFFFF;
+        double imageT;
         double padding = 4;
         boolean horizontal, wrapped;
         double scrollY, contentH;
@@ -90,6 +94,7 @@ final class UiApi {
                 case "Slider" -> { sxo = 140; syo = 24; bgT = 1; borderPx = 0; }
                 case "Dropdown" -> { sxo = 120; syo = 18; bg = 0x232A3A; align = "left"; }
                 case "ItemIcon" -> { sxo = 20; syo = 20; bgT = 1; borderPx = 0; }
+                case "ImageLabel", "ImageButton" -> { sxo = 100; syo = 100; bgT = 1; borderPx = 0; }
                 case "ScrollingFrame" -> { clips = true; }
                 default -> { }
             }
@@ -97,7 +102,7 @@ final class UiApi {
 
         boolean interactive() {
             return switch (cls) {
-                case "TextButton", "TextBox", "Toggle", "Checkbox", "Slider", "Dropdown" -> enabled;
+                case "TextButton", "TextBox", "Toggle", "Checkbox", "Slider", "Dropdown", "ImageButton" -> enabled;
                 default -> false;
             };
         }
@@ -165,7 +170,7 @@ final class UiApi {
     }
 
     private static final List<String> CLASSES = List.of("ScreenGui", "BillboardGui", "Frame", "TextLabel", "TextButton", "TextBox",
-        "Toggle", "Checkbox", "Slider", "Dropdown", "ScrollingFrame", "UIListLayout", "ItemIcon");
+        "Toggle", "Checkbox", "Slider", "Dropdown", "ScrollingFrame", "UIListLayout", "ItemIcon", "ImageLabel", "ImageButton");
 
     private static El el(LuaScript sc, party.iroiro.luajava.Lua l, int i) {
         El e = ELEMENTS.get((int) l.toNumber(i));
@@ -230,6 +235,10 @@ final class UiApi {
             case "PaddingTop" -> e.padT = l.toNumber(i);
             case "PaddingRight" -> e.padR = l.toNumber(i);
             case "PaddingBottom" -> e.padB = l.toNumber(i);
+            case "Image" -> e.image = str(l, i).trim();
+            case "ImageColor3" -> e.imageColor = color(l.toNumber(i));
+            case "ImageTransparency" -> e.imageT = clamp01(l.toNumber(i));
+            case "ScaleType" -> e.scaleType = str(l, i).toLowerCase(Locale.ROOT);
             case "Item" -> {
                 String raw = str(l, i);
                 e.item = raw.isEmpty() ? ItemStack.EMPTY : ServicesApi.stack(raw, 1);
@@ -239,6 +248,44 @@ final class UiApi {
     }
 
     private static double clamp01(double v) { return Math.max(0, Math.min(1, v)); }
+
+    private static boolean cursorOn(El e) { return hovered == e || pressed == e; }
+
+    /** An ImageLabel's picture: Stretch (fills the box), Fit (whole picture, kept in shape) or Crop (fills, cut to shape). */
+    private static void drawImage(GuiGraphicsExtractor g, El e, boolean hot) {
+        if (e.image.isEmpty() || e.w <= 0 || e.h <= 0) return;
+        net.minecraft.resources.Identifier id;
+        int tw, th;
+        if (e.image.equalsIgnoreCase("luancher:logo")) {
+            tw = th = 128;
+            id = Logo.texture(128);
+        } else {
+            Textures.Image img = Textures.load(e.image);
+            if (!img.ready) return;
+            id = img.tex;
+            tw = img.w;
+            th = img.h;
+        }
+        int dx = e.x, dy = e.y, dw = e.w, dh = e.h;
+        float u = 0, v = 0;
+        int uw = tw, vh = th;
+        double sx = (double) e.w / tw, sy = (double) e.h / th;
+        if (e.scaleType.equals("fit")) {
+            double s = Math.min(sx, sy);
+            dw = Math.max(1, (int) Math.round(tw * s));
+            dh = Math.max(1, (int) Math.round(th * s));
+            dx = e.x + (e.w - dw) / 2;
+            dy = e.y + (e.h - dh) / 2;
+        } else if (e.scaleType.equals("crop")) {
+            double s = Math.max(sx, sy);
+            uw = Math.max(1, (int) Math.round(e.w / s));
+            vh = Math.max(1, (int) Math.round(e.h / s));
+            u = (tw - uw) / 2f;
+            v = (th - vh) / 2f;
+        }
+        int rgb = hot ? (Ui.brighten(0xFF000000 | e.imageColor) & 0xFFFFFF) : e.imageColor;
+        g.blit(RenderPipelines.GUI_TEXTURED, id, dx, dy, u, v, dw, dh, uw, vh, tw, th, argb(rgb, e.imageT));
+    }
 
     private static void destroy(El e) {
         for (El c : new ArrayList<>(e.children)) destroy(c);
@@ -553,6 +600,10 @@ final class UiApi {
         int tc = argb(e.enabled ? e.textColor : 0x8B93A7, e.textT);
         switch (e.cls) {
             case "TextLabel", "TextButton" -> drawText(g, font, e, e.text, tc, 3);
+            case "ImageLabel", "ImageButton" -> {
+                drawImage(g, e, e.cls.equals("ImageButton") && e.enabled && e.autoButtonColor && cursorOn(e));
+                if (!e.text.isEmpty()) drawText(g, font, e, e.text, tc, 3);
+            }
             case "TextBox" -> {
                 boolean empty = e.text.isEmpty();
                 String shown = empty && focused != e ? e.placeholder : e.text;
@@ -825,7 +876,7 @@ final class UiApi {
         }
         if (p != null && p.shown && at(p, mx, my)) {
             switch (p.cls) {
-                case "TextButton" -> p.owner.queue("ui", (double) p.id, "click", (double) button);
+                case "TextButton", "ImageButton" -> p.owner.queue("ui", (double) p.id, "click", (double) button);
                 case "Toggle", "Checkbox" -> {
                     p.value = p.value != 0 ? 0 : 1;
                     p.owner.queue("ui", (double) p.id, "change", p.value != 0);
