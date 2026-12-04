@@ -10,9 +10,11 @@ Legend:
 - **~** can be written partially, or as a simpler version.
 - **✗** the API is missing something it needs.
 
-All examples use `Services.X`. The example script `modmenu.lua` is a Meteor-style client written in Lua: 74 modules in Combat, Player, Movement, Render, World and Misc, with one menu window (Insert or `/menu`): categories, a search box, the chosen module's settings, key binds set by pressing a key, `/toggle Name`, and an animated list of active modules.
+All examples use `Services.X`. The example script `modmenu.lua` is a Meteor-style client written in Lua: 74 modules in Combat, Player, Movement, Render, World and Misc, with a click GUI of columns (Insert or `/menu`): one column per category plus a Settings column, key binds set by pressing a key, `/toggle Name`, and an animated list of active modules. `meteor.lua` has the same modules in one window (Right Control or `/meteor`): categories, a search box and the chosen module's settings side by side. Run one of the two.
 
-![The mod menu](screenshots/modmenu.png) Modules marked **(addon)** come from popular Meteor addons.
+![modmenu.lua](screenshots/modmenu.png)
+
+![meteor.lua](screenshots/meteor.png) Modules marked **(addon)** come from popular Meteor addons.
 
 ## Combat
 
