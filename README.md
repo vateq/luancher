@@ -98,7 +98,7 @@ Bundled examples are copied into every new instance: `hello.lua`, `auto_attack.l
 
 ## VS Code
 
-The extension is in the `extensions` folder (and in every release). Version 2.0 gives the languages **mLua**, **mPy**
+The extension is in the `extensions` folder (and in every release). It connects to the running launcher by itself (status bar: Play, scripts folder, instances). Version 2.1 gives the languages **mLua**, **mPy**
 and **mBlock** with icons (`.lua` / `.py` files that use the Luancher API are detected as mLua / mPy), a **block
 editor** for `.mblock` / `.block` files, a **debugger** (breakpoints, variables, call stack; Ctrl+F5), completions,
 hovers with examples, warnings for unknown `Services` and `Enum` names, a colour picker for `Color3`, go to
@@ -106,7 +106,7 @@ hovers with examples, warnings for unknown `Services` and `Enum` names, a colour
 script list, **F5** to run the file, **Ctrl+Enter** to run the selection and a live game log. Install it with:
 
 ```powershell
-code --install-extension extensions\luancher-lua-2.0.0.vsix
+code --install-extension extensions\luancher-lua-2.1.0.vsix
 ```
 
 The launcher, the console and VS Code talk to the game only on `127.0.0.1`, with a secret token the game writes to

@@ -11,6 +11,7 @@ const modrinth = require('./modrinth');
 const bridge = require('./bridge');
 const auth = require('./auth');
 const updater = require('./updater');
+const link = require('./link');
 
 let win = null;
 let config = store.load();
@@ -530,7 +531,9 @@ function pushThemeToGames() {
 
 // ---------------------------------------------------------------- play
 // game:play(instanceId, accountId?): starts a game. Several games can run at once (other accounts or instances).
-ipcMain.handle('game:play', async (_e, id, accId) => {
+ipcMain.handle('game:play', (_e, id, accId) => play(id, accId));
+
+async function play(id, accId) {
   if (busy) throw new Error('An installation is in progress');
   const acc = accId ? config.accounts.find(a => a.id === accId) : activeAccount();
   if (!acc) throw new Error('Add an account first');
@@ -584,7 +587,7 @@ ipcMain.handle('game:play', async (_e, id, accId) => {
   } finally {
     busy = false;
   }
-});
+}
 
 // game:stop(runId?): closes one game; without runId every game of the selected instance... or all of them.
 ipcMain.handle('game:stop', (_e, runId, instanceId) => {
@@ -594,5 +597,41 @@ ipcMain.handle('game:stop', (_e, runId, instanceId) => {
   return true;
 });
 
-app.whenReady().then(createWindow);
+// ---------------------------------------------------------------- launcher link (VS Code finds the launcher by itself)
+function showWindow() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function startLink() {
+  link.start(paths.root, {
+    status: async () => {
+      const s = await stateFor();
+      return {
+        version: s.version, luaVersion: s.luaVersion, dataDir: s.dataDir, selected: s.selected, busy: s.busy,
+        account: s.account,
+        instances: s.instances.map(i => ({ id: i.id, name: i.name, mcVersion: i.mcVersion, loader: i.loader,
+          installed: i.installed, luaSupported: i.luaSupported, dir: paths.instanceDir(i.id) })),
+        games: s.games,
+      };
+    },
+    play: async id => {
+      const target = id || config.selected;
+      if (!target) throw new Error('No instance selected in the launcher');
+      return play(target);
+    },
+    focus: async () => showWindow(),
+    open: async (id, name) => {
+      if (id) findInstance(id);
+      if (name) safeScriptName(name);
+      showWindow();
+      send('link', { type: 'open', id, name });
+    },
+  });
+}
+
+app.whenReady().then(() => { createWindow(); startLink(); });
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => link.stop());

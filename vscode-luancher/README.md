@@ -2,6 +2,21 @@
 
 Write Luancher scripts in VS Code and run them in Minecraft: in mLua, mPy or with blocks.
 
+## New in 2.1
+
+* **Connects to the launcher by itself.** While Luancher runs, the status bar shows its selected instance (a rocket,
+  or a running mark while the game plays). Click it to **Play**, open the instance's scripts folder, show the open
+  script in the launcher or pick another instance. Pressing **F5** while the game is closed offers **Play** right away.
+  Commands: **Luancher: Play**, **Show this script in the launcher**, **Show the launcher window**. Set
+  `luancher.dataDir` if your Luancher data is not in `%APPDATA%\Luancher`.
+* **Suggestions everywhere, by themselves.** The list opens after `.` and `:` and when you start a name, in mLua, mPy,
+  mBlock, `.lua` and the `.py` files of an instance, even when `editor.quickSuggestionsDelay` is slow
+  (`luancher.autoSuggest`). New in the list: Lua and Python keywords, `string.` / `table.` / `math.` / `os.` /
+  `coroutine.`, the locals, functions and parameters of the open file, `string` methods after `:`, library names in
+  `require("…")` and the members of every object for a variable whose kind is not known (`for _, x in …`).
+* Extensions in any case: `.mlua`, `.mLua`, `.MLUA`, `.mpy`, `.mPy`, `.mblock`, `.mBlock`, `.block`.
+* Two games on one instance: the extension also finds `luancher-bridge-<pid>.json`.
+
 ## New in 2.0
 
 * **Languages mLua, mPy and mBlock** (`.mlua`, `.mpy`, `.mblock` / `.block`), each with its own file icon. A `.lua` or

@@ -254,6 +254,19 @@ api.on('status', async s => {
   if (s.state === 'idle' && s.code && s.code !== 0) { toast('The game closed with an error. Details are in the Console tab.', true); switchTab('console'); }
   render();
 });
+// VS Code asked the launcher to show a script ("Open in Luancher")
+api.on('link', async m => {
+  if (!m || m.type !== 'open') return;
+  try {
+    if (m.id && state.selected !== m.id) {
+      state = await call(api.selectInstance, m.id);
+      closeEditor();
+      render();
+    }
+    switchTab('scripts');
+    if (m.name) setTimeout(() => openScript(m.name).catch(() => {}), 300);
+  } catch { /* the instance is gone */ }
+});
 api.on('window', w => { $('maxIcon').querySelector('use').setAttribute('href', w.maximized ? '#i-restore' : '#i-max'); });
 
 // ---------------------------------------------------------------- bridge (game connection)

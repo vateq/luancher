@@ -61,7 +61,7 @@ contextBridge.exposeInMainWorld('luancher', {
   },
   window: action => invoke('window:' + action),
   on: (channel, fn) => {
-    const allowed = ['progress', 'log', 'status', 'window'];
+    const allowed = ['progress', 'log', 'status', 'window', 'link'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

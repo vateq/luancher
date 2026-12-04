@@ -7,6 +7,8 @@ const path = require('path');
 const http = require('http');
 const os = require('os');
 const vm = require('vm');
+const assist = require('./assist');
+const launcher = require('./launcher');
 
 // ---- Lua <-> Python translation (the launcher's own translators, loaded once into a sandbox)
 let translator = null;
@@ -74,16 +76,25 @@ let scriptsTree;
 
 // ---------------------------------------------------------------- instances and the bridge
 function instancesRoot() {
+  const l = launcher.readLink();
+  if (l) return path.join(l.dir, 'instances');
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(process.env.LUANCHER_HOME || path.join(appData, 'Luancher'), 'instances');
 }
+const launcherInstanceDirs = () => launcher.instanceDirs();
 
+// A running game writes luancher-bridge.json (and luancher-bridge-<pid>.json when two games share an instance).
 function readBridge(dir) {
-  try {
-    const b = JSON.parse(fs.readFileSync(path.join(dir, 'luancher-bridge.json'), 'utf8'));
-    if (b.pid) { try { process.kill(b.pid, 0); } catch { return null; } }
-    return b.port && b.token ? { ...b, dir } : null;
-  } catch { return null; }
+  let files = ['luancher-bridge.json'];
+  try { files = files.concat(fs.readdirSync(dir).filter(n => /^luancher-bridge-\d+\.json$/.test(n))); } catch { return null; }
+  for (const f of files) {
+    try {
+      const b = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (b.pid) { try { process.kill(b.pid, 0); } catch (e) { if (e.code !== 'EPERM') continue; } }
+      if (b.port && b.token) return { ...b, dir };
+    } catch { /* half written or gone */ }
+  }
+  return null;
 }
 
 /** The instance folder that contains `file` (…/instances/<id>/scripts/…), or null. */
@@ -102,6 +113,8 @@ function findBridge(file) {
   if (configured) return readBridge(configured);
   const own = instanceOfFile(file);
   if (own) { const b = readBridge(own); if (b) return b; }
+  // the launcher's selected instance first, then every instance it knows, then the instances folder
+  for (const dir of launcherInstanceDirs()) { const b = readBridge(dir); if (b) return b; }
   try {
     const root = instancesRoot();
     for (const id of fs.readdirSync(root)) {
@@ -139,7 +152,7 @@ function request(bridge, method, route, body) {
 function needBridge(file) {
   const b = findBridge(file);
   if (!b) {
-    vscode.window.showWarningMessage('Luancher: the game is not running. Start a Minecraft 26.3 instance from the Luancher launcher first.');
+    launcher.offerPlay('Luancher: the game is not running.');
     return null;
   }
   return b;
@@ -477,18 +490,29 @@ function resolvePath(p, types) {
   return p;
 }
 
+// Members every object kind has, for a variable whose kind is not known (`for _, x in pairs(list) do x:`).
+const OBJECT_KINDS = ['Inst.', 'Block.', 'Entity.', 'Item.'];
+const KNOWN_ROOTS = /^(Services|Enum|game|string|table|math|os|coroutine|Color3|Vector3|Vector2|UDim2|UDim)\./;
+
 const completionProvider = {
   provideCompletionItems(doc, pos) {
     const line = doc.lineAt(pos.line).text.slice(0, pos.character);
-    const m = line.match(/[A-Za-z_][A-Za-z0-9_.:]*$/);
+    const libs = assist.requireItems(doc, line, instanceOfFile, launcherInstanceDirs);
+    if (libs) return libs;
+    if (assist.inStringOrComment(line, line.length, isPy(doc))) return [];
+    const m = line.match(/[A-Za-z_][A-Za-z0-9_.:]*$/) || line.match(/["')\]][.:]\w*$/);
     const prefix = m ? m[0] : '';
     const cut = Math.max(prefix.lastIndexOf('.'), prefix.lastIndexOf(':'));
     let parent = cut < 0 ? '' : prefix.slice(0, cut + 1).replace(/:$/, '.');
-    if (parent) parent = resolvePath(parent.slice(0, -1).replace(/:/g, '.'), scanTypes(doc)) + '.';
+    const types = parent ? scanTypes(doc) : null;
+    if (parent && /^\w/.test(parent)) parent = resolvePath(parent.slice(0, -1).replace(/:/g, '.'), types) + '.';
     const seen = new Set();
     const items = [];
+    const parents = [parent.toLowerCase()];
+    const unknownVar = parent && /^\w/.test(parent) && !KNOWN_ROOTS.test(parent) && !completions.some(c => c.parent.toLowerCase() === parent.toLowerCase());
+    if (unknownVar && !/^[A-Z]/.test(parent)) parents.push(...OBJECT_KINDS.map(p => p.toLowerCase()));
     for (const c of completions) {
-      if (c.parent.toLowerCase() !== parent.toLowerCase() || seen.has(c.label)) continue;
+      if (!parents.includes(c.parent.toLowerCase()) || seen.has(c.label)) continue;
       seen.add(c.label);
       const item = new vscode.CompletionItem(c.label, c.fn ? vscode.CompletionItemKind.Method
         : /^event/.test(c.detail) ? vscode.CompletionItemKind.Event
@@ -499,7 +523,17 @@ const completionProvider = {
       if (ex) doc0.appendCodeblock(ex, 'lua');
       item.documentation = doc0;
       if (c.fn) item.insertText = new vscode.SnippetString(c.label + '($0)');
+      if (parents.length > 1) item.sortText = 'z' + c.label;   // guesses go after the sure ones
       items.push(item);
+    }
+    // the language itself: keywords, string / table / math …, and the names in this file
+    for (const it of assist.languageItems(doc, parent, line, unknownVar || /^["')\]]/.test(parent))) {
+      const label = typeof it.label === 'string' ? it.label : it.label.label;
+      if (!seen.has(label)) { seen.add(label); items.push(it); }
+    }
+    if (!parent) {
+      const word = (line.match(/\w*$/) || [''])[0];
+      for (const it of assist.documentNames(doc, word)) if (!seen.has(it.label)) { seen.add(it.label); items.push(it); }
     }
     return items;
   },
@@ -628,6 +662,8 @@ function activate(context) {
     instanceOfFile, scriptsDir, evalCode, runUri: uri => runFile(uri), refreshTree: () => scriptsTree.refresh(),
   });
   require('./debugger').register(context, { findBridge, request, scriptName });
+  launcher.register(context, { findBridge });
+  assist.registerAutoSuggest(context);
   require('./blocks').register(context, { runFile, resetGame });
 
   logTimer = setInterval(tick, 1000);
