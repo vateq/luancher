@@ -3,12 +3,13 @@
 -- Everything Java-facing stays in local upvalues, so scripts never see Java objects.
 local N, SOURCE, NAME, IS_CONSOLE = ...
 
-local KILL = "\0luancher:stop"
+local KILL = "\1luancher:stop"   -- not \0: Java reads the error message as a C string and would see ""
 local rawpcall, rawxpcall, rawerror, select, type, tostring, unpack = pcall, xpcall, error, select, type, tostring, unpack
 local co_create, co_resume, co_status, co_yield, co_running = coroutine.create, coroutine.resume, coroutine.status, coroutine.yield, coroutine.running
 local sethook = debug.sethook
 local traceback = debug.traceback
 local gcinfo, floor, concat, insert, remove = gcinfo, math.floor, table.concat, table.insert, table.remove
+local rawcollect = collectgarbage
 local MEMORY_LIMIT_KB = N.memoryLimitKb()
 
 -- ---------------------------------------------------------------------------
@@ -105,7 +106,11 @@ hook = function(ev, line)
     end
     return
   end
-  if over() or gcinfo() > MEMORY_LIMIT_KB then rawerror(KILL, 0) end
+  if over() then rawerror(KILL, 0) end
+  if gcinfo() > MEMORY_LIMIT_KB then
+    rawcollect("collect")                              -- garbage first: only live memory counts
+    if gcinfo() > MEMORY_LIMIT_KB then rawerror(KILL, 0) end
+  end
   if not IS_CONSOLE then
     local v = native.debugVersion()
     if v ~= bpVersion then
@@ -293,12 +298,27 @@ end
 
 -- pcall/xpcall cannot swallow the stop signal, and they are yield-safe: wait() inside pcall works.
 -- The protected function runs in its own coroutine; its yields are passed up to the scheduler.
+-- The coroutines are reused: every coroutine that calls into Java stays referenced by the Java bridge, so a new one
+-- for every pcall would leak memory (about 1.4 KB each) in scripts that pcall many times per second.
+local DONE = {}                -- marks "f returned" (a yield of f is passed on to the scheduler instead)
+local pool = {}
+local function poolBody(f, ...)
+  local args = { f, ... }
+  while true do
+    local fn = args[1]
+    args = { co_yield(DONE, fn(unpack(args, 2, table.maxn(args)))) }
+  end
+end
 local function protected(f, ...)
-  local co = co_create(function(...) guard(); return f(...) end)
-  local r = { co_resume(co, ...) }
-  while r[1] and co_status(co) == "suspended" do
+  local co = remove(pool) or co_create(function(...) guard(); return poolBody(...) end)
+  local r = { co_resume(co, f, ...) }
+  while r[1] and r[2] ~= DONE and co_status(co) == "suspended" do
     local back = { co_yield(unpack(r, 2, table.maxn(r))) }
     r = { co_resume(co, unpack(back, 1, table.maxn(back))) }
+  end
+  if r[1] and r[2] == DONE then
+    if #pool < 16 then pool[#pool + 1] = co end
+    return { true, unpack(r, 3, table.maxn(r)) }, co
   end
   return r, co
 end

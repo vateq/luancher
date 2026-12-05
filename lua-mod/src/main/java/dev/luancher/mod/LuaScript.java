@@ -320,6 +320,6 @@ public final class LuaScript {
 
     static String clean(String msg) {
         if (msg == null) return "unknown error";
-        return msg.replace("java.lang.RuntimeException: ", "").replace("\0" + KILL_MARK, "stopped").trim();
+        return msg.replace("java.lang.RuntimeException: ", "").replace("\0" + KILL_MARK, "stopped").replace("\1" + KILL_MARK, "stopped").trim();
     }
 }
