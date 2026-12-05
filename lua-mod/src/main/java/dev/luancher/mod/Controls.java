@@ -171,6 +171,14 @@ public final class Controls {
 
     static boolean simulatedDown(int code) { return SIMULATED.containsKey(code); }
 
+    /** True while a script holds this key binding (ActionService / PlayerService hold, or a simulated key on it). */
+    static boolean scriptHolds(KeyMapping k) {
+        for (Hold h : HELD.values()) if (h.key == k) return true;
+        InputConstants.Key bound = InputConstants.getKey(k.saveString());
+        for (Integer code : SIMULATED.keySet()) if (inputKey(code).equals(bound)) return true;
+        return false;
+    }
+
     static void releaseSimulated(LuaScript owner) {
         Iterator<Map.Entry<Integer, Sim>> it = SIMULATED.entrySet().iterator();
         while (it.hasNext()) {

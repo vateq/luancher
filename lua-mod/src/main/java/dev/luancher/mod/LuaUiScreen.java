@@ -52,7 +52,7 @@ public final class LuaUiScreen extends Screen {
         for (KeyMapping k : keys) {
             InputConstants.Key key = InputConstants.getKey(k.saveString());
             boolean down = !typing && key != null && key.getType() == InputConstants.Type.KEYBOARD && InputConstants.isKeyDown(key.getValue());
-            k.setDown(down);
+            k.setDown(down || Controls.scriptHolds(k));      // keys held by scripts keep walking too
         }
     }
 
