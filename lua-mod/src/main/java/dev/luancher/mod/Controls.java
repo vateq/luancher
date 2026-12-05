@@ -38,7 +38,10 @@ public final class Controls {
         else if (menuInput == owner) menuInput = null;
     }
 
-    static boolean menuInput() { return menuInput != null; }
+    public static boolean menuInput() { return menuInput != null; }
+
+    /** True while MenuInputMixin runs the key bindings with a window open. */
+    public static boolean inMenuKeys;
 
     private static final class CameraMove {
         LuaScript owner;
@@ -194,20 +197,8 @@ public final class Controls {
             else { h.key.setDown(true); h.ticksLeft--; }
         }
         tickSimulated();
-        menuAttack(mc);
     }
 
-    /**
-     * With a window open Minecraft skips the key bindings, so holding attack neither mines nor hits. With menu input
-     * on, a held attack goes on the normal way (the same call as with no window: cracks, swing, the real mining).
-     */
-    private static void menuAttack(Minecraft mc) {
-        if (menuInput == null || mc.player == null || mc.gameMode == null || mc.gui.screen() == null || mc.isPaused()) return;
-        if (!mc.options.keyAttack.isDown()) return;
-        var acc = (dev.luancher.mod.mixin.MinecraftAccessor) mc;
-        acc.luancher$setMissTime(0);
-        acc.luancher$continueAttack(true);
-    }
 
     // ---------------------------------------------------------------- camera
 

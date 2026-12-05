@@ -30,7 +30,7 @@ public interface MinecraftAccessor {
     @Invoker("startUseItem") void luancher$startUseItem();
     @Invoker("pickBlockOrEntity") void luancher$pickBlockOrEntity();
 
-    /** UserInputService.SetMenuInput: holding attack mines and hits while a window is open. */
+    /** UserInputService.SetMenuInput: the key bindings are handled while a window is open (MenuInputMixin). */
     @Accessor("missTime") void luancher$setMissTime(int ticks);
-    @Invoker("continueAttack") void luancher$continueAttack(boolean down);
+    @Invoker("handleKeybinds") void luancher$handleKeybinds();
 }

@@ -407,9 +407,10 @@ service("UserInputService", {
   Hold = function(input) native.simInput(keyOf(input), "down") end,
   Release = function(input) native.simInput(keyOf(input), "up") end,
   ReleaseAll = function() native.simReleaseAll() end,
-  -- SetMenuInput(true): the keys and buttons this script holds keep working while a window is open (inventory,
-  -- chests, chat, the Escape menu on a server): walking, jumping, sneaking, and holding MouseButton1 mines and hits
-  -- the normal way. Your own clicks in the window still work. Ends with the script. SetMenuInput(false) turns it off.
+  -- SetMenuInput(true): every Minecraft key binding keeps working while a window is open (inventory, chests, chat,
+  -- the Escape menu on a server), for simulated keys and buttons (Hold, Press, Click) and for PlayerService /
+  -- ActionService movement: walking, jumping, sneaking, sprinting, attack and mining, use and place, drop, hotbar
+  -- keys, swap hands. Your own clicks and typing still go to the window. Ends with the script; SetMenuInput(false) turns it off.
   SetMenuInput = function(on) native.simMenuInput(on ~= false) end,
   -- IsMenuInput(): true while a script has SetMenuInput on.
   IsMenuInput = function() return native.simMenuInput() end,
