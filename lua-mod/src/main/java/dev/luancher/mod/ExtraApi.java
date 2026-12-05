@@ -236,6 +236,11 @@ final class ExtraApi {
             Controls.setMenuInput(sc, l.toBoolean(1));
             return NONE;
         });
+        n.put("simMissDelay", (sc, l) -> {
+            if (l.isNoneOrNil(1)) return of(!Controls.noMissDelay());
+            Controls.setNoMissDelay(sc, !l.toBoolean(1));
+            return NONE;
+        });
 
         // ------------------------------------------------------------ speed / fly modes
         n.put("speedMode", (sc, l) -> {

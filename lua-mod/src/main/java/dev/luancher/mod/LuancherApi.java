@@ -23,7 +23,7 @@ public final class LuancherApi {
     private LuancherApi() {}
 
     /** MLua engine version: 1.0.x for every engine update, 1.x.0 for big ones. */
-    public static final String MLUA_VERSION = "1.0.12";
+    public static final String MLUA_VERSION = "1.0.13";
 
     /** Scripts that turned menu opening off. Menus open again when they all turn it on or end. */
     private static final Set<LuaScript> MENU_OFF = ConcurrentHashMap.newKeySet();

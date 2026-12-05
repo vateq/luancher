@@ -2615,6 +2615,8 @@ ClipboardService: the system clipboard.
 - `ReleaseAll()`: Release all.
 - `SetMenuInput(true)`: every Minecraft key binding keeps working while a window is open (inventory, chests, chat, the Escape menu on a server), for simulated keys and buttons (Hold, Press, Click) and for PlayerService / ActionService movement: walking, jumping, sneaking, sprinting, attack and mining, use and place, drop, hotbar keys, swap hands. Your own clicks and typing still go to the window. Ends with the script; SetMenuInput(false) turns it off.
 - `IsMenuInput()`: true while a script has SetMenuInput on.
+- `SetMissDelay(false)`: a left click that hits nothing (air, too far) no longer blocks attacking and mining for half a second, so holding attack while the crosshair crosses gaps keeps mining at once. Ends with the script; SetMissDelay(true) brings the normal delay back. IsMissDelay(): false while a script has it off.
+- `IsMissDelay()`: true when it is miss delay.
 - `InputBegan` (event)
 - `InputEnded` (event)
 

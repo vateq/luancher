@@ -40,6 +40,16 @@ public final class Controls {
 
     public static boolean menuInput() { return menuInput != null; }
 
+    /** UserInputService.SetMissDelay(false): no 10 tick attack block after a click that hit nothing. */
+    private static LuaScript noMissDelay;
+
+    static void setNoMissDelay(LuaScript owner, boolean on) {
+        if (on) noMissDelay = owner;
+        else if (noMissDelay == owner) noMissDelay = null;
+    }
+
+    public static boolean noMissDelay() { return noMissDelay != null; }
+
     /** True while MenuInputMixin runs the key bindings with a window open. */
     public static boolean inMenuKeys;
 
@@ -121,6 +131,7 @@ public final class Controls {
         }
         if (camera != null && (owner == null || camera.owner == owner)) camera = null;
         if (owner == null || menuInput == owner) menuInput = null;
+        if (owner == null || noMissDelay == owner) noMissDelay = null;
         stopTrack(owner);
         if (owner != null) releaseSimulated(owner);
     }

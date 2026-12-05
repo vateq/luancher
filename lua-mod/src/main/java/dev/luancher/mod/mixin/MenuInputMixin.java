@@ -15,6 +15,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(Minecraft.class)
 public abstract class MenuInputMixin {
+    /** UserInputService.SetMissDelay(false): a click that hit nothing does not block attacking for 10 ticks. */
+    @Inject(method = "tick", at = @At("HEAD"))
+    private void luancher$noMissDelay(CallbackInfo ci) {
+        Minecraft mc = (Minecraft) (Object) this;
+        if (Controls.noMissDelay() && mc.gui.screen() == null) ((MinecraftAccessor) mc).luancher$setMissTime(0);
+    }
+
     @Inject(method = "tick", at = @At("TAIL"))
     private void luancher$menuKeys(CallbackInfo ci) {
         Minecraft mc = (Minecraft) (Object) this;

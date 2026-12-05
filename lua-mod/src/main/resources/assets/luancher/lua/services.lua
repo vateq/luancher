@@ -414,6 +414,11 @@ service("UserInputService", {
   SetMenuInput = function(on) native.simMenuInput(on ~= false) end,
   -- IsMenuInput(): true while a script has SetMenuInput on.
   IsMenuInput = function() return native.simMenuInput() end,
+  -- SetMissDelay(false): a left click that hits nothing (air, too far) no longer blocks attacking and mining for
+  -- half a second, so holding attack while the crosshair crosses gaps keeps mining at once. Ends with the script;
+  -- SetMissDelay(true) brings the normal delay back. IsMissDelay(): false while a script has it off.
+  SetMissDelay = function(on) native.simMissDelay(on ~= false) end,
+  IsMissDelay = function() return native.simMissDelay() end,
 })
 Services.UserInputService.InputBegan = InputBegan
 Services.UserInputService.InputEnded = InputEnded
