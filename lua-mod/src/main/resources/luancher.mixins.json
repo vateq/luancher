@@ -23,7 +23,7 @@
     "HudMixin",
     "BossOverlayAccessor", "LerpingBossAccessor",
     "MouseButtonMixin",
-    "EventGameModeMixin", "EventMinecraftMixin", "MenuInputMixin", "EventScreenMixin", "EventPlayerMixin", "EventJumpMixin", "EventChatMixin", "EventSlotMixin", "TitleMixin", "HandshakeMixin", "BrandMixin", "VersionTextMixin", "TextureModelMixin", "TextureGuiMixin", "ChatComponentAccessor", "ConfirmScreenAccessor", "PackConfirmScreenAccessor", "FreecamPickMixin", "FreecamScrollMixin", "VelocityMixin", "NoSlowMixin", "EntitySlowMixin", "JesusMixin", "TimerMixin", "NoRenderMixin", "NoRenderScreenMixin", "SlippyMixin", "EntityGlowColorMixin", "ItemPhysicsMixin"
+    "EventGameModeMixin", "EventMinecraftMixin", "MenuInputMixin", "EventScreenMixin", "EventPlayerMixin", "EventJumpMixin", "EventChatMixin", "EventSlotMixin", "TitleMixin", "HandshakeMixin", "BrandMixin", "VersionTextMixin", "TextureModelMixin", "TextureGuiMixin", "ChatComponentAccessor", "ConfirmScreenAccessor", "PackConfirmScreenAccessor", "FreecamPickMixin", "FreecamScrollMixin", "VelocityMixin", "NoSlowMixin", "EntitySlowMixin", "JesusMixin", "TimerMixin", "NoRenderMixin", "NoRenderScreenMixin", "SlippyMixin", "EntityGlowColorMixin", "ItemPhysicsMixin", "DialogControlSetMixin", "DialogScreenAccessor", "CheckboxAccessor", "SliderInvoker", "ParsedTemplateAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

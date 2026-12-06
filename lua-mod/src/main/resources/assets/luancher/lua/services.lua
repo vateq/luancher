@@ -2534,6 +2534,204 @@ end)
 TitleService.OnTitle = OnTitle
 
 -- ---------------------------------------------------------------------------
+-- DialogService: the dialog windows of 1.21.6+ (server menus with text, items, inputs and buttons: the /dialog
+-- command, server links, quick actions). Read the open dialog, fill its inputs, press its buttons the same way a
+-- click does, or show your own dialog (client side) whose buttons call your functions.
+do -- (its own block: the main chunk is near the 200 locals limit)
+local localDialogs = {}
+local DialogObj = {}
+DialogObj.__index = DialogObj
+-- dialog:IsOpen(): true while your dialog is on screen.
+function DialogObj:IsOpen() local d = native.dialogGet() return d ~= nil and d.LocalId == self.Id end
+-- dialog:Close(): closes it (no button runs).
+function DialogObj:Close() if self:IsOpen() then native.dialogClose(true) end end
+
+local function dialogValues(data, types)
+  local values = {}
+  if type(data) == "table" then
+    for k, v in pairs(data) do
+      if types[k] == "boolean" then v = v == true or v == 1 or v == "true" end
+      values[k] = v
+    end
+  end
+  return values
+end
+connect("dialogaction", function(id, action, data)
+  local d = localDialogs[id]
+  if not d then return end
+  local values = dialogValues(data, d.types)
+  local index = tonumber(tostring(action):match("^b(%d+)$"))
+  local b = index and d.buttons[index]
+  if b and b.Callback then b.Callback(values) end
+  d.ButtonClicked:Fire(b and b.Label or action, values)
+end)
+connect("dialogclosed", function(id)
+  local d = localDialogs[id]
+  if not d then return end
+  localDialogs[id] = nil
+  d.Closed:Fire()
+end)
+
+local INPUT_TYPES = { text = "text", boolean = "boolean", checkbox = "boolean", option = "single_option",
+  options = "single_option", single_option = "single_option", slider = "number_range", number = "number_range",
+  number_range = "number_range" }
+local function textComponent(v) if type(v) == "table" then return v end return tostring(v or "") end
+
+-- Turns the simple table of Show() into the game's dialog JSON.
+local function dialogJson(o, types)
+  local body = {}
+  local bodyIn = o.Body or o.Text
+  if type(bodyIn) == "string" then bodyIn = { bodyIn } end
+  for _, b in ipairs(bodyIn or {}) do
+    if type(b) == "table" and (b.Item or b.item) then
+      local item = idOf(b.Item or b.item, "item")
+      body[#body + 1] = { type = "minecraft:item", item = { id = item, count = b.Count or 1 },
+        description = (b.Text or b.Description) and { contents = textComponent(b.Text or b.Description) } or nil }
+    else
+      body[#body + 1] = { type = "minecraft:plain_message", contents = textComponent(b), width = o.Width }
+    end
+  end
+  local inputs = {}
+  for i, inp in ipairs(o.Inputs or {}) do
+    local key = tostring(inp.Key or ("input" .. i))
+    check(key:match("^[%a_][%w_]*$"), "DialogService.Show: an input Key is letters, digits and _ (got \"" .. key .. "\")")
+    local kind = INPUT_TYPES[tostring(inp.Type or "text"):lower()]
+    check(kind, "DialogService.Show: input Type is text, boolean, option or slider")
+    types[key] = kind == "boolean" and "boolean" or kind
+    local j = { type = "minecraft:" .. kind, key = key, label = textComponent(inp.Label or key) }
+    if kind == "text" then
+      j.initial = inp.Default ~= nil and tostring(inp.Default) or nil
+      j.max_length = inp.MaxLength
+      j.width = inp.Width
+      if inp.Lines then j.multiline = { max_lines = inp.Lines } end
+    elseif kind == "boolean" then
+      j.initial = inp.Default == true
+    elseif kind == "single_option" then
+      local opts = {}
+      for k, op in ipairs(inp.Options or {}) do
+        local id, label = op, op
+        if type(op) == "table" then id, label = op.Id or op.Label or tostring(k), op.Label or op.Id end
+        opts[#opts + 1] = { id = tostring(id), display = textComponent(label), initial = (inp.Default ~= nil and tostring(inp.Default) == tostring(id)) or nil }
+      end
+      check(#opts > 0, "DialogService.Show: an option input needs Options")
+      j.options = opts
+      j.width = inp.Width
+    else
+      j.start = inp.Min or 0
+      j["end"] = inp.Max or 100
+      j.step = inp.Step
+      j.initial = inp.Default
+      j.width = inp.Width
+    end
+    inputs[#inputs + 1] = j
+  end
+  local actions = {}
+  local buttons = o.Buttons or { { Label = "OK" } }
+  for i, b in ipairs(buttons) do
+    if type(b) == "string" then b = { Label = b }; buttons[i] = b end
+    actions[#actions + 1] = { label = textComponent(b.Label or ("Button " .. i)), tooltip = b.Tooltip and textComponent(b.Tooltip) or nil,
+      width = b.Width, action = { type = "minecraft:dynamic/custom", id = "luancher:b" .. i } }
+  end
+  local j = { type = "minecraft:multi_action", title = textComponent(o.Title or "Dialog"),
+    external_title = o.ExternalTitle and textComponent(o.ExternalTitle) or nil,
+    can_close_with_escape = o.CanEscape ~= false, pause = o.Pause == true,
+    after_action = o.KeepOpen and "none" or "close", columns = o.Columns or 1, actions = actions }
+  if #body > 0 then j.body = body end
+  if #inputs > 0 then j.inputs = inputs end
+  return j, buttons
+end
+
+local OnDialogOpened, OnDialogClosed
+local dialogWatching = false
+local function watchDialogs()
+  if dialogWatching then return end
+  dialogWatching = true
+  local lastId = nil
+  connect("tick", function()
+    local d = native.dialogGet()
+    local id = d and d.Id
+    if id ~= lastId then
+      if lastId then OnDialogClosed:Fire() end
+      if d then OnDialogOpened:Fire(d) end
+      lastId = id
+    end
+  end)
+end
+OnDialogOpened = Signal.new(watchDialogs)
+OnDialogClosed = Signal.new(watchDialogs)
+
+local DialogService = service("DialogService", {
+  -- IsOpen(): true while a dialog window is on screen.
+  IsOpen = function() return native.dialogGet() ~= nil end,
+  -- Get(): the open dialog, or nil. {Type ("notice", "confirmation", "multi_action", "dialog_list", "server_links"),
+  -- Title, ExternalTitle, Text (all body text), Body = {{Type = "text"|"item", Text, Item, Count, Name}},
+  -- Inputs = {{Key, Type ("text"|"boolean"|"option"|"slider"), Label, Value (now), Checked, Options = {{Id, Label}}, Min, Max, Step}},
+  -- Buttons = {{Index, Label, Tooltip, Action ("run_command", "open_url", "dynamic/custom"...), Command, Url, CustomId}},
+  -- CanEscape, Pause, Local (shown by a script)}.
+  Get = function() return native.dialogGet() end,
+  -- GetTitle(), GetText(): the title and the body text of the open dialog ("" when none).
+  GetTitle = function() local d = native.dialogGet() return d and d.Title or "" end,
+  GetText = function() local d = native.dialogGet() return d and d.Text or "" end,
+  -- GetButtons(): the labels of its buttons, in order.
+  GetButtons = function()
+    local d, out = native.dialogGet(), {}
+    if d then for i, b in ipairs(d.Buttons) do out[i] = b.Label end end
+    return out
+  end,
+  -- Click(button): presses a button by its number (1 = first) or label (exact, then any part, any case).
+  -- It runs what the button runs: the server's command, its custom action with the inputs' values...
+  Click = function(button)
+    check(type(button) == "number" or type(button) == "string", "DialogService.Click: give a button number or label")
+    native.dialogClick(button)
+  end,
+  -- SetInput(key, value): fills an input: text, true/false for a checkbox, an option's id, label or number,
+  -- a number for a slider. GetInput(key): its value now, as the server would get it.
+  SetInput = function(key, value) native.dialogSet(tostring(key), value) end,
+  GetInput = function(key)
+    local d = native.dialogGet()
+    if not d then return nil end
+    for _, inp in ipairs(d.Inputs) do if inp.Key == key then return inp.Value end end
+  end,
+  -- Close(quiet?): closes the dialog like Esc (its cancel action runs, if it has one). Close(true): just closes it.
+  Close = function(quiet) native.dialogClose(quiet == true) end,
+  -- WaitFor(title?, timeout?): waits for a dialog (whose title contains title), returns it or nil after timeout seconds.
+  WaitFor = function(title, timeout)
+    local t = 0
+    while true do
+      local d = native.dialogGet()
+      if d and (title == nil or d.Title:lower():find(tostring(title):lower(), 1, true)) then return d end
+      if timeout and t >= timeout * 20 then return nil end
+      waitTicks(1)
+      t = t + 1
+    end
+  end,
+  -- Show(options) -> dialog: your own dialog (client side, the server sees nothing). options:
+  -- {Title, Body (text or a list of texts and {Item, Count, Text}), Inputs = {{Key, Type = "text"|"boolean"|"option"|"slider",
+  -- Label, Default, Options (for option), Min, Max, Step (for slider), MaxLength, Lines (for text)}},
+  -- Buttons = {"OK", {Label, Tooltip, Callback = function(values) end}}, Columns, CanEscape (true), KeepOpen, Width}.
+  -- values = {key = value} of the inputs. dialog.ButtonClicked(label, values), dialog.Closed(), dialog:Close().
+  -- Show(json): a dialog in the game's own format (the JSON of /dialog show), as a string or a table.
+  Show = function(o)
+    local types, buttons = {}, {}
+    local json
+    if type(o) == "string" then json = o
+    else
+      check(type(o) == "table", "DialogService.Show: give a table of options or the dialog JSON")
+      if o.type then json = I.jsonEncode(o)
+      else local j; j, buttons = dialogJson(o, types); json = I.jsonEncode(j) end
+    end
+    local id = native.dialogShow(json)
+    local d = setmetatable({ Id = id, buttons = buttons, types = types, ButtonClicked = Signal.new(), Closed = Signal.new() }, DialogObj)
+    localDialogs[id] = d
+    return d
+  end,
+})
+-- OnOpened(dialog): a dialog window opened (dialog as Get() returns it). OnClosed(): it closed.
+DialogService.OnOpened = OnDialogOpened
+DialogService.OnClosed = OnDialogClosed
+end
+
+-- ---------------------------------------------------------------------------
 -- CraftingService: the 2x2 grid of the inventory (always there) or an open crafting table (3x3).
 -- Open a table with block:Interact() (Services.Blocks.FindNearest("crafting_table", 4):Interact()).
 local function itemKey(v)

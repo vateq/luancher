@@ -255,6 +255,7 @@ final class LuaApi {
         Items.register(n);
         NetApi.register(n);
         UiApi.register(n);
+        DialogsApi.register(n);
         L.newTable();
         for (Map.Entry<String, Native> e : n.entrySet()) {
             Native fn = e.getValue();

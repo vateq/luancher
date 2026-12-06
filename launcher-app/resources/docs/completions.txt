@@ -434,6 +434,20 @@ Services.CursorService.IsUnlocked|() true when it is unlocked.
 Services.CursorService.Toggle|() Toggles it.
 Services.CursorService.GetPosition|() Returns the position.
 Services.CursorService.Locked|event: :Connect(function(...) end)
+Services.DialogService|service
+Services.DialogService.IsOpen|() true while a dialog window is on screen.
+Services.DialogService.Get|() the open dialog, or nil. {Type ("notice", "confirmation", "multi_action", "dialog_list", "server_links"), Title, ExternalTitle, Text (all body text), Body = {{Type = "text"/"item", Text, Item, Count, Name}}, Inputs = {{Key, Type ("text"/"boolean"/"option"/"slider"), Label, Value (now), Checked, Options = {{Id, Label}}, Min, Max, Step}}, Buttons = {{Index, Label, Tooltip, Action ("run_command", "op
+Services.DialogService.GetTitle|() GetTitle(), GetText(): the title and the body text of the open dialog ("" when none).
+Services.DialogService.GetText|() Returns the text.
+Services.DialogService.GetButtons|() the labels of its buttons, in order.
+Services.DialogService.Click|(button) presses a button by its number (1 = first) or label (exact, then any part, any case). It runs what the button runs: the server's command, its custom action with the inputs' values...
+Services.DialogService.SetInput|(key, value) fills an input: text, true/false for a checkbox, an option's id, label or number, a number for a slider. GetInput(key): its value now, as the server would get it.
+Services.DialogService.GetInput|(key) Returns the input.
+Services.DialogService.Close|(quiet?) closes the dialog like Esc (its cancel action runs, if it has one). Close(true): just closes it.
+Services.DialogService.WaitFor|(title?, timeout?) waits for a dialog (whose title contains title), returns it or nil after timeout seconds.
+Services.DialogService.Show|(o) Show(options) -> dialog: your own dialog (client side, the server sees nothing). options: {Title, Body (text or a list of texts and {Item, Count, Text}), Inputs = {{Key, Type = "text"/"boolean"/"option"/"slider", Label, Default, Options (for option), Min, Max, Step (for slider), MaxLength, Lines (for text)}}, Buttons = {"OK", {Label, Tooltip, Callback = function(values) end}}, Columns, CanEscape (
+Services.DialogService.OnOpened|event: :Connect(function(...) end)
+Services.DialogService.OnClosed|event: :Connect(function(...) end)
 Services.DiscordPresenceService|service
 Services.DiscordPresenceService.Start|(applicationId) connects to the Discord app. Errors when Discord is not running.
 Services.DiscordPresenceService.SetPresence|(o) SetPresence({Details, State, LargeImage, LargeText, SmallImage, SmallText, StartTime = true or a unix time, EndTime, Buttons = {{Label, Url}} (max 2), Party = {1, 4}})
@@ -1007,6 +1021,8 @@ Color3.fromInt|(n)
 Color3.fromHSV|(h, s, v) 
 Color3:Lerp|(o, t) 
 Color3:ToHex|() 
+DialogObj:IsOpen|() dialog:IsOpen(): true while your dialog is on screen.
+DialogObj:Close|() dialog:Close(): closes it (no button runs).
 Entity:Refresh|() 
 Entity:ResetData|(dataType) ResetData(dataType): undo what code changed on this entity (Enum.DataType.Hitbox, "Glow", "Highlight", "Billboard", "All").
 Entity:IsAlive|() 

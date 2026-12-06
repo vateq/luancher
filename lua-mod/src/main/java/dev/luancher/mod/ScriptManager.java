@@ -249,6 +249,7 @@ public final class ScriptManager {
     static void tick(Minecraft mc) {
         autorun();
         GameState.tick(mc);
+        DialogsApi.tick();
         boolean inGame = mc.player != null && (mc.gui.screen() == null || (mc.gui.screen() instanceof LuaUiScreen && !UiApi.hasFocusedTextBox()));
         String target = mc.player == null ? "" : EntityData.targetKey();
         if (!target.equals(lastTarget)) {

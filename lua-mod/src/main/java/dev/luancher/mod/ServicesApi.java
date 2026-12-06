@@ -815,6 +815,7 @@ final class ServicesApi {
         UiApi.removeOwnedBy(s);
         ExtraApi.releaseCode(s);
         Render3D.releaseOwnedBy(s);
+        DialogsApi.releaseOwnedBy(s);
         Controls.stopTrack(s);
         if (mc().gui.screen() instanceof LuaUiScreen ui && ui.owner == s) LuaUiScreen.close();
     }
@@ -822,7 +823,7 @@ final class ServicesApi {
     /** Whether the script still owns something that keeps it alive (see LuaScript.busy). */
     static boolean ownsResources(LuaScript s) {
         return UiApi.owns(s) || ScriptGui.owns(s) || Billboards.owns(s) || Render3D.owns(s) || ExtraApi.ownsCommands(s)
-            || NetApi.owns(s) || PacketHooks.LISTENERS.contains(s) || PacketSpy.owns(s) || PacketHookApi.owns(s) || Events.owns(s) || Textures.owns(s) || DiscordRpc.owns(s);
+            || NetApi.owns(s) || PacketHooks.LISTENERS.contains(s) || PacketSpy.owns(s) || PacketHookApi.owns(s) || Events.owns(s) || Textures.owns(s) || DiscordRpc.owns(s) || DialogsApi.owns(s);
     }
 
     /** "Reset game": undoes every change scripts made to the game (movement, hitboxes, x-ray, camera, ghosts, packet blocks...). */

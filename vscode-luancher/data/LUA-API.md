@@ -1880,7 +1880,7 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 
 ## Services
 
-[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FileService](#servicesfileservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [ModService](#servicesmodservice), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [SwarmService](#servicesswarmservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VersionService](#servicesversionservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
+[AccountService](#servicesaccountservice), [ActionBarService](#servicesactionbarservice), [ActionService](#servicesactionservice), [BillboardService](#servicesbillboardservice), [BindService](#servicesbindservice), [Blocks](#servicesblocks), [BossBarService](#servicesbossbarservice), [CameraService](#servicescameraservice), [ChatService](#serviceschatservice), [ClipboardService](#servicesclipboardservice), [CraftingService](#servicescraftingservice), [CursorService](#servicescursorservice), [DialogService](#servicesdialogservice), [DiscordPresenceService](#servicesdiscordpresenceservice), [EffectService](#serviceseffectservice), [EnchantService](#servicesenchantservice), [EntityService](#servicesentityservice), [EventService](#serviceseventservice), [FileService](#servicesfileservice), [FishService](#servicesfishservice), [GameService](#servicesgameservice), [GhostService](#servicesghostservice), [HookService](#serviceshookservice), [HttpService](#serviceshttpservice), [HudService](#serviceshudservice), [InstanceService](#servicesinstanceservice), [InventoryService](#servicesinventoryservice), [ItemService](#servicesitemservice), [JavaService](#servicesjavaservice), [Luancher](#servicesluancher), [MinecraftSettings](#servicesminecraftsettings), [ModService](#servicesmodservice), [NotificationService](#servicesnotificationservice), [PacketService](#servicespacketservice), [PlayerService](#servicesplayerservice), [Players](#servicesplayers), [RenderService](#servicesrenderservice), [RunService](#servicesrunservice), [ScoreboardService](#servicesscoreboardservice), [ServerService](#servicesserverservice), [SidebarService](#servicessidebarservice), [SoundService](#servicessoundservice), [StorageService](#servicesstorageservice), [SwarmService](#servicesswarmservice), [TextureService](#servicestextureservice), [TitleService](#servicestitleservice), [TweenService](#servicestweenservice), [UserInputService](#servicesuserinputservice), [VersionService](#servicesversionservice), [VillagerService](#servicesvillagerservice), [WaypointService](#serviceswaypointservice), [WorldService](#servicesworldservice)
 
 ### Services.AccountService
 
@@ -2043,6 +2043,22 @@ ClipboardService: the system clipboard.
 - `Toggle()`: Toggles it.
 - `GetPosition()`: Returns the position.
 - `Locked` (event)
+
+### Services.DialogService
+
+- `IsOpen()`: true while a dialog window is on screen.
+- `Get()`: the open dialog, or nil. {Type ("notice", "confirmation", "multi_action", "dialog_list", "server_links"), Title, ExternalTitle, Text (all body text), Body = {{Type = "text"|"item", Text, Item, Count, Name}}, Inputs = {{Key, Type ("text"|"boolean"|"option"|"slider"), Label, Value (now), Checked, Options = {{Id, Label}}, Min, Max, Step}}, Buttons = {{Index, Label, Tooltip, Action ("run_command", "open_url", "dynamic/custom"...), Command, Url, CustomId}}, CanEscape, Pause, Local (shown by a script)}.
+- `GetTitle()`: GetTitle(), GetText(): the title and the body text of the open dialog ("" when none).
+- `GetText()`: Returns the text.
+- `GetButtons()`: the labels of its buttons, in order.
+- `Click(button)`: presses a button by its number (1 = first) or label (exact, then any part, any case). It runs what the button runs: the server's command, its custom action with the inputs' values...
+- `SetInput(key, value)`: fills an input: text, true/false for a checkbox, an option's id, label or number, a number for a slider. GetInput(key): its value now, as the server would get it.
+- `GetInput(key)`: Returns the input.
+- `Close(quiet?)`: closes the dialog like Esc (its cancel action runs, if it has one). Close(true): just closes it.
+- `WaitFor(title?, timeout?)`: waits for a dialog (whose title contains title), returns it or nil after timeout seconds.
+- `Show(o)`: Show(options) -> dialog: your own dialog (client side, the server sees nothing). options: {Title, Body (text or a list of texts and {Item, Count, Text}), Inputs = {{Key, Type = "text"|"boolean"|"option"|"slider", Label, Default, Options (for option), Min, Max, Step (for slider), MaxLength, Lines (for text)}}, Buttons = {"OK", {Label, Tooltip, Callback = function(values) end}}, Columns, CanEscape (true), KeepOpen, Width}. values = {key = value} of the inputs. dialog.ButtonClicked(label, values), dialog.Closed(), dialog:Close(). Show(json): a dialog in the game's own format (the JSON of /dialog show), as a string or a table.
+- `OnOpened` (event): OnOpened(dialog): a dialog window opened (dialog as Get() returns it). OnClosed(): it closed.
+- `OnClosed` (event)
 
 ### Services.DiscordPresenceService
 
@@ -2717,6 +2733,11 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `Color3.fromHSV(h, s, v)`
 - `obj:Lerp(o, t)`
 - `obj:ToHex()`
+
+### DialogObj
+
+- `obj:IsOpen()`: dialog:IsOpen(): true while your dialog is on screen.
+- `obj:Close()`: dialog:Close(): closes it (no button runs).
 
 ### Entity
 
