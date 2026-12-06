@@ -174,6 +174,7 @@ Block.__index = function(b, k)
   local d = rawget(b, "_d")
   if k == "Position" then return Vector3.new(d.x, d.y, d.z) end
   if k == "ClassName" then return "Block" end
+  if I.faceKeys[k] then return I.faceKey(b, k, native.blockFaces(d.x, d.y, d.z)) end
   for lk, uk in pairs(blockFields) do if uk == k then return d[lk] end end
   local m = Block[k]
   if m ~= nil then return bound(b, m) end
@@ -313,6 +314,7 @@ Entity.__index = function(e, k)
   if k == "EyePosition" then return Vector3.new(d.x, d.eyeY, d.z) end
   if k == "ClassName" then return d.isPlayer and "Player" or "Entity" end
   if k == "Hitbox" then return hitboxOf(d.entityId) end
+  if I.faceKeys[k] then return I.faceKey(e, k, native.entityFaces(d.entityId) or {}) end
   for lk, uk in pairs(entityFields) do if uk == k then return d[lk] end end
   local m = Entity[k]
   if m ~= nil then return bound(e, m) end
@@ -346,6 +348,58 @@ function Entity:GetExplosionDamage(pos, power)
 end
 function Entity:DistanceTo(o) return self.Position:DistanceTo(o.Position or o) end
 I.makeEntity = makeEntity
+
+-- Faces: block.Faces / entity.Faces are the 6 sides (Top, Bottom, North, South, East, West) of the block's shape or
+-- the entity's box, read when you ask (so read them again after moving). Loop: for i, face in block.Faces do ... end
+-- face.Name, Direction ("up", "north"...), Normal, Center (= Position), Size (Vector3, 0 across the face), Area,
+-- IsVisible (your eyes see part of it: blocks in the way hide it), VisibleAmount (0-1, how much of it),
+-- IsFacingYou, IsExposed (no full block glued to it), IsOnScreen, ScreenX, ScreenY, Distance, InReach,
+-- AimPoint (a visible point on it; X, Y, Z are that point, so CameraService.LookAt(face) aims at what you see),
+-- face.Block / face.Entity. face:LookAt(speed?), face:SilentLookAt(seconds?, speed?).
+-- block.VisibleFaces: only the visible ones, the most visible first. block.BestFace: the first of them, or nil.
+-- block.IsVisible: true when any face is visible. Entities have the same.
+do
+  local Face = {}
+  local vecKeys = { Normal = true, Center = true, AimPoint = true, Size = true }
+  Face.__index = function(f, k)
+    local d = rawget(f, "_d")
+    if k == "Position" then k = "Center" end
+    if vecKeys[k] then local v = d[k] return Vector3.new(v.X, v.Y, v.Z) end
+    if k == "X" or k == "Y" or k == "Z" then return d.AimPoint[k] end
+    if k == "ClassName" then return "Face" end
+    if k == "Block" then local o = rawget(f, "_o") return o.ClassName == "Block" and o or nil end
+    if k == "Entity" then local o = rawget(f, "_o") return o.ClassName ~= "Block" and o or nil end
+    if k == "Parent" then return rawget(f, "_o") end
+    if Face[k] ~= nil then return bound(f, Face[k]) end
+    return d[k]
+  end
+  Face.__newindex = function() rawerror("Face fields are read-only", 2) end
+  Face.__tostring = function(f) return "Face(" .. rawget(f, "_d").Name .. " of " .. tostring(rawget(f, "_o")) .. ")" end
+  function Face:LookAt(speed) return Services.CameraService.LookAt(self.AimPoint, speed) end
+  function Face:SilentLookAt(seconds, speed) return Services.CameraService.SilentLookAt(self.AimPoint, seconds, speed) end
+  local listMT = { __call = function(t, _, i) i = (i or 0) + 1; local v = t[i]; if v ~= nil then return i, v end end }
+  local function list(t) return setmetatable(t, listMT) end
+  local function makeFaces(owner, raw)
+    local out = {}
+    for i, d in ipairs(raw) do out[i] = setmetatable({ _d = d, _o = owner }, Face) end
+    return out
+  end
+  I.faceKeys = { Faces = true, VisibleFaces = true, BestFace = true, IsVisible = true }
+  I.faceKey = function(owner, k, raw)
+    local faces = makeFaces(owner, raw)
+    if k == "Faces" then return list(faces) end
+    local vis = {}
+    for _, f in ipairs(faces) do if rawget(f, "_d").IsVisible then vis[#vis + 1] = f end end
+    table.sort(vis, function(a, b)
+      local x, y = rawget(a, "_d"), rawget(b, "_d")
+      if x.VisibleAmount ~= y.VisibleAmount then return x.VisibleAmount > y.VisibleAmount end
+      return x.Distance < y.Distance
+    end)
+    if k == "VisibleFaces" then return list(vis) end
+    if k == "BestFace" then return vis[1] end
+    return vis[1] ~= nil
+  end
+end
 
 -- Lists returned by services can be looped directly: for i, e in es.GetEntities() do ... end (ipairs works too).
 local ListMT = { __call = function(t, _, i) i = (i or 0) + 1; local v = t[i]; if v ~= nil then return i, v end end }
