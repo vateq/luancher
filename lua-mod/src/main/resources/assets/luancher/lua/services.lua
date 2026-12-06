@@ -389,12 +389,33 @@ connect("key", function(name, pressed)
     if InputEnded:HasConnections() then InputEnded:Fire(inputObject(name)) end
   end
 end)
+-- A mouse button: Enum.UserInputType.MouseButton1-5, 1-5, "Left" / "Right" / "Middle", "M1", "mouse2"... (default 1).
+do -- (own block: the main chunk is near the 200 locals limit)
+local MOUSE_NAMES = { left = 1, right = 2, middle = 3, m1 = 1, m2 = 2, m3 = 3, m4 = 4, m5 = 5 }
+local function mouseNumber(button, where)
+  if button == nil then return 1 end
+  local n
+  if I.isEnumItem(button) then n = tonumber(tostring(button.Value):match("(%d)%s*$") or tostring(button.Name):match("(%d)%s*$"))
+  elseif type(button) == "number" then n = floor(button)
+  else
+    local t = tostring(button):lower():gsub("%s", "")
+    n = MOUSE_NAMES[t] or tonumber(t:match("^mouse(%d)$") or t:match("^mousebutton(%d)$") or t:match("^button(%d)$"))
+  end
+  check(n and n >= 1 and n <= 8, where .. ": give a mouse button: 1-5, \"Left\", \"Right\", \"Middle\" or Enum.UserInputType.MouseButton1")
+  return n
+end
+-- IsMouseButtonDown(button?): true while that mouse button is down: pressed by you or held by a script
+-- (Press / Hold / Click). IsMouseButtonPressed(button?): only your real mouse.
+local function isMouseButtonDown(button) return native.isKeyDown("mouse" .. mouseNumber(button, "IsMouseButtonDown")) end
+I.isMouseButtonDown = isMouseButtonDown
 service("UserInputService", {
   IsKeyDown = function(key) return native.isKeyDown(keyOf(key)) end,
-  IsMouseButtonPressed = function(button)
-    local b = I.isEnumItem(button) and tonumber(button.Value:match("%d")) or tonumber(button) or 1
-    return native.mouseDown(b)
-  end,
+  IsMouseButtonDown = isMouseButtonDown,
+  IsMouseButtonPressed = function(button) return native.mouseDown(mouseNumber(button, "IsMouseButtonPressed")) end,
+  -- IsLeftMouseDown(), IsRightMouseDown(), IsMiddleMouseDown(): the same as IsMouseButtonDown(1 / 2 / 3).
+  IsLeftMouseDown = function() return isMouseButtonDown(1) end,
+  IsRightMouseDown = function() return isMouseButtonDown(2) end,
+  IsMiddleMouseDown = function() return isMouseButtonDown(3) end,
   GetMouseLocation = function() local x, y = native.mousePosition(); return { X = x, Y = y } end,
   GetScreenSize = function() local w, h = native.screenSize(); return { X = w, Y = h } end,
   GetOpenScreen = function() return native.screenOpen() end,
@@ -420,6 +441,7 @@ service("UserInputService", {
   SetMissDelay = function(on) native.simMissDelay(on ~= false) end,
   IsMissDelay = function() return native.simMissDelay() end,
 })
+end
 Services.UserInputService.InputBegan = InputBegan
 Services.UserInputService.InputEnded = InputEnded
 
@@ -2947,6 +2969,13 @@ ActionService = service("ActionService", {
   -- Release(input): lets go of a held button. ReleaseAll(): lets go of every button this script holds.
   Release = function(input) native.simInput(keyOf(input), "up") end,
   ReleaseAll = function() native.simReleaseAll() end,
+  -- IsMouseButtonDown(button?): true while that mouse button is down (yours or held by a script); button = 1-5,
+  -- "Left" / "Right" / "Middle" or Enum.UserInputType.MouseButton1. IsKeyDown(key): the same for a key.
+  IsMouseButtonDown = function(button) return I.isMouseButtonDown(button) end,
+  IsKeyDown = function(key) return native.isKeyDown(keyOf(key)) end,
+  -- IsAttacking(), IsUsing(): true while attack (left) / use (right) is held, by you or by a script.
+  IsAttacking = function() return I.isMouseButtonDown(1) end,
+  IsUsing = function() return I.isMouseButtonDown(2) end,
   -- Pathfind(x, y, z): the way there as a list of block positions in order (Vector3, feet level, the first is where
   -- you stand). Second value: true when the goal was reached, false = the path goes as close as it could get.
   -- Walks, steps up 1 block, drops up to 3, swims; avoids lava, fire, cactus, cobweb and magma.
@@ -4117,6 +4146,11 @@ Services.PlayerService.Click = function(button)
   elseif button == "M2" or button == "Mouse2" then button = "Right"
   elseif button == "M3" or button == "Mouse3" then button = "Middle" end
   return native.playerClick(button)
+end
+-- IsMouseButtonDown(button?): see UserInputService.IsMouseButtonDown.
+Services.PlayerService.IsMouseButtonDown = function(button, b2)
+  if button == Services.PlayerService then button = b2 end
+  return I.isMouseButtonDown(button)
 end
 Services.PlayerService.LeftClick = function() return native.playerClick("Left") end
 Services.PlayerService.RightClick = function() return native.playerClick("Right") end

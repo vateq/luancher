@@ -333,6 +333,10 @@ Services.ActionService.Press|(input, seconds?) Simulated buttons, like a real pr
 Services.ActionService.Hold|(input, seconds?) holds the button down until Release(input); with seconds it lets go by itself after that.
 Services.ActionService.Release|(input) lets go of a held button. ReleaseAll(): lets go of every button this script holds.
 Services.ActionService.ReleaseAll|() Release all.
+Services.ActionService.IsMouseButtonDown|(button?) true while that mouse button is down (yours or held by a script); button = 1-5, "Left" / "Right" / "Middle" or Enum.UserInputType.MouseButton1. IsKeyDown(key): the same for a key.
+Services.ActionService.IsKeyDown|(key) true when it is key down.
+Services.ActionService.IsAttacking|() IsAttacking(), IsUsing(): true while attack (left) / use (right) is held, by you or by a script.
+Services.ActionService.IsUsing|() true when it is using.
 Services.ActionService.Pathfind|(x, y, z) the way there as a list of block positions in order (Vector3, feet level, the first is where you stand). Second value: true when the goal was reached, false = the path goes as close as it could get. Walks, steps up 1 block, drops up to 3, swims; avoids lava, fire, cactus, cobweb and magma. Only uses loaded chunks. opts.maxNodes (default 20000) limits how hard it searches.
 Services.BillboardService|service
 Services.BillboardService.Add|(target, opts) Add(target, {Text, Color, Box, Health, Distance, Tracer, Name, ...}) -> billboard. target: an entity, a block, a Vector3 point, or an entity id.
@@ -810,6 +814,7 @@ Services.PlayerService.GetTarget|() PlayerService.GetTarget(): what you look at:
 Services.PlayerService.GetTargetEntity|() 
 Services.PlayerService.GetTargetBlock|() 
 Services.PlayerService.Click|(button) Click(button?): a real mouse click: "Left" (default; attack or start mining), "Right" (use / place), "Middle" (pick block).
+Services.PlayerService.IsMouseButtonDown|(button, b2) IsMouseButtonDown(button?): see UserInputService.IsMouseButtonDown.
 Services.PlayerService.LeftClick|() 
 Services.PlayerService.RightClick|() 
 Services.PlayerService.MiddleClick|() 
@@ -933,7 +938,10 @@ Services.TweenService|service
 Services.TweenService.Create|(obj?, info, goals) Create.
 Services.UserInputService|service
 Services.UserInputService.IsKeyDown|(key) true when it is key down.
-Services.UserInputService.IsMouseButtonPressed|(button?) true when it is mouse button pressed.
+Services.UserInputService.IsMouseButtonPressed|(button) true when it is mouse button pressed.
+Services.UserInputService.IsLeftMouseDown|() IsLeftMouseDown(), IsRightMouseDown(), IsMiddleMouseDown(): the same as IsMouseButtonDown(1 / 2 / 3).
+Services.UserInputService.IsRightMouseDown|() true when it is right mouse down.
+Services.UserInputService.IsMiddleMouseDown|() true when it is middle mouse down.
 Services.UserInputService.GetMouseLocation|() Returns the mouse location.
 Services.UserInputService.GetScreenSize|() Returns the screen size.
 Services.UserInputService.GetOpenScreen|() Returns the open screen.

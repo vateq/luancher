@@ -1922,6 +1922,10 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 - `Hold(input, seconds?)`: holds the button down until Release(input); with seconds it lets go by itself after that.
 - `Release(input)`: lets go of a held button. ReleaseAll(): lets go of every button this script holds.
 - `ReleaseAll()`: Release all.
+- `IsMouseButtonDown(button?)`: true while that mouse button is down (yours or held by a script); button = 1-5, "Left" / "Right" / "Middle" or Enum.UserInputType.MouseButton1. IsKeyDown(key): the same for a key.
+- `IsKeyDown(key)`: true when it is key down.
+- `IsAttacking()`: IsAttacking(), IsUsing(): true while attack (left) / use (right) is held, by you or by a script.
+- `IsUsing()`: true when it is using.
 - `Pathfind(x, y, z)`: the way there as a list of block positions in order (Vector3, feet level, the first is where you stand). Second value: true when the goal was reached, false = the path goes as close as it could get. Walks, steps up 1 block, drops up to 3, swims; avoids lava, fire, cactus, cobweb and magma. Only uses loaded chunks. opts.maxNodes (default 20000) limits how hard it searches.
 
 ### Services.BillboardService
@@ -2469,6 +2473,7 @@ ClipboardService: the system clipboard.
 - `GetTargetEntity()`
 - `GetTargetBlock()`
 - `Click(button)`: Click(button?): a real mouse click: "Left" (default; attack or start mining), "Right" (use / place), "Middle" (pick block).
+- `IsMouseButtonDown(button, b2)`: IsMouseButtonDown(button?): see UserInputService.IsMouseButtonDown.
 - `LeftClick()`
 - `RightClick()`
 - `MiddleClick()`
@@ -2619,7 +2624,11 @@ ClipboardService: the system clipboard.
 ### Services.UserInputService
 
 - `IsKeyDown(key)`: true when it is key down.
-- `IsMouseButtonPressed(button?)`: true when it is mouse button pressed.
+- `IsMouseButtonDown` = `isMouseButtonDown`
+- `IsMouseButtonPressed(button)`: true when it is mouse button pressed.
+- `IsLeftMouseDown()`: IsLeftMouseDown(), IsRightMouseDown(), IsMiddleMouseDown(): the same as IsMouseButtonDown(1 / 2 / 3).
+- `IsRightMouseDown()`: true when it is right mouse down.
+- `IsMiddleMouseDown()`: true when it is middle mouse down.
 - `GetMouseLocation()`: Returns the mouse location.
 - `GetScreenSize()`: Returns the screen size.
 - `GetOpenScreen()`: Returns the open screen.
