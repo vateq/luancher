@@ -1214,7 +1214,14 @@ async function loadRef() {
   for (const c of docApi.classes) {
     const g = addGroup(c.name, c.name, 'object');
     for (const it of c.items) {
-      const owner = it.sep === ':' ? c.name.charAt(0).toLowerCase() + c.name.slice(1) : c.name;
+      const lower = c.name.charAt(0).toLowerCase() + c.name.slice(1);
+      if (it.kind === 'field') {
+        const desc = it.type ? `(${it.type}) ${it.desc || ''}` : it.desc;
+        g.section.appendChild(refCard(`${lower}.${it.name}`, 'field', desc, it.example, it.handwritten, g));
+        g.count++;
+        continue;
+      }
+      const owner = it.sep === ':' ? lower : c.name;
       g.section.appendChild(refCard(`${owner}${it.sep}${it.name}(${it.params || ''})`, 'method', it.desc, it.example, it.handwritten, g));
       g.count++;
     }

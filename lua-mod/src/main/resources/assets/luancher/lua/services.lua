@@ -162,6 +162,35 @@ local function extra(obj, d, k)
 end
 I.extra = extra
 
+-- Block fields (a block from Services.Blocks, game.Blocks, a raycast...). Data is read when you get the block;
+-- block:Refresh() reads it again. Faces, VisibleFaces, BestFace and IsVisible are read each time you ask.
+-- @field Block.X (number): block coordinates (also .Y and .Z, whole numbers).
+-- @field Block.Position (Vector3): the block corner (X, Y, Z). The center is Position + Vector3.new(0.5, 0.5, 0.5).
+-- @field Block.Id (string): "minecraft:stone".
+-- @field Block.Name (string): the name shown in game ("Stone").
+-- @field Block.Air (boolean): true for air.
+-- @field Block.Hardness (number): how long it takes to mine (-1 = unbreakable).
+-- @field Block.Tool (string): the tool that mines it fastest ("pickaxe", "axe", "shovel", "hoe" or "none").
+-- @field Block.ToolTier (string): the lowest tier that drops it ("wood", "stone", "iron", "diamond").
+-- @field Block.RequiresTool (boolean): true when it drops nothing without the right tool.
+-- @field Block.Transparency (number): 0-1, settable: makes the block see-through on your screen only.
+-- @field Block.Deleted (boolean): true after block:Delete() (hidden on your client).
+-- @field Block.Faces (list of Face): the 6 sides: Top, Bottom, North, South, East, West. Loop: for i, face in block.Faces do ... end
+-- @field Block.VisibleFaces (list of Face): only the faces your eyes can see, the most visible first.
+-- @field Block.BestFace (Face or nil): the most visible face (nearest on a tie); nil when you cannot see the block.
+-- @field Block.IsVisible (boolean): true when your eyes see any part of the block (blocks in the way hide it).
+-- @field Block.State (table): block state properties ({facing = "north", half = "top"...}).
+-- @field Block.Solid (boolean): true for solid blocks. Also FullBlock, Liquid, Fluid, Replaceable.
+-- @field Block.Light (number): light level here; also SkyLight, BlockLight, LightEmission, CanSeeSky.
+-- @field Block.Exposed (boolean): true when at least one side touches air.
+-- @field Block.Biome (string): the biome id at the block.
+-- @field Block.RedstonePower (number): redstone power it gets (0-15); Powered = power above 0.
+-- @field Block.Item (string): the item id of the block.
+-- @field Block.DropsWithHeldItem (boolean): true when the held item makes it drop.
+-- @field Block.BlastResistance (number): explosion resistance. Also Friction, SpeedFactor.
+-- @field Block.Collision (boolean): true when it has a collision box; CollisionBox gives its size.
+-- @field Block.HasBlockEntity (boolean): chests, furnaces, signs...; BlockEntity holds its data.
+-- @field Block.SignText (table or nil): signs: {Front = {4 lines}, Back = {4 lines}}.
 local Block = {}
 local blockFields = { x = "X", y = "Y", z = "Z", id = "Id", name = "Name", air = "Air", hardness = "Hardness", deleted = "Deleted", transparency = "Transparency",
   tool = "Tool", requiresTool = "RequiresTool", toolTier = "ToolTier" }
@@ -242,6 +271,37 @@ end
 function Block:DistanceTo(o) return Vector3.new(self.X + 0.5, self.Y + 0.5, self.Z + 0.5):DistanceTo(o.Position or o) end
 I.makeBlock = makeBlock
 
+-- Entity fields (from Services.EntityService, game.Entities, events...). Data is read when you get the entity;
+-- entity:Refresh() reads it again. Faces, VisibleFaces, BestFace and IsVisible are read each time you ask.
+-- @field Entity.Id (number): the entity id in this world.
+-- @field Entity.Name (string): its name ("Zombie", a player name, a custom name).
+-- @field Entity.Type (string): "minecraft:zombie".
+-- @field Entity.TypeName (string): "Player", "Monster", "Animal", "Villager", "Item", "Experience", "Projectile", "Vehicle" or "Other".
+-- @field Entity.Position (Vector3): feet position (also .X, .Y, .Z).
+-- @field Entity.EyePosition (Vector3): eye position.
+-- @field Entity.Health (number): health (also MaxHealth, HealthPercent, Absorption).
+-- @field Entity.Distance (number): distance from you; HorizontalDistance ignores height.
+-- @field Entity.IsPlayer (boolean): true for players; IsLocalPlayer for you.
+-- @field Entity.Yaw (number): where it looks (also Pitch, HeadYaw, BodyYaw, LookVector).
+-- @field Entity.Alive (boolean): false once it died or was removed.
+-- @field Entity.UUID (string): its UUID.
+-- @field Entity.Hitbox (Hitbox): its box on your client: Size, Offset, Visible, Color... (see the guide, Hitboxes).
+-- @field Entity.Faces (list of Face): the 6 sides of its box. Loop: for i, face in entity.Faces do ... end
+-- @field Entity.VisibleFaces (list of Face): only the sides your eyes can see (blocks in the way hide them), the most visible first.
+-- @field Entity.BestFace (Face or nil): the most visible side; nil when a wall hides the whole entity.
+-- @field Entity.IsVisible (boolean): true when your eyes see any part of it.
+-- @field Entity.CanSee (boolean): true when it can see you (the game's line of sight check).
+-- @field Entity.Size (Vector3): box size; BoundingBox has Min and Max.
+-- @field Entity.Velocity (Vector3): movement per tick; Speed is its length in blocks per second.
+-- @field Entity.OnGround (boolean): also Sprinting, Sneaking, Swimming, InWater, InLava, OnFire, Invisible, Glowing, Riding, Sleeping, FallFlying, Climbing.
+-- @field Entity.Hostile (boolean): true for monsters that attack you; Aggressive, Leashed, Persistent for mobs.
+-- @field Entity.Armor (table): {Head, Chest, Legs, Feet} items; also ArmorValue, MainHand, OffHand.
+-- @field Entity.Effects (list): {Id, Level, Duration} of its potion effects.
+-- @field Entity.Attributes (table): MaxHealth, MovementSpeed, AttackDamage, Armor, ArmorToughness, KnockbackResistance, Scale, EntityReach.
+-- @field Entity.Ping (number): players: latency in ms; also TabName, SkinModel, IsFriend, HeldSlot, Gamemode.
+-- @field Entity.Tamed (boolean): wolves, cats, parrots; also Sitting, OwnedByMe.
+-- @field Entity.OwnerName (string): projectiles: who shot it; OwnerId, MyProjectile.
+-- @field Entity.Item (table): an item on the ground: {Id, Name, Count...}; ItemAge, PickupDelay. XP orbs have XP.
 local Entity = {}
 local entityFields = { entityId = "Id", type = "Type", name = "Name", x = "X", y = "Y", z = "Z", health = "Health",
   maxHealth = "MaxHealth", distance = "Distance", isPlayer = "IsPlayer", ghost = "Ghost", yaw = "Yaw", pitch = "Pitch",
@@ -358,6 +418,23 @@ I.makeEntity = makeEntity
 -- face.Block / face.Entity. face:LookAt(speed?), face:SilentLookAt(seconds?, speed?).
 -- block.VisibleFaces: only the visible ones, the most visible first. block.BestFace: the first of them, or nil.
 -- block.IsVisible: true when any face is visible. Entities have the same.
+-- @field Face.Name (string): "Top", "Bottom", "North", "South", "East" or "West".
+-- @field Face.Direction (string): "up", "down", "north", "south", "east" or "west" (as block:Place's Face).
+-- @field Face.Normal (Vector3): the direction the face points to, e.g. (0, 1, 0) for Top.
+-- @field Face.Center (Vector3): the middle of the face (also .Position).
+-- @field Face.Size (Vector3): its size, 0 across the face: Top of a full block = (1, 0, 1), of a slab too.
+-- @field Face.Area (number): width x height in blocks.
+-- @field Face.IsVisible (boolean): your eyes see part of it: rays to 9 points on it, blocks in the way hide it.
+-- @field Face.VisibleAmount (number): 0-1, how much of it you see (the part of the 9 points that are seen).
+-- @field Face.IsFacingYou (boolean): it points towards your eyes (a face pointing away can never be seen).
+-- @field Face.IsExposed (boolean): no full block is glued to it (false = it can never be seen).
+-- @field Face.IsOnScreen (boolean): its aim point is inside the screen; ScreenX and ScreenY give where.
+-- @field Face.Distance (number): from your eyes to its aim point.
+-- @field Face.InReach (boolean): its visible part is within your reach (blocks: mining reach; entities: attack reach).
+-- @field Face.AimPoint (Vector3): a point on its visible part (the center when nothing is visible).
+-- @field Face.X (number): X, Y, Z = AimPoint, so CameraService.LookAt(face) aims at the part you can see.
+-- @field Face.Block (Block or nil): the block it belongs to (nil for an entity face).
+-- @field Face.Entity (Entity or nil): the entity it belongs to (nil for a block face).
 do
   local Face = {}
   local vecKeys = { Normal = true, Center = true, AimPoint = true, Size = true }
@@ -375,7 +452,9 @@ do
   end
   Face.__newindex = function() rawerror("Face fields are read-only", 2) end
   Face.__tostring = function(f) return "Face(" .. rawget(f, "_d").Name .. " of " .. tostring(rawget(f, "_o")) .. ")" end
+  -- face:LookAt(speed?): turns the camera to the face's AimPoint (speed as CameraService.LookAt).
   function Face:LookAt(speed) return Services.CameraService.LookAt(self.AimPoint, speed) end
+  -- face:SilentLookAt(seconds?, speed?): the player (not the camera) turns to the AimPoint, see CameraService.SilentLookAt.
   function Face:SilentLookAt(seconds, speed) return Services.CameraService.SilentLookAt(self.AimPoint, seconds, speed) end
   local listMT = { __call = function(t, _, i) i = (i or 0) + 1; local v = t[i]; if v ~= nil then return i, v end end }
   local function list(t) return setmetatable(t, listMT) end
@@ -459,28 +538,39 @@ local function mouseNumber(button, where)
   return n
 end
 -- IsMouseButtonDown(button?): true while that mouse button is down: pressed by you or held by a script
--- (Press / Hold / Click). IsMouseButtonPressed(button?): only your real mouse.
+-- (Press / Hold / Click). button = 1-5, "Left" / "Right" / "Middle" or Enum.UserInputType.MouseButton1 (default 1).
 local function isMouseButtonDown(button) return native.isKeyDown("mouse" .. mouseNumber(button, "IsMouseButtonDown")) end
 I.isMouseButtonDown = isMouseButtonDown
 service("UserInputService", {
+  -- IsKeyDown(key): true while the key is down, pressed by you or held by a script. key = Enum.KeyCode.W, "w", "space"...
   IsKeyDown = function(key) return native.isKeyDown(keyOf(key)) end,
   IsMouseButtonDown = isMouseButtonDown,
+  -- IsMouseButtonPressed(button?): like IsMouseButtonDown, but only your real mouse (scripts holding a button do not count).
   IsMouseButtonPressed = function(button) return native.mouseDown(mouseNumber(button, "IsMouseButtonPressed")) end,
-  -- IsLeftMouseDown(), IsRightMouseDown(), IsMiddleMouseDown(): the same as IsMouseButtonDown(1 / 2 / 3).
+  -- IsLeftMouseDown(): the same as IsMouseButtonDown(1).
   IsLeftMouseDown = function() return isMouseButtonDown(1) end,
+  -- IsRightMouseDown(): the same as IsMouseButtonDown(2).
   IsRightMouseDown = function() return isMouseButtonDown(2) end,
+  -- IsMiddleMouseDown(): the same as IsMouseButtonDown(3).
   IsMiddleMouseDown = function() return isMouseButtonDown(3) end,
+  -- GetMouseLocation(): {X, Y} of the mouse in Lua UI pixels.
   GetMouseLocation = function() local x, y = native.mousePosition(); return { X = x, Y = y } end,
+  -- GetScreenSize(): {X, Y}, the screen size in Lua UI pixels.
   GetScreenSize = function() local w, h = native.screenSize(); return { X = w, Y = h } end,
+  -- GetOpenScreen(): the name of the open window ("InventoryScreen", "ChatScreen", "lua" for a Lua menu...) or nil.
   GetOpenScreen = function() return native.screenOpen() end,
   -- CloseScreen(): closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open, unless SetMenuInput(true).
   CloseScreen = function() return native.screenClose() end,
-  -- Simulated input, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...)
-  -- and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
+  -- Click(input): a simulated tap, like a real key or mouse press: Minecraft key bindings react (attack, use,
+  -- inventory...) and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
   Click = function(input) native.simInput(keyOf(input), "click", 1) end,
+  -- Press(input, seconds?): presses and lets go by itself after seconds (default one tap). Does not wait.
   Press = function(input, seconds) native.simInput(keyOf(input), "click", math.max(1, floor((seconds or 0.05) * 20 + 0.5))) end,
+  -- Hold(input): holds the key or button down until Release(input) or the end of the script.
   Hold = function(input) native.simInput(keyOf(input), "down") end,
+  -- Release(input): lets go of a held key or button.
   Release = function(input) native.simInput(keyOf(input), "up") end,
+  -- ReleaseAll(): lets go of everything this script holds.
   ReleaseAll = function() native.simReleaseAll() end,
   -- SetMenuInput(true): every Minecraft key binding keeps working while a window is open (inventory, chests, chat,
   -- the Escape menu on a server), for simulated keys and buttons (Hold, Press, Click) and for PlayerService /
@@ -959,6 +1049,31 @@ ItemService = service("ItemService", {
   end,
 })
 
+-- Item fields (from ItemService, InventoryService, entity.MainHand...).
+-- @field Item.Slot (number): 1-9 hotbar, 10-36 backpack, 37 feet, 38 legs, 39 chest, 40 head, 41 offhand.
+-- @field Item.Id (string): "minecraft:diamond_sword".
+-- @field Item.Name (string): the name shown (a custom name when it has one; HasCustomName).
+-- @field Item.Count (number): how many in the stack; MaxStack is the most a stack holds.
+-- @field Item.Empty (boolean): true for an empty slot.
+-- @field Item.Key (string): the same for items with the same id and data (name, lore, enchantments); durability does not count.
+-- @field Item.Durability (number): uses left; MaxDurability, Damage, DurabilityPercent, Unbreakable.
+-- @field Item.ToolType (string): "pickaxe", "axe", "shovel", "hoe", "sword" or "none"; Kind is a wider kind ("bow", "food"...).
+-- @field Item.Enchantments (list): {Id, Level}; Glint, Enchantable, RepairCost.
+-- @field Item.Lore (list of string): its lore lines.
+-- @field Item.Food (table or nil): {Nutrition, Saturation, CanAlwaysEat} for food.
+-- @field Item.AttackDamage (number): also AttackSpeed.
+-- @field Item.EquipSlot (string): armour: "Head", "Chest", "Legs", "Feet"; ArmorValue, ArmorToughness.
+-- @field Item.IsBlock (boolean): true for blocks you can place; BlockId is the block.
+-- @field Item.Effects (list): potions and tipped arrows: {Id, Level, Duration}.
+-- @field Item.Contents (list): shulker boxes and bundles: the stacks inside.
+-- @field Item.Cooldown (number): 0-1, the item cooldown (ender pearls, shields...).
+-- @field Item.Components (table): every data component as text; CustomData is the custom_data tag.
+-- @method Item:Select(): puts it in your hand (hotbar slot, or swaps it into the hotbar). Returns true when it is held.
+-- @method Item:Interact(): selects it and uses it (right click).
+-- @method Item:Hit(): selects it and attacks with it (left click).
+-- @method Item:InteractStart(): selects it and starts holding use (bow, food, shield).
+-- @method Item:InteractStop(): lets go of use.
+-- @method Item:Refresh(): the item in its slot now.
 -- Methods on item objects: item:Select(), item:Interact(), item:Hit(), item:InteractStart(), item:InteractStop().
 ItemMT.__index = {
   Select = function(it) return ItemService.SelectItem(it.Slot <= 9 and function(x) return x.Slot == it.Slot end or it.Id) end,
@@ -2615,6 +2730,9 @@ TitleService.OnTitle = OnTitle
 -- click does, or show your own dialog (client side) whose buttons call your functions.
 do -- (its own block: the main chunk is near the 200 locals limit)
 local localDialogs = {}
+-- @field Dialog.Id (number): its number; DialogService.Get().LocalId is the same while it is open.
+-- @field Dialog.ButtonClicked (event): (label, values) when one of its buttons is pressed; values = {key = value} of the inputs.
+-- @field Dialog.Closed (event): fires once when it closes (button, Esc, another screen, dialog:Close()).
 local DialogObj = {}
 DialogObj.__index = DialogObj
 -- dialog:IsOpen(): true while your dialog is on screen.
@@ -3247,7 +3365,9 @@ GameService.OnGameLeave = OnGameLeave
 
 -- ClipboardService: the system clipboard.
 service("ClipboardService", {
+  -- Set(text): copies text to the clipboard.
   Set = function(text) native.clipboardSet(tostring(text)) end,
+  -- Get(): the text in the clipboard ("" when none).
   Get = function() return native.clipboardGet() end,
 })
 

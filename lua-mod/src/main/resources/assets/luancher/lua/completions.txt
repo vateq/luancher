@@ -416,10 +416,10 @@ Services.ChatService.RunCommand|(cmd) Run command.
 Services.ChatService.GetMessages|(100) the last 100 chat messages, oldest first (messages[#messages] is the newest). Each one: {Text, Source, Age, Interactions}. messages[1].Interactions[1].Click() clicks its first clickable part.
 Services.ChatService.MessageReceived|event: :Connect(function(...) end)
 Services.ChatService.IsChatting|() ChatService.IsChatting(): the chat (T or /) is open.
-Services.ChatService.GetChatText|() GetChatText(): the text typed in the open chat box, or nil when the chat is closed.
+Services.ChatService.GetChatText|() the text typed in the open chat box, or nil when the chat is closed.
 Services.ClipboardService|ClipboardService: the system clipboard.
-Services.ClipboardService.Set|(text) Sets the .
-Services.ClipboardService.Get|() Returns the value.
+Services.ClipboardService.Set|(text) copies text to the clipboard.
+Services.ClipboardService.Get|() the text in the clipboard ("" when none).
 Services.CraftingService|service
 Services.CraftingService.GetGrid|() {Type = "inventory" or "crafting_table", Width, Height, Grid = {item ids, "" = empty}, Result = item} or nil when another window (chest...) is open.
 Services.CraftingService.IsTableOpen|() true when it is table open.
@@ -479,6 +479,7 @@ Services.EnchantService.IsTableOpen|() Enchanting table (it must be open). GetOp
 Services.EnchantService.GetOptions|() Returns the options.
 Services.EnchantService.Enchant|(option) Enchant(1/2/3): presses that option like clicking it. Returns false when it cannot be bought.
 Services.EntityService|service
+Services.EntityService.GetEntities|(a, filter) GetEntities(32) or GetEntities({range = 128, ignorenames = {"Player1234"}, ignoretypenames = {"Item"}, typenames = {"Monster"}, types = {Enum.Entities.Zombie}, ignoretypes = {...}})
 Services.EntityService.GetLiving|(radius?) Returns the living.
 Services.EntityService.GetNearest|(radius?, filter?) Returns the nearest.
 Services.EntityService.GetEntity|(id) Returns the entity.
@@ -562,13 +563,13 @@ Services.GameService.OnResourcePackAcceptSuccess|event: :Connect(function(...) e
 Services.GameService.OnGameJoin|event: :Connect(function(...) end)
 Services.GameService.OnGameLeave|event: :Connect(function(...) end)
 Services.GameService.Leave|() GameService: joining and leaving worlds and servers. Leave(): leaves the world or server (to the main menu). Returns false when you are not in one.
-Services.GameService.Connect|(ip, port) Connect(ip, port?): joins a server ("play.example.com", 25565 or "play.example.com:25565"). Leaves the current world first. Returns true when the connection started.
-Services.GameService.Reconnect|() Reconnect(): leaves and joins the last server again.
-Services.GameService.GetWorlds|() GetWorlds(): the singleplayer world folder names. JoinWorld(folder): opens one (leaves the current world first).
-Services.GameService.JoinWorld|(name) 
-Services.GameService.GetAddress|() GetAddress(): the server address ("" in singleplayer). IsSingleplayer(): true in your own world.
-Services.GameService.IsSingleplayer|() 
-Services.GameService.Quit|() Quit(): closes Minecraft like the Quit Game button.
+Services.GameService.Connect|(ip, port?) joins a server ("play.example.com", 25565 or "play.example.com:25565"). Leaves the current world first. Returns true when the connection started.
+Services.GameService.Reconnect|() leaves and joins the last server again.
+Services.GameService.GetWorlds|() the singleplayer world folder names. JoinWorld(folder): opens one (leaves the current world first).
+Services.GameService.JoinWorld|(name) Join world.
+Services.GameService.GetAddress|() the server address ("" in singleplayer). IsSingleplayer(): true in your own world.
+Services.GameService.IsSingleplayer|() true when it is singleplayer.
+Services.GameService.Quit|() closes Minecraft like the Quit Game button.
 Services.GameService.Title|functions
 Services.GameService.Title.Get|() Title.Get(): the window title now, e.g. "Minecraft* 26.3 - Multiplayer (3rd-party Server)".
 Services.GameService.Title.Set|(text) Title.Set(text): a new window title (until Title.Reset() or a restart).
@@ -621,6 +622,7 @@ Services.HudService.SetText|(id, text, x?, y?, color) Sets the text.
 Services.HudService.Remove|(id) Removes it.
 Services.HudService.Clear|() Clears it.
 Services.InstanceService|service
+Services.InstanceService.Create|(class, parent?) a new UI object. A gui (LocalGui, MinecraftGui, WorldGui) is shown right away (its Parent is game.UserInterface); set Parent = nil to hide it. Elements go inside a gui or another element.
 Services.InstanceService.GetClasses|() the class names Create accepts.
 Services.InstanceService.IsInstance|(v) true for objects made by Create.
 Services.InventoryService|service
@@ -653,11 +655,22 @@ Services.InventoryService.SelectSlot|(slot) Select slot.
 Services.InventoryService.GetSelectedSlot|() Returns the selected slot.
 Services.InventoryService.EquipItem|(q, hotbarSlot) finds an item, moves it to the hotbar if needed and selects it.
 Services.InventoryService.SlotClick|(slot, clickType) InventoryService.SlotClick(slot, clickType?): clicks a slot of the open menu (chest, furnace, your inventory...). clickType: Enum.InventoryClickType.M1 (default), M2, ShiftM1, ShiftM2, Middle, Drop, DropAll, DoubleClick, Key1-Key9 (swap with that hotbar slot), Offhand; or its name as a string ("ShiftM1"). slot -1 = outside the window.
+Services.InventoryService.GetFreeSlots|() the empty slot numbers of the hotbar and backpack (1-36).
+Services.InventoryService.GetFreeSlotCount|() Returns the free slot count.
+Services.InventoryService.IsFull|() no empty slot in the hotbar and backpack.
+Services.InventoryService.GetHotbar|() items of slots 1-9 (empty slots are items with Empty = true).
+Services.InventoryService.GetBackpack|() items of slots 10-36.
+Services.InventoryService.GetArmor|() {Head, Chest, Legs, Feet}; a missing piece is nil.
+Services.InventoryService.GetOffhand|() Returns the offhand.
+Services.InventoryService.FindAll|(q) every stack that matches (same queries as ItemService.FindItem).
+Services.InventoryService.GetSummary|() {[Key] = {Id, Name, Count}} with every kind of item you carry and its total count.
 Services.InventoryService.GetDamagedItems|(percent) InventoryService.GetDamagedItems(percent?): every item at or under percent durability (default 100 = any wear), the most worn first. Armor and the offhand count too.
 Services.ItemService|service
+Services.ItemService.GetItems|() Returns the items.
 Services.ItemService.WriteBook|(pages, title?) writes the book and quill in your hand ({"page 1", "page 2", ...}, up to 100 pages of 1024 characters). With a title (up to 32 characters) the book is signed. Returns the number of pages.
 Services.ItemService.GetItem|(slot) Returns the item.
 Services.ItemService.GetHeldItem|() Returns the held item.
+Services.ItemService.FindItem|(q) Finds item (nil when there is none).
 Services.ItemService.FindItems|(q) Finds items (nil when there is none).
 Services.ItemService.CountItem|(q) Count item.
 Services.ItemService.HasItem|(q) true when it has item.
@@ -680,11 +693,16 @@ Services.ItemService.SwapHands|() Swap hands.
 Services.ItemService.GetMiningSpeed|(item or slot, block) how fast that item breaks the block (1 = hand). Second value: whether it drops.
 Services.ItemService.CanHarvest|(item or slot, block) true when breaking the block with that item drops it.
 Services.ItemService.OnItemAmountChange|event: :Connect(function(...) end)
-Services.ItemService.GetNbt|(item, asTable) GetNbt(item?, asTable?): the item's NBT (item = slot number or item object; nothing = the held item). GetNbt() -> '{count:1,id:"minecraft:diamond_sword",components:{...}}'; GetNbt(1, true) -> a table.
-Services.ItemService.GetNbtTable|(item) GetNbtTable(item?): the same as GetNbt(item, true).
-Services.ItemService.SetNbt|(item, nbt) SetNbt(item, nbt): replaces the item in that slot (text or table, like GetNbt gives). Creative mode only. Returns true, or false and why. Example: change the name with components = {["minecraft:custom_name"] = "Hi"}.
-Services.ItemService.ToSnbt|(t) ToSnbt(table): a table as SNBT text. IsValidNbt(text): true when it is a valid item (id, count), else false, error.
-Services.ItemService.IsValidNbt|(text) 
+Services.ItemService.GetItemData|(slot?) {Id, Count, Name, Lore, Enchantments = {{Id, Level}}, Damage, MaxDamage, Unbreakable, Glint, Components = {["minecraft:x"] = "value"}, Give = "/give syntax"}. slot: 1-41, default the held item.
+Services.ItemService.EditItem|(slot?, changes) EditItem(changes) or EditItem(slot, changes): changes Name, Lore, Enchantments ({Sharpness = 5} or {{Id = "sharpness", Level = 5}}), StoredEnchantments (books), Count, Damage, Unbreakable, Glint (true / false / "default"), Id (another item, keeping the data), Components ({["minecraft:max_stack_size"] = "64"}). Returns "creative" or "singleplayer" (where it was applied).
+Services.ItemService.GiveItem|(give, slot) GiveItem('diamond_sword[enchantments={sharpness:5}] 1', slot?): an item from /give syntax (needs creative or singleplayer).
+Services.ItemService.GetEnchantmentList|() every enchantment id ("minecraft:sharpness", ...).
+Services.ItemService.CanEditItems|() true, "creative" / "singleplayer", or false and why.
+Services.ItemService.GetNbt|(item?, asTable?) the item's NBT (item = slot number or item object; nothing = the held item). GetNbt() -> '{count:1,id:"minecraft:diamond_sword",components:{...}}'; GetNbt(1, true) -> a table.
+Services.ItemService.GetNbtTable|(item?) the same as GetNbt(item, true).
+Services.ItemService.SetNbt|(item, nbt) replaces the item in that slot (text or table, like GetNbt gives). Creative mode only. Returns true, or false and why. Example: change the name with components = {["minecraft:custom_name"] = "Hi"}.
+Services.ItemService.ToSnbt|(table) a table as SNBT text. IsValidNbt(text): true when it is a valid item (id, count), else false, error.
+Services.ItemService.IsValidNbt|(text) true when it is valid nbt.
 Services.ItemService.GetDurability|(slot) ItemService.GetDurability(slot?): left, max, percent of the item in a slot (the held item when nil).
 Services.JavaService|service
 Services.JavaService.ExecuteJavaCode|(code, ...) compiles (once) and runs the code now. Extra arguments arrive in args[0], args[1]...
@@ -795,7 +813,7 @@ Services.PlayerService.IsSwimming|() true when it is swimming.
 Services.PlayerService.CritPossible|() a hit right now would be a critical hit (the same checks as Minecraft): falling, not on the ground, not climbing, not in water, not blind, not riding, not sprinting, attack charged > 90%.
 Services.PlayerService.GetCritState|() the raw data a crit decision needs, so code can do its own math: {Fall, VelocityY, OnGround, InWater, InLava, Climbing, InWeb, Levitation, Flying, Gliding, Riding, Blind, Sprinting, Charge, JumpDown}
 Services.PlayerService.MacePossible|() holding a mace and falling far enough for a smash attack (more than 1.5 blocks, not on elytra).
-Services.PlayerService.GetEffects|() 
+Services.PlayerService.GetEffects|() Returns the effects.
 Services.PlayerService.HasEffect|(effect) true when it has effect.
 Services.PlayerService.AddClientEffect|(effect, seconds?, level?) Adds client effect.
 Services.PlayerService.RemoveClientEffect|(effect) Removes client effect.
@@ -807,20 +825,20 @@ Services.PlayerService.SetFlyMode|(Enum.FlyMode.CFrame, 1) Creative, Velocity, C
 Services.PlayerService.GetMovementModes|() Returns the movement modes.
 Services.PlayerService.ResetMovement|() Resets movement.
 Services.PlayerService.GetHealthStats|() PlayerService: health stats in one call, plus a few shortcuts.
-Services.PlayerService.GetAbsorption|() 
-Services.PlayerService.GetFood|() 
-Services.PlayerService.IsHungry|(below) 
+Services.PlayerService.GetAbsorption|() Returns the absorption.
+Services.PlayerService.GetFood|() Returns the food.
+Services.PlayerService.IsHungry|(below) true when it is hungry.
 Services.PlayerService.GetTarget|() PlayerService.GetTarget(): what you look at: the entity under the crosshair, else the block, else nil.
-Services.PlayerService.GetTargetEntity|() 
-Services.PlayerService.GetTargetBlock|() 
-Services.PlayerService.Click|(button) Click(button?): a real mouse click: "Left" (default; attack or start mining), "Right" (use / place), "Middle" (pick block).
-Services.PlayerService.IsMouseButtonDown|(button, b2) IsMouseButtonDown(button?): see UserInputService.IsMouseButtonDown.
-Services.PlayerService.LeftClick|() 
-Services.PlayerService.RightClick|() 
-Services.PlayerService.MiddleClick|() 
-Services.PlayerService.Attack|(entity) Attack(entity?): hits that entity, or the one under the crosshair. Returns true when something was hit.
-Services.PlayerService.Interact|(entity) Interact(entity?): right click on that entity, or on what is under the crosshair (entity or block).
-Services.PlayerService.UseItem|() UseItem(): uses the held item (eat, throw, shoot...), like a right click into the air.
+Services.PlayerService.GetTargetEntity|() Returns the target entity.
+Services.PlayerService.GetTargetBlock|() Returns the target block.
+Services.PlayerService.Click|(button?) a real mouse click: "Left" (default; attack or start mining), "Right" (use / place), "Middle" (pick block).
+Services.PlayerService.IsMouseButtonDown|(button?) see UserInputService.IsMouseButtonDown.
+Services.PlayerService.LeftClick|() Left click.
+Services.PlayerService.RightClick|() Right click.
+Services.PlayerService.MiddleClick|() Middle click.
+Services.PlayerService.Attack|(entity?) hits that entity, or the one under the crosshair. Returns true when something was hit.
+Services.PlayerService.Interact|(entity?) right click on that entity, or on what is under the crosshair (entity or block).
+Services.PlayerService.UseItem|() uses the held item (eat, throw, shoot...), like a right click into the air.
 Services.PlayerService.OnClick|event: :Connect(function(...) end)
 Services.PlayerService.OnInteract|event: :Connect(function(...) end)
 Services.PlayerService.OnInteractEntity|event: :Connect(function(...) end)
@@ -862,6 +880,10 @@ Services.RenderService.DrawLine|(from, to) a 3D line drawn every frame (follows 
 Services.RenderService.DrawBox|(target, props) a box around an entity or a block, or at a Vector3 with props.Size. Box fields: Color, Transparency, FillTransparency (1 = no fill), Thickness, Visible, AlwaysOnTop, Size, MaxDistance.
 Services.RenderService.ClearDrawings|() Clears drawings.
 Services.RenderService.GetDrawingCount|() Returns the drawing count.
+Services.RenderService.SetLogo|(on) Sets the logo.
+Services.RenderService.IsLogoShown|() true when it is logo shown.
+Services.RenderService.SetThemeColor|(c) SetThemeColor(Color3 or "#RRGGBB"): the Luancher theme colour in game (menus, logo, notifications, new Lua UI). The launcher calls it by itself when you pick another theme. Saved: it stays after a restart.
+Services.RenderService.GetThemeColor|() the theme colour as a Color3 (use it to give your own UI the launcher's colour).
 Services.RunService|service
 Services.RunService.Delay|(seconds, fn, ...) Delay.
 Services.RunService.Spawn|(fn, ...) Spawn.
@@ -880,6 +902,7 @@ Services.ScoreboardService.GetDisplayed|(slot) the objective name shown in "side
 Services.ScoreboardService.GetScores|(objective) {Owner, Text, Score, ScoreText, Hidden} for every entry, highest score first.
 Services.ScoreboardService.GetScore|(player, objective) the number, or nil. player = a name or an entity.
 Services.ScoreboardService.GetTeams|() {Name, DisplayName, Prefix, Suffix, Color, Players = {names}} for every team.
+Services.ScoreboardService.GetTeam|(player) the team of a player (a name or an entity), or nil.
 Services.ScoreboardService.IsTeammate|(player) true when the player is in your team.
 Services.ServerService|service
 Services.ServerService.GetInfo|() {Address, Name, Singleplayer, Connected, Ping, Players, Brand, LastAddress}
@@ -937,20 +960,21 @@ Services.TitleService.OnTitle|event: :Connect(function(...) end)
 Services.TweenService|service
 Services.TweenService.Create|(obj?, info, goals) Create.
 Services.UserInputService|service
-Services.UserInputService.IsKeyDown|(key) true when it is key down.
-Services.UserInputService.IsMouseButtonPressed|(button) true when it is mouse button pressed.
-Services.UserInputService.IsLeftMouseDown|() IsLeftMouseDown(), IsRightMouseDown(), IsMiddleMouseDown(): the same as IsMouseButtonDown(1 / 2 / 3).
-Services.UserInputService.IsRightMouseDown|() true when it is right mouse down.
-Services.UserInputService.IsMiddleMouseDown|() true when it is middle mouse down.
-Services.UserInputService.GetMouseLocation|() Returns the mouse location.
-Services.UserInputService.GetScreenSize|() Returns the screen size.
-Services.UserInputService.GetOpenScreen|() Returns the open screen.
+Services.UserInputService.IsKeyDown|(key) true while the key is down, pressed by you or held by a script. key = Enum.KeyCode.W, "w", "space"...
+Services.UserInputService.IsMouseButtonDown|(button?) true while that mouse button is down: pressed by you or held by a script (Press / Hold / Click). button = 1-5, "Left" / "Right" / "Middle" or Enum.UserInputType.MouseButton1 (default 1).
+Services.UserInputService.IsMouseButtonPressed|(button?) like IsMouseButtonDown, but only your real mouse (scripts holding a button do not count).
+Services.UserInputService.IsLeftMouseDown|() the same as IsMouseButtonDown(1).
+Services.UserInputService.IsRightMouseDown|() the same as IsMouseButtonDown(2).
+Services.UserInputService.IsMiddleMouseDown|() the same as IsMouseButtonDown(3).
+Services.UserInputService.GetMouseLocation|() {X, Y} of the mouse in Lua UI pixels.
+Services.UserInputService.GetScreenSize|() {X, Y}, the screen size in Lua UI pixels.
+Services.UserInputService.GetOpenScreen|() the name of the open window ("InventoryScreen", "ChatScreen", "lua" for a Lua menu...) or nil.
 Services.UserInputService.CloseScreen|() closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open, unless SetMenuInput(true).
-Services.UserInputService.Click|(input) Simulated input, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...) and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
-Services.UserInputService.Press|(input, seconds?) Press.
-Services.UserInputService.Hold|(input) Hold.
-Services.UserInputService.Release|(input) Release.
-Services.UserInputService.ReleaseAll|() Release all.
+Services.UserInputService.Click|(input) a simulated tap, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...) and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
+Services.UserInputService.Press|(input, seconds?) presses and lets go by itself after seconds (default one tap). Does not wait.
+Services.UserInputService.Hold|(input) holds the key or button down until Release(input) or the end of the script.
+Services.UserInputService.Release|(input) lets go of a held key or button.
+Services.UserInputService.ReleaseAll|() lets go of everything this script holds.
 Services.UserInputService.SetMenuInput|(true) every Minecraft key binding keeps working while a window is open (inventory, chests, chat, the Escape menu on a server), for simulated keys and buttons (Hold, Press, Click) and for PlayerService / ActionService movement: walking, jumping, sneaking, sprinting, attack and mining, use and place, drop, hotbar keys, swap hands. Your own clicks and typing still go to the window. Ends with the script; Se
 Services.UserInputService.IsMenuInput|() true while a script has SetMenuInput on.
 Services.UserInputService.SetMissDelay|(false) a left click that hits nothing (air, too far) no longer blocks attacking and mining for half a second, so holding attack while the crosshair crosses gaps keeps mining at once. Ends with the script; SetMissDelay(true) brings the normal delay back. IsMissDelay(): false while a script has it off.
@@ -1029,8 +1053,8 @@ Color3.fromInt|(n)
 Color3.fromHSV|(h, s, v) 
 Color3:Lerp|(o, t) 
 Color3:ToHex|() 
-DialogObj:IsOpen|() dialog:IsOpen(): true while your dialog is on screen.
-DialogObj:Close|() dialog:Close(): closes it (no button runs).
+Dialog:IsOpen|() dialog:IsOpen(): true while your dialog is on screen.
+Dialog:Close|() dialog:Close(): closes it (no button runs).
 Entity:Refresh|() 
 Entity:ResetData|(dataType) ResetData(dataType): undo what code changed on this entity (Enum.DataType.Hitbox, "Glow", "Highlight", "Billboard", "All").
 Entity:IsAlive|() 
@@ -1047,6 +1071,8 @@ Entity:IsLookingAt|(target, maxAngle) entity:IsLookingAt(target?, maxAngle?): tr
 Event:Cancel|() event:Cancel() / event:UnCancel() / event:IsCancelled(): the same as the EventService functions.
 Event:UnCancel|() 
 Event:IsCancelled|() 
+Face:LookAt|(speed) face:LookAt(speed?): turns the camera to the face's AimPoint (speed as CameraService.LookAt).
+Face:SilentLookAt|(seconds, speed) face:SilentLookAt(seconds?, speed?): the player (not the camera) turns to the AimPoint, see CameraService.SilentLookAt.
 GhostInventory:Close|() 
 GhostInventory:IsOpen|() 
 HookPacketObj:Get|(field) packet:Get(field): one field. packet:Set(field, value): changes it in the packet that goes on.
@@ -1069,6 +1095,23 @@ Inst:CaptureFocus|()
 Inst:ReleaseFocus|() 
 Inst:IsDestroyed|() 
 Inst:Clone|() 
+Item:IsDamageable|() Durability: item.Durability (uses left), item.MaxDurability, item.Damage and item.DurabilityPercent are fields. item:GetDurability() -> left, max, percent (nil for items that do not wear out or are unbreakable). item:IsDamageable(), item:IsLowDurability(percent?) (default 10 %).
+Item:GetDurability|() 
+Item:IsLowDurability|(percent) 
+Item:Drop|(all) 
+Item:Equip|(hotbar) 
+Item:MoveTo|(slot, count) 
+Item:CountAll|() 
+Item:IsArmor|() 
+Item:IsFood|() 
+Item:IsTool|() 
+Item:IsWeapon|() 
+Item:Select|() puts it in your hand (hotbar slot, or swaps it into the hotbar). Returns true when it is held.
+Item:Interact|() selects it and uses it (right click).
+Item:Hit|() selects it and attacks with it (left click).
+Item:InteractStart|() selects it and starts holding use (bow, food, shield).
+Item:InteractStop|() lets go of use.
+Item:Refresh|() the item in its slot now.
 PacketHook:Unhook|() hook:Unhook(): stops the hook. hook:SetEnabled(false) pauses it.
 PacketHook:SetEnabled|(on) 
 Rule:Remove|() rule:Remove(): the item looks normal again.
@@ -1117,6 +1160,100 @@ table.count|(t)
 table.map|(t, fn) table.map(t, fn), table.filter(t, fn): new lists; fn(value, index).
 table.filter|(t, fn) 
 table.reverse|(t) table.reverse(t): a new list in reverse order.
+Block.X|field (number): block coordinates (also .Y and .Z, whole numbers).
+Block.Position|field (Vector3): the block corner (X, Y, Z). The center is Position + Vector3.new(0.5, 0.5, 0.5).
+Block.Id|field (string): "minecraft:stone".
+Block.Name|field (string): the name shown in game ("Stone").
+Block.Air|field (boolean): true for air.
+Block.Hardness|field (number): how long it takes to mine (-1 = unbreakable).
+Block.Tool|field (string): the tool that mines it fastest ("pickaxe", "axe", "shovel", "hoe" or "none").
+Block.ToolTier|field (string): the lowest tier that drops it ("wood", "stone", "iron", "diamond").
+Block.RequiresTool|field (boolean): true when it drops nothing without the right tool.
+Block.Transparency|field (number): 0-1, settable: makes the block see-through on your screen only.
+Block.Deleted|field (boolean): true after block:Delete() (hidden on your client).
+Block.Faces|field (list of Face): the 6 sides: Top, Bottom, North, South, East, West. Loop: for i, face in block.Faces do ... end
+Block.VisibleFaces|field (list of Face): only the faces your eyes can see, the most visible first.
+Block.BestFace|field (Face or nil): the most visible face (nearest on a tie); nil when you cannot see the block.
+Block.IsVisible|field (boolean): true when your eyes see any part of the block (blocks in the way hide it).
+Block.State|field (table): block state properties ({facing = "north", half = "top"...}).
+Block.Solid|field (boolean): true for solid blocks. Also FullBlock, Liquid, Fluid, Replaceable.
+Block.Light|field (number): light level here; also SkyLight, BlockLight, LightEmission, CanSeeSky.
+Block.Exposed|field (boolean): true when at least one side touches air.
+Block.Biome|field (string): the biome id at the block.
+Block.RedstonePower|field (number): redstone power it gets (0-15); Powered = power above 0.
+Block.Item|field (string): the item id of the block.
+Block.DropsWithHeldItem|field (boolean): true when the held item makes it drop.
+Block.BlastResistance|field (number): explosion resistance. Also Friction, SpeedFactor.
+Block.Collision|field (boolean): true when it has a collision box; CollisionBox gives its size.
+Block.HasBlockEntity|field (boolean): chests, furnaces, signs...; BlockEntity holds its data.
+Block.SignText|field (table or nil): signs: {Front = {4 lines}, Back = {4 lines}}.
+Dialog.Id|field (number): its number; DialogService.Get().LocalId is the same while it is open.
+Dialog.ButtonClicked|field (event): (label, values) when one of its buttons is pressed; values = {key = value} of the inputs.
+Dialog.Closed|field (event): fires once when it closes (button, Esc, another screen, dialog:Close()).
+Entity.Id|field (number): the entity id in this world.
+Entity.Name|field (string): its name ("Zombie", a player name, a custom name).
+Entity.Type|field (string): "minecraft:zombie".
+Entity.TypeName|field (string): "Player", "Monster", "Animal", "Villager", "Item", "Experience", "Projectile", "Vehicle" or "Other".
+Entity.Position|field (Vector3): feet position (also .X, .Y, .Z).
+Entity.EyePosition|field (Vector3): eye position.
+Entity.Health|field (number): health (also MaxHealth, HealthPercent, Absorption).
+Entity.Distance|field (number): distance from you; HorizontalDistance ignores height.
+Entity.IsPlayer|field (boolean): true for players; IsLocalPlayer for you.
+Entity.Yaw|field (number): where it looks (also Pitch, HeadYaw, BodyYaw, LookVector).
+Entity.Alive|field (boolean): false once it died or was removed.
+Entity.UUID|field (string): its UUID.
+Entity.Hitbox|field (Hitbox): its box on your client: Size, Offset, Visible, Color... (see the guide, Hitboxes).
+Entity.Faces|field (list of Face): the 6 sides of its box. Loop: for i, face in entity.Faces do ... end
+Entity.VisibleFaces|field (list of Face): only the sides your eyes can see (blocks in the way hide them), the most visible first.
+Entity.BestFace|field (Face or nil): the most visible side; nil when a wall hides the whole entity.
+Entity.IsVisible|field (boolean): true when your eyes see any part of it.
+Entity.CanSee|field (boolean): true when it can see you (the game's line of sight check).
+Entity.Size|field (Vector3): box size; BoundingBox has Min and Max.
+Entity.Velocity|field (Vector3): movement per tick; Speed is its length in blocks per second.
+Entity.OnGround|field (boolean): also Sprinting, Sneaking, Swimming, InWater, InLava, OnFire, Invisible, Glowing, Riding, Sleeping, FallFlying, Climbing.
+Entity.Hostile|field (boolean): true for monsters that attack you; Aggressive, Leashed, Persistent for mobs.
+Entity.Armor|field (table): {Head, Chest, Legs, Feet} items; also ArmorValue, MainHand, OffHand.
+Entity.Effects|field (list): {Id, Level, Duration} of its potion effects.
+Entity.Attributes|field (table): MaxHealth, MovementSpeed, AttackDamage, Armor, ArmorToughness, KnockbackResistance, Scale, EntityReach.
+Entity.Ping|field (number): players: latency in ms; also TabName, SkinModel, IsFriend, HeldSlot, Gamemode.
+Entity.Tamed|field (boolean): wolves, cats, parrots; also Sitting, OwnedByMe.
+Entity.OwnerName|field (string): projectiles: who shot it; OwnerId, MyProjectile.
+Entity.Item|field (table): an item on the ground: {Id, Name, Count...}; ItemAge, PickupDelay. XP orbs have XP.
+Face.Name|field (string): "Top", "Bottom", "North", "South", "East" or "West".
+Face.Direction|field (string): "up", "down", "north", "south", "east" or "west" (as block:Place's Face).
+Face.Normal|field (Vector3): the direction the face points to, e.g. (0, 1, 0) for Top.
+Face.Center|field (Vector3): the middle of the face (also .Position).
+Face.Size|field (Vector3): its size, 0 across the face: Top of a full block = (1, 0, 1), of a slab too.
+Face.Area|field (number): width x height in blocks.
+Face.IsVisible|field (boolean): your eyes see part of it: rays to 9 points on it, blocks in the way hide it.
+Face.VisibleAmount|field (number): 0-1, how much of it you see (the part of the 9 points that are seen).
+Face.IsFacingYou|field (boolean): it points towards your eyes (a face pointing away can never be seen).
+Face.IsExposed|field (boolean): no full block is glued to it (false = it can never be seen).
+Face.IsOnScreen|field (boolean): its aim point is inside the screen; ScreenX and ScreenY give where.
+Face.Distance|field (number): from your eyes to its aim point.
+Face.InReach|field (boolean): its visible part is within your reach (blocks: mining reach; entities: attack reach).
+Face.AimPoint|field (Vector3): a point on its visible part (the center when nothing is visible).
+Face.X|field (number): X, Y, Z = AimPoint, so CameraService.LookAt(face) aims at the part you can see.
+Face.Block|field (Block or nil): the block it belongs to (nil for an entity face).
+Face.Entity|field (Entity or nil): the entity it belongs to (nil for a block face).
+Item.Slot|field (number): 1-9 hotbar, 10-36 backpack, 37 feet, 38 legs, 39 chest, 40 head, 41 offhand.
+Item.Id|field (string): "minecraft:diamond_sword".
+Item.Name|field (string): the name shown (a custom name when it has one; HasCustomName).
+Item.Count|field (number): how many in the stack; MaxStack is the most a stack holds.
+Item.Empty|field (boolean): true for an empty slot.
+Item.Key|field (string): the same for items with the same id and data (name, lore, enchantments); durability does not count.
+Item.Durability|field (number): uses left; MaxDurability, Damage, DurabilityPercent, Unbreakable.
+Item.ToolType|field (string): "pickaxe", "axe", "shovel", "hoe", "sword" or "none"; Kind is a wider kind ("bow", "food"...).
+Item.Enchantments|field (list): {Id, Level}; Glint, Enchantable, RepairCost.
+Item.Lore|field (list of string): its lore lines.
+Item.Food|field (table or nil): {Nutrition, Saturation, CanAlwaysEat} for food.
+Item.AttackDamage|field (number): also AttackSpeed.
+Item.EquipSlot|field (string): armour: "Head", "Chest", "Legs", "Feet"; ArmorValue, ArmorToughness.
+Item.IsBlock|field (boolean): true for blocks you can place; BlockId is the block.
+Item.Effects|field (list): potions and tipped arrows: {Id, Level, Duration}.
+Item.Contents|field (list): shulker boxes and bundles: the stacks inside.
+Item.Cooldown|field (number): 0-1, the item cooldown (ender pearls, shields...).
+Item.Components|field (table): every data component as text; CustomData is the custom_data tag.
 Enum.KeyCode|enum
 Enum.Perspective|enum
 Enum.Events|enum

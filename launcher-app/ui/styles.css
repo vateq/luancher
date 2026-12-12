@@ -546,6 +546,7 @@ input[type=range] { accent-color: var(--accent); }
 .ref-badge { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 99px; line-height: 16px; color: var(--muted); background: var(--panel-2); }
 .ref-badge.event { color: var(--warn); background: rgba(245,183,74,.1); }
 .ref-badge.method { color: var(--blue); background: rgba(91,140,255,.1); }
+.ref-badge.field { color: var(--purple); background: rgba(155,107,255,.08); border: 1px solid rgba(155,107,255,.25); }
 .ref-badge.fn { color: var(--accent); background: var(--accent-soft); }
 .ref-badge.hand { color: var(--purple); background: rgba(155,107,255,.1); }
 .ref-desc { margin: 6px 0 0; color: #cfd5e3; font-size: 13px; line-height: 1.5; }

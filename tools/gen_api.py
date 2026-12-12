@@ -26,6 +26,15 @@ EXTRA_SIGNAL = re.compile(r'^(?:Services\.)?(\w+)\.(\w+) = (\w+|Signal\.new\(.*\
 NESTED = re.compile(r'^(?:Services\.)?(\w+)\.(\w+) = (\w+)\s*$')
 METHOD = re.compile(r'^function (\w+)([:.])(\w+)\(([^)]*)\)')
 COMMENT = re.compile(r'^\s*-- ?(.*)$')
+# -- @field Block.Faces: text   (a field of an object, documented next to its methods)
+FIELD = re.compile(r'^\s*-- ?@field\s+(\w+)\.(\w+)(?:\s*\(([^)]*)\))?\s*:\s*(.*)$')
+# -- @method Item:Select(): text   (a method defined inside a table, which the patterns below cannot see)
+METHOD_TAG = re.compile(r'^\s*-- ?@method\s+(\w+)([:.])(\w+)\(([^)]*)\)\s*:\s*(.*)$')
+INDENTED_METHOD = re.compile(r'^\s+function ([A-Z]\w*)([:.])(\w+)\(([^)]*)\)')
+MT_METHOD = re.compile(r'^(\w+)\.__index\.(\w+) = function\(\w+,?\s*([^)]*)\)')
+# internal table names -> the name scripts know the object by
+CLASS_NAMES = {'DialogObj': 'Dialog', 'ItemMT': 'Item'}
+LOCAL_FN = re.compile(r'^local function (\w+)\(([^)]*)\)')
 
 
 def read(name):
@@ -96,8 +105,17 @@ def explain(fn, params):
     return words(fn).capitalize() + '.'
 
 
-def collect(lines, services, methods, nested=None):
+def collect(lines, services, methods, nested=None, fields=None):
     var_to_service = {}
+    # local functions with their comment, for aliases like IsMouseButtonDown = isMouseButtonDown
+    local_fns = {}
+    pending = []
+    for line in lines:
+        fm = LOCAL_FN.match(line)
+        if fm:
+            local_fns[fm.group(1)] = (fm.group(2), ' '.join(pending).strip())
+        c = COMMENT.match(line)
+        pending = pending + [c.group(1).strip()] if c and not FIELD.match(line) else []
     current = None
     comment = []
     signals = set()
@@ -105,6 +123,11 @@ def collect(lines, services, methods, nested=None):
         if re.match(r'^\s*local\s+\w+(\s*,\s*\w+)*\s*=\s*Signal\.new', line) or re.match(r'^\s*(\w+)\s*=\s*Signal\.new', line):
             for n in re.findall(r'(\w+)\s*(?:,|=)', line.split('=')[0] + '='):
                 signals.add(n)
+        xm = re.match(r'^I\.extend\((?:Services\.)?(\w+),\s*\{\s*$', line)
+        if xm and xm.group(1) in var_to_service:
+            current = var_to_service[xm.group(1)]
+            comment = []
+            continue
         m = SERVICE_START.match(line)
         if m:
             var, name = m.group(1), m.group(2)
@@ -118,6 +141,15 @@ def collect(lines, services, methods, nested=None):
         if current and re.match(r'^}\)', line):
             current = None
             comment = []
+            continue
+        mt = METHOD_TAG.match(line)
+        if mt:
+            methods.setdefault(mt.group(1), []).append((mt.group(3), mt.group(4).strip(), mt.group(2), mt.group(5).strip()))
+            continue
+        fd = FIELD.match(line)
+        if fd:
+            if fields is not None:
+                fields.setdefault(fd.group(1), []).append((fd.group(2), (fd.group(3) or '').strip(), fd.group(4).strip()))
             continue
         c = COMMENT.match(line)
         if c and not line.strip().startswith('---'):
@@ -145,11 +177,23 @@ def collect(lines, services, methods, nested=None):
                     am = ALIAS.match(line)
                     if am:
                         kind = 'event' if am.group(2) in signals or am.group(1).startswith('On') else 'alias'
-                        services[current]['items'].append((kind, am.group(1), am.group(2), desc))
+                        if kind == 'alias' and am.group(2) in local_fns:
+                            params, ldesc = local_fns[am.group(2)]
+                            ldesc = desc or ldesc
+                            sig = re.match(r'^%s\(([\w\s,?.]*)\)\s*:\s*(.*)$' % re.escape(am.group(1)), ldesc)
+                            if sig:
+                                params, ldesc = sig.group(1), sig.group(2)
+                            services[current]['items'].append(('fn', am.group(1), clean_params(params), ldesc or explain(am.group(1), params)))
+                        else:
+                            services[current]['items'].append((kind, am.group(1), am.group(2), desc))
         else:
             em = EXTRA.match(line)
             if em and em.group(1) in var_to_service:
-                services[var_to_service[em.group(1)]]['items'].append(('fn', em.group(2), clean_params(em.group(3)), desc))
+                params = clean_params(em.group(3))
+                sig = re.match(r'^%s\(([\w\s,?.]*)\)\s*:\s*(.*)$' % re.escape(em.group(2)), desc)
+                if sig:
+                    params, desc = sig.group(1), sig.group(2)
+                services[var_to_service[em.group(1)]]['items'].append(('fn', em.group(2), params, desc or explain(em.group(2), params)))
             else:
                 sm = EXTRA_SIGNAL.match(line)
                 if sm and sm.group(1) in var_to_service and (sm.group(3) in signals or sm.group(3).startswith('Signal.new') or sm.group(3).startswith('eventSignal(') or sm.group(3).startswith('Services.EventService.On')):
@@ -158,11 +202,24 @@ def collect(lines, services, methods, nested=None):
                     nm = NESTED.match(line)
                     if nm is not None and nested is not None and nm.group(1) in var_to_service and nm.group(2)[:1].isupper():
                         nested.append((var_to_service[nm.group(1)], nm.group(2), nm.group(3), desc))
-                mm = METHOD.match(line)
+                mm = METHOD.match(line) or INDENTED_METHOD.match(line)
                 if mm and mm.group(1) not in ('I',):
                     methods.setdefault(mm.group(1), []).append((mm.group(3), clean_params(mm.group(4)), mm.group(2), desc))
+                else:
+                    im = MT_METHOD.match(line)
+                    if im:
+                        params = clean_params(im.group(3))
+                        sig = re.match(r'^(?:\w+[:.])?%s\(([\w\s,?.]*)\)\s*:\s*(.*)$' % re.escape(im.group(2)), desc)
+                        d = desc
+                        if sig:
+                            params, d = sig.group(1), sig.group(2)
+                        methods.setdefault(im.group(1), []).append((im.group(2), params, ':', d))
         if line.strip() == '' or not c:
             comment = []
+
+
+OBJ_VAR = {'Block': 'block', 'Entity': 'entity', 'Face': 'face', 'Item': 'item', 'Dialog': 'dialog', 'Hitbox': 'hitbox',
+           'RaycastResult': 'hit'}
 
 
 def first_sentence(s, n=90):
@@ -175,9 +232,9 @@ def first_sentence(s, n=90):
 
 
 def main():
-    services, methods, nested = {}, {}, []
+    services, methods, nested, fields = {}, {}, [], {}
     for f in ('services.lua', 'ui.lua', 'prelude.lua'):
-        collect(read(f), services, methods, nested)
+        collect(read(f), services, methods, nested, fields)
     # Tables of functions inside a service: Services.GameService.Title.Get(), Services.Luancher.MLua.Run(code)
     for svc, field, var, desc in nested:
         if var not in methods:
@@ -185,6 +242,11 @@ def main():
         services[svc]['items'].append(('table', field, '', desc))
         for fn, params, sep, d in methods.pop(var):
             services[svc]['items'].append(('fn', field + '.' + fn, params, d))
+    for old, new in CLASS_NAMES.items():
+        if old in methods:
+            methods.setdefault(new, [])[:0] = methods.pop(old)
+        if old in fields:
+            fields.setdefault(new, [])[:0] = fields.pop(old)
     # Signals with their own Fire (OnConsoleLog:Fire) are not object methods for scripts.
     for k in [k for k in methods if k.startswith('On')]:
         methods.pop(k)
@@ -222,6 +284,9 @@ def main():
             if cls in ('Signal', 'Connection') and fn.startswith('_'):
                 continue
             out.append('%s%s%s|(%s) %s' % (cls, sep, fn, params, desc[:400].replace("|", "/")))
+    for cls in sorted(fields):
+        for fn, typ, desc in fields[cls]:
+            out.append('%s.%s|field%s: %s' % (cls, fn, (' (' + typ + ')') if typ else '', desc[:400].replace("|", "/")))
     for t in enum_types:
         out.append('Enum.%s|enum' % t)
     # Every item, block, entity and effect of the game (Enum.Entities.Player ...), from tools/registry-names.txt.
@@ -277,12 +342,17 @@ def main():
                 line += ': ' + desc
             md.append(line)
         md.append('')
-    md.append('## Object methods')
+    md.append('## Objects: fields and methods')
     md.append('')
-    for cls in sorted(methods):
+    md.append('Objects you get from services (a block, an entity, a face, an item...). Fields are read as `obj.Field`, '
+              'methods are called as `obj:Method()`.')
+    md.append('')
+    for cls in sorted(set(methods) | set(fields)):
         md.append('### %s' % cls)
         md.append('')
-        for fn, params, sep, desc in methods[cls]:
+        for fn, typ, desc in fields.get(cls, []):
+            md.append('- `%s.%s`%s: %s' % (OBJ_VAR.get(cls, cls[0].lower() + cls[1:]), fn, (' (' + typ + ')') if typ else '', desc))
+        for fn, params, sep, desc in methods.get(cls, []):
             line = '- `%s%s%s(%s)`' % (cls if sep == '.' else 'obj', sep, fn, params)
             if desc:
                 line += ': ' + desc
@@ -326,9 +396,18 @@ def main():
             items.append({'kind': kind, 'name': fn, 'params': params if kind == 'fn' else '', 'desc': desc,
                           'example': ex or '', 'handwritten': key in hand})
         api['services'].append({'name': name, 'about': s['about'], 'items': items})
-    for cls in sorted(methods):
+    for cls in sorted(set(methods) | set(fields)):
         items = []
-        for fn, params, sep, desc in methods[cls]:
+        for fn, typ, desc in fields.get(cls, []):
+            key = '%s.%s' % (cls, fn)
+            ex = hand.get(key)
+            if ex is not None:
+                used.add(key)
+            else:
+                ex = gen_examples.field_example(cls, fn)
+            items.append({'kind': 'field', 'name': fn, 'sep': '.', 'params': '', 'type': typ, 'desc': desc, 'example': ex or '',
+                          'handwritten': key in hand})
+        for fn, params, sep, desc in methods.get(cls, []):
             if cls in ('Signal', 'Connection') and fn.startswith('_'):
                 continue
             key = '%s%s%s' % (cls, sep, fn)
@@ -359,6 +438,7 @@ def main():
 
     n_fn = sum(1 for s in services.values() for it in s['items'] if it[0] == 'fn')
     print('services:', len(services), 'functions:', n_fn, 'methods:', sum(len(v) for v in methods.values()),
+          'fields:', sum(len(v) for v in fields.values()),
           'enums:', len(enum_types), 'completions:', completions.count('\n'))
     import gen_blocks
     gen_blocks.main()

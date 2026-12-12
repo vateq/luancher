@@ -43,14 +43,27 @@ into an AI assistant and ask it to write scripts.
    * [Addons: ScratchCode (blocks) and PyCode (Python)](#4b-addons-scratchcode-blocks-and-pycode-python)
 5. [User interface](#5-user-interface)
 6. [ESP and billboards](#6-esp-and-billboards)
-   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [What entities, items and blocks tell you](#6t-what-entities-items-and-blocks-tell-you), [Your account](#6u-your-account-accountservice), [Explorer and the tools windows](#6d-explorer-and-the-tools-windows)
+   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [What entities, items and blocks tell you](#6t-what-entities-items-and-blocks-tell-you), [Your account](#6u-your-account-accountservice), [Explorer and the tools windows](#6d-explorer-and-the-tools-windows), [Faces: what you can see of a block or entity](#6v-faces-what-you-can-see-of-a-block-or-entity), [Dialog windows](#6w-dialog-windows-dialogservice), [More services](#6x-more-services-ghosts-swarm-villagers-enchanting-clipboard-server)
 7. [Camera, including human-like aim](#7-camera-including-human-like-aim)
+   * [Keys and mouse buttons](#keys-and-mouse-buttons-userinputservice)
 8. [Cookbook: complete scripts](#8-cookbook-complete-scripts)
 9. [HTTP](#9-http)
 10. [Running code from the launcher or VS Code](#10-running-code-from-the-launcher-or-vs-code)
 11. [Sandbox limits](#11-sandbox-limits)
 
-Part 2 (generated from the source code) lists every service function, object method and enum.
+Part 2 (generated from the source code) lists every service function, every object field and method
+(Block, Entity, Face, Item, Dialog...) and every enum.
+
+### New in mLua 1.0.10 to 1.0.18
+
+| Version | What came |
+|---|---|
+| 1.0.18 | `block.Faces` / `entity.Faces`: the 6 sides with `IsVisible`, `IsOnScreen`, `InReach`, `AimPoint`; `VisibleFaces`, `BestFace`, `IsVisible` ([6v](#6v-faces-what-you-can-see-of-a-block-or-entity)) |
+| 1.0.17 | `IsMouseButtonDown` in UserInputService, ActionService and PlayerService; `ActionService.IsKeyDown`, `IsAttacking`, `IsUsing` ([7](#keys-and-mouse-buttons-userinputservice)) |
+| 1.0.16 | `DialogService`: the dialog windows of 1.21.6+, and your own dialogs ([6w](#6w-dialog-windows-dialogservice)) |
+| 1.0.15 | `pcall` no longer leaks memory; a script stopped for memory says so in the log |
+| 1.0.13 | `UserInputService.SetMissDelay(false)`: no half-second block after a left click on air |
+| 1.0.11, 1.0.12, 1.0.14 | `UserInputService.SetMenuInput(true)`: key bindings, walking and mining keep working with a window open |
 
 ## 1. Scripts, files and the editor
 
@@ -175,8 +188,9 @@ JSON text, and `string.getnumber(s, index?)` reads a number out of it: `"§6Mone
 | `Vector2` | `Vector2.new(x, y)` |
 | `UDim`, `UDim2` | `UDim.new(scale, offset)`, `UDim2.new(xs, xo, ys, yo)`, `UDim2.fromOffset(x, y)`, `UDim2.fromScale(x, y)`; `.X.Offset`, `.Y.Scale` |
 | `Color3` | `Color3.new(r, g, b)` (0-1), `Color3.fromRGB(r, g, b)` (0-255), `Color3.fromHex("#3DDC84")`, `Color3.fromHSV(h, s, v)` |
-| Block | from `Services.Blocks`: `.X .Y .Z .Position .Id .Name .Air .Hardness .Tool .ToolTier .RequiresTool .Transparency` and methods (Part 2) |
-| Entity | from `Services.EntityService`: `.Id .Name .Type .TypeName .Position .EyePosition .Health .MaxHealth .Distance .IsPlayer .Hitbox` |
+| Block | from `Services.Blocks`: `.X .Y .Z .Position .Id .Name .Air .Hardness .Tool .ToolTier .RequiresTool .Transparency .Faces .VisibleFaces .BestFace .IsVisible` and methods (Part 2) |
+| Entity | from `Services.EntityService`: `.Id .Name .Type .TypeName .Position .EyePosition .Health .MaxHealth .Distance .IsPlayer .Hitbox .Faces .VisibleFaces .BestFace .IsVisible` |
+| Face | `block.Faces[i]`, `entity.Faces[i]`: `.Name .Direction .Normal .Center .Size .Area .IsVisible .VisibleAmount .IsFacingYou .IsExposed .IsOnScreen .Distance .InReach .AimPoint`, `:LookAt()` |
 | Item | from `Services.ItemService`: `.Slot .Id .Name .Count .Empty .Durability .MaxDurability .ToolType` and `:Select()` |
 
 **More data on every object.** Entities, blocks and items carry many more fields (vectors are `Vector3`):
@@ -1268,6 +1282,128 @@ Tools.packetspy.load({ Key = Enum.KeyCode.K })     -- another key to hide / show
 print(Tools.packetspy.IsOpen)
 ```
 
+## 6v. Faces: what you can see of a block or entity
+
+Blocks and entity boxes have 6 sides. `block.Faces` and `entity.Faces` give them, each with what your eyes can see
+of it. Use them to mine or hit only what is really visible (not through other blocks), or to aim at the visible
+part of a half hidden block. Faces are read when you ask, so read them again after you or the camera move.
+
+```lua
+local block = Services.Blocks.GetBlock(10, 64, 20)
+for i, face in block.Faces do                 -- lists loop directly; ipairs works too
+  if face.IsOnScreen and face.IsVisible then
+    Services.CameraService.LookAt(face, 100)  -- aims at face.AimPoint, a point of the face you really see
+    break                                     -- leaves the loop
+  end
+end
+
+print(block.IsVisible)                        -- any part visible?
+local best = block.BestFace                   -- the most visible face, or nil when the block is hidden
+if best and best.InReach then best:LookAt("human") end
+for _, f in block.VisibleFaces do print(f.Name, math.floor(f.VisibleAmount * 100) .. "%") end
+```
+
+| Face field | Meaning |
+|---|---|
+| `Name`, `Direction` | `"Top"`, `"Bottom"`, `"North"`, `"South"`, `"East"`, `"West"`; `Direction` is `"up"`, `"north"`... (as `block:Place{Face = ...}`) |
+| `Normal`, `Center` (= `Position`), `Size`, `Area` | where it points, its middle, its size (`Size` is 0 across the face: the top of a full block is `(1, 0, 1)`), width x height |
+| `IsVisible`, `VisibleAmount` | rays from your eyes to 9 points on the face: visible when any ray reaches it; `VisibleAmount` 0-1 is the part that does |
+| `IsFacingYou`, `IsExposed` | it points towards your eyes; no full block is glued to it. A face that fails either can never be visible |
+| `IsOnScreen`, `ScreenX`, `ScreenY` | the aim point is inside the screen, and where |
+| `Distance`, `InReach` | from your eyes; within mining reach (blocks) or attack reach (entities) |
+| `AimPoint` (and `X`, `Y`, `Z`) | a visible point of the face (the center when none). `LookAt(face)` and `face:LookAt(speed)` aim there |
+| `Block`, `Entity` | what the face belongs to |
+
+Blocks use their real shape (a slab has a low top face). For entities, blocks in the way hide a face, other
+entities do not.
+
+Mining a generator with the camera only, the nearest visible ore first:
+
+```lua
+local function nextTarget()
+  local best, bestDist
+  for _, b in Services.Blocks.FindBlocks("diamond_ore", 5, 30) do
+    local f = b.BestFace
+    if f and f.InReach and (not best or f.Distance < bestDist) then best, bestDist = f, f.Distance end
+  end
+  return best
+end
+
+while true do
+  local face = nextTarget()
+  if face then
+    face:LookAt(10)
+    Services.CameraService.WaitForRotation(1)
+    face.Block:Break(3)
+  else
+    wait(0.2)
+  end
+end
+```
+
+## 6w. Dialog windows (DialogService)
+
+Minecraft 1.21.6 and newer have dialog windows: servers show them with `/dialog` (menus, rules, forms with text
+boxes, checkboxes, option buttons and sliders). `DialogService` reads the open one, fills it and presses its
+buttons exactly like a click. It can also show your own dialog, which only you see.
+
+```lua
+local D = Services.DialogService
+local d = D.WaitFor("Shop", 5)                -- waits up to 5 s for a dialog whose title contains "Shop"
+if d then
+  print(d.Title, d.Text)                      -- also d.Type, d.Body (texts and items), d.Inputs, d.Buttons
+  for _, b in ipairs(d.Buttons) do print(b.Index, b.Label, b.Action, b.Command) end
+  for _, i in ipairs(d.Inputs) do print(i.Key, i.Type, i.Value) end
+  D.SetInput("amount", 64)                    -- text box, checkbox (true/false), option (id, label or number), slider (number)
+  D.Click("Buy")                              -- by label (exact, then any part) or number: D.Click(1)
+end
+D.OnOpened:Connect(function(dialog) print("dialog:", dialog.Title) end)
+```
+
+Other functions: `IsOpen()`, `Get()`, `GetTitle()`, `GetText()`, `GetButtons()`, `GetInput(key)`,
+`Close()` (like Esc; `Close(true)` closes without the dialog's cancel action), `OnClosed`. A button that runs a
+command may first show the game's own "run this command?" screen, as for a real click.
+
+Your own dialog (client side: the server sees nothing; button callbacks get the inputs' values):
+
+```lua
+local dialog = Services.DialogService.Show({
+  Title = "Settings",
+  Body = { "Pick your options", { Item = "diamond_pickaxe", Text = "Mining" } },
+  Inputs = {
+    { Key = "name", Type = "text", Label = "Name", Default = "Steve" },
+    { Key = "auto", Type = "boolean", Label = "Auto mine" },
+    { Key = "mode", Type = "option", Label = "Mode", Options = { "fast", "safe" } },
+    { Key = "range", Type = "slider", Label = "Range", Min = 1, Max = 6, Step = 1, Default = 4 },
+  },
+  Buttons = {
+    { Label = "Save", Callback = function(v) print(v.name, v.auto, v.mode, v.range) end },
+    "Cancel",
+  },
+})
+dialog.Closed:Connect(function() print("closed") end)
+```
+
+`Show` also takes the game's own dialog JSON (the same as `/dialog show`), as a string or a table.
+
+## 6x. More services: ghosts, swarm, villagers, enchanting, clipboard, server
+
+| Service | What it does |
+|---|---|
+| `GhostService` | Things only you see: `SpawnItem`, `SpawnBlock`, `SpawnEntity`, `SpawnInventory({title, rows, slots})` (a fake chest whose clicks call your code), `SetGamemode(Enum.Gamemode.Creative)` (client only), `SetName(name)`, `Clear()` |
+| `SwarmService` | Talk between several Minecraft games on this computer: `Send(text, channel?)`, `OnMessage`, `GetId()` |
+| `VillagerService` | `FindVillagers(radius, profession)`, `GetNearest`, and with the trade window open: `GetTrades()` (prices, uses, discounts), `FindTrade(item)`, `Trade(index or item, times)` |
+| `EnchantService` | Read enchantments: `GetEnchantments(item)`, `GetLevel(item, "sharpness")`, `HasEnchantment`; at an open enchanting table: `GetOptions()`, `Enchant(1/2/3)` |
+| `ClipboardService` | `Set(text)`, `Get()` |
+| `ServerService` | `GetInfo()`, `GetPing()`, `GetPlayers()` (the whole tab list), `IsOnline(name)`, `Disconnect()`, `Connect(address)`, `Reconnect()` |
+
+```lua
+local trades = Services.VillagerService.GetTrades()
+for i, t in ipairs(trades) do print(i, t.Output[1], t.Price, t.Uses .. "/" .. t.MaxUses) end
+Services.SwarmService.OnMessage:Connect(function(text, from) print(from, text) end)
+Services.SwarmService.Send("follow me")
+```
+
 ## 7. Camera, including human-like aim
 
 ```lua
@@ -1309,6 +1445,35 @@ a.Hold(Enum.UserInputType.MouseButton2)         -- hold use (eat, draw a bow) un
 a.Hold(Enum.KeyCode.W, 2)                       -- hold W for 2 seconds (does not wait)
 a.Release(Enum.UserInputType.MouseButton2)      -- let go; a.ReleaseAll() lets go of everything
 ```
+
+### Keys and mouse buttons (UserInputService)
+
+Reading input. "Down" counts your own presses **and** buttons a script holds; `IsMouseButtonPressed` is only the real mouse.
+
+```lua
+local U = Services.UserInputService
+print(U.IsKeyDown(Enum.KeyCode.W), U.IsKeyDown("space"))
+print(U.IsMouseButtonDown(1), U.IsMouseButtonDown("Right"), U.IsMouseButtonDown(Enum.UserInputType.MouseButton3))
+print(U.IsLeftMouseDown(), U.IsRightMouseDown(), U.IsMouseButtonPressed(2))
+print(Services.ActionService.IsAttacking(), Services.ActionService.IsUsing())   -- left / right held
+print(Services.PlayerService.IsMouseButtonDown("Left"))
+U.InputBegan:Connect(function(input) print("down", input.KeyCode, input.UserInputType) end)
+local key = Services.BindService.WaitForKey(5)  -- the next key or mouse button you press
+```
+
+Buttons: `1`-`5` (4 and 5 are the side buttons), `"Left"`, `"Right"`, `"Middle"`, `"M1"`, `"mouse2"` or
+`Enum.UserInputType.MouseButton1`. `U.Click`, `U.Press`, `U.Hold`, `U.Release` simulate input like `ActionService`.
+
+**With a window open.** Minecraft ignores key bindings while a window (inventory, chest, chat) is open. A script can
+change that:
+
+```lua
+U.SetMenuInput(true)     -- walking, jumping, attack and mining, use, hotbar keys keep working with a window open
+U.SetMissDelay(false)    -- a left click on air no longer blocks attacking and mining for half a second
+-- both end with the script; U.IsMenuInput(), U.IsMissDelay()
+```
+
+`CloseScreen()` closes the open window and `GetOpenScreen()` names it.
 
 ## 8. Cookbook: complete scripts
 
@@ -2017,14 +2182,14 @@ Every function below is called as `Services.<Service>.<Function>(...)`. A colon 
 - `GetMessages(100)`: the last 100 chat messages, oldest first (messages[#messages] is the newest). Each one: {Text, Source, Age, Interactions}. messages[1].Interactions[1].Click() clicks its first clickable part.
 - `MessageReceived` (event)
 - `IsChatting()`: ChatService.IsChatting(): the chat (T or /) is open.
-- `GetChatText()`: GetChatText(): the text typed in the open chat box, or nil when the chat is closed.
+- `GetChatText()`: the text typed in the open chat box, or nil when the chat is closed.
 
 ### Services.ClipboardService
 
 ClipboardService: the system clipboard.
 
-- `Set(text)`: Sets the .
-- `Get()`: Returns the value.
+- `Set(text)`: copies text to the clipboard.
+- `Get()`: the text in the clipboard ("" when none).
 
 ### Services.CraftingService
 
@@ -2098,7 +2263,7 @@ ClipboardService: the system clipboard.
 
 ### Services.EntityService
 
-- `GetEntities` = `getEntities`
+- `GetEntities(a, filter)`: GetEntities(32) or GetEntities({range = 128, ignorenames = {"Player1234"}, ignoretypenames = {"Item"}, typenames = {"Monster"}, types = {Enum.Entities.Zombie}, ignoretypes = {...}})
 - `GetLiving(radius?)`: Returns the living.
 - `GetNearest(radius?, filter?)`: Returns the nearest.
 - `GetEntity(id)`: Returns the entity.
@@ -2190,13 +2355,13 @@ ClipboardService: the system clipboard.
 - `OnGameJoin` (event)
 - `OnGameLeave` (event)
 - `Leave()`: GameService: joining and leaving worlds and servers. Leave(): leaves the world or server (to the main menu). Returns false when you are not in one.
-- `Connect(ip, port)`: Connect(ip, port?): joins a server ("play.example.com", 25565 or "play.example.com:25565"). Leaves the current world first. Returns true when the connection started.
-- `Reconnect()`: Reconnect(): leaves and joins the last server again.
-- `GetWorlds()`: GetWorlds(): the singleplayer world folder names. JoinWorld(folder): opens one (leaves the current world first).
-- `JoinWorld(name)`
-- `GetAddress()`: GetAddress(): the server address ("" in singleplayer). IsSingleplayer(): true in your own world.
-- `IsSingleplayer()`
-- `Quit()`: Quit(): closes Minecraft like the Quit Game button.
+- `Connect(ip, port?)`: joins a server ("play.example.com", 25565 or "play.example.com:25565"). Leaves the current world first. Returns true when the connection started.
+- `Reconnect()`: leaves and joins the last server again.
+- `GetWorlds()`: the singleplayer world folder names. JoinWorld(folder): opens one (leaves the current world first).
+- `JoinWorld(name)`: Join world.
+- `GetAddress()`: the server address ("" in singleplayer). IsSingleplayer(): true in your own world.
+- `IsSingleplayer()`: true when it is singleplayer.
+- `Quit()`: closes Minecraft like the Quit Game button.
 - `Title` (functions below)
 - `Title.Get()`: Title.Get(): the window title now, e.g. "Minecraft* 26.3 - Multiplayer (3rd-party Server)".
 - `Title.Set(text)`: Title.Set(text): a new window title (until Title.Reset() or a restart).
@@ -2259,7 +2424,7 @@ ClipboardService: the system clipboard.
 
 ### Services.InstanceService
 
-- `Create` = `create`: Create(class, parent?): a new UI object. A gui (LocalGui, MinecraftGui, WorldGui) is shown right away (its Parent is game.UserInterface); set Parent = nil to hide it. Elements go inside a gui or another element.
+- `Create(class, parent?)`: a new UI object. A gui (LocalGui, MinecraftGui, WorldGui) is shown right away (its Parent is game.UserInterface); set Parent = nil to hide it. Elements go inside a gui or another element.
 - `GetClasses()`: the class names Create accepts.
 - `IsInstance(v)`: true for objects made by Create.
 
@@ -2294,15 +2459,24 @@ ClipboardService: the system clipboard.
 - `GetSelectedSlot()`: Returns the selected slot.
 - `EquipItem(q, hotbarSlot)`: finds an item, moves it to the hotbar if needed and selects it.
 - `SlotClick(slot, clickType)`: InventoryService.SlotClick(slot, clickType?): clicks a slot of the open menu (chest, furnace, your inventory...). clickType: Enum.InventoryClickType.M1 (default), M2, ShiftM1, ShiftM2, Middle, Drop, DropAll, DoubleClick, Key1-Key9 (swap with that hotbar slot), Offhand; or its name as a string ("ShiftM1"). slot -1 = outside the window.
+- `GetFreeSlots()`: the empty slot numbers of the hotbar and backpack (1-36).
+- `GetFreeSlotCount()`: Returns the free slot count.
+- `IsFull()`: no empty slot in the hotbar and backpack.
+- `GetHotbar()`: items of slots 1-9 (empty slots are items with Empty = true).
+- `GetBackpack()`: items of slots 10-36.
+- `GetArmor()`: {Head, Chest, Legs, Feet}; a missing piece is nil.
+- `GetOffhand()`: Returns the offhand.
+- `FindAll(q)`: every stack that matches (same queries as ItemService.FindItem).
+- `GetSummary()`: {[Key] = {Id, Name, Count}} with every kind of item you carry and its total count.
 - `GetDamagedItems(percent)`: InventoryService.GetDamagedItems(percent?): every item at or under percent durability (default 100 = any wear), the most worn first. Armor and the offhand count too.
 
 ### Services.ItemService
 
-- `GetItems` = `allItems`
+- `GetItems()`: Returns the items.
 - `WriteBook(pages, title?)`: writes the book and quill in your hand ({"page 1", "page 2", ...}, up to 100 pages of 1024 characters). With a title (up to 32 characters) the book is signed. Returns the number of pages.
 - `GetItem(slot)`: Returns the item.
 - `GetHeldItem()`: Returns the held item.
-- `FindItem` = `findItem`
+- `FindItem(q)`: Finds item (nil when there is none).
 - `FindItems(q)`: Finds items (nil when there is none).
 - `CountItem(q)`: Count item.
 - `HasItem(q)`: true when it has item.
@@ -2325,11 +2499,16 @@ ClipboardService: the system clipboard.
 - `GetMiningSpeed(item or slot, block)`: how fast that item breaks the block (1 = hand). Second value: whether it drops.
 - `CanHarvest(item or slot, block)`: true when breaking the block with that item drops it.
 - `OnItemAmountChange` (event)
-- `GetNbt(item, asTable)`: GetNbt(item?, asTable?): the item's NBT (item = slot number or item object; nothing = the held item). GetNbt() -> '{count:1,id:"minecraft:diamond_sword",components:{...}}'; GetNbt(1, true) -> a table.
-- `GetNbtTable(item)`: GetNbtTable(item?): the same as GetNbt(item, true).
-- `SetNbt(item, nbt)`: SetNbt(item, nbt): replaces the item in that slot (text or table, like GetNbt gives). Creative mode only. Returns true, or false and why. Example: change the name with components = {["minecraft:custom_name"] = "Hi"}.
-- `ToSnbt(t)`: ToSnbt(table): a table as SNBT text. IsValidNbt(text): true when it is a valid item (id, count), else false, error.
-- `IsValidNbt(text)`
+- `GetItemData(slot?)`: {Id, Count, Name, Lore, Enchantments = {{Id, Level}}, Damage, MaxDamage, Unbreakable, Glint, Components = {["minecraft:x"] = "value"}, Give = "/give syntax"}. slot: 1-41, default the held item.
+- `EditItem(slot?, changes)`: EditItem(changes) or EditItem(slot, changes): changes Name, Lore, Enchantments ({Sharpness = 5} or {{Id = "sharpness", Level = 5}}), StoredEnchantments (books), Count, Damage, Unbreakable, Glint (true / false / "default"), Id (another item, keeping the data), Components ({["minecraft:max_stack_size"] = "64"}). Returns "creative" or "singleplayer" (where it was applied).
+- `GiveItem(give, slot)`: GiveItem('diamond_sword[enchantments={sharpness:5}] 1', slot?): an item from /give syntax (needs creative or singleplayer).
+- `GetEnchantmentList()`: every enchantment id ("minecraft:sharpness", ...).
+- `CanEditItems()`: true, "creative" / "singleplayer", or false and why.
+- `GetNbt(item?, asTable?)`: the item's NBT (item = slot number or item object; nothing = the held item). GetNbt() -> '{count:1,id:"minecraft:diamond_sword",components:{...}}'; GetNbt(1, true) -> a table.
+- `GetNbtTable(item?)`: the same as GetNbt(item, true).
+- `SetNbt(item, nbt)`: replaces the item in that slot (text or table, like GetNbt gives). Creative mode only. Returns true, or false and why. Example: change the name with components = {["minecraft:custom_name"] = "Hi"}.
+- `ToSnbt(table)`: a table as SNBT text. IsValidNbt(text): true when it is a valid item (id, count), else false, error.
+- `IsValidNbt(text)`: true when it is valid nbt.
 - `GetDurability(slot)`: ItemService.GetDurability(slot?): left, max, percent of the item in a slot (the held item when nil).
 
 ### Services.JavaService
@@ -2454,7 +2633,7 @@ ClipboardService: the system clipboard.
 - `CritPossible()`: a hit right now would be a critical hit (the same checks as Minecraft): falling, not on the ground, not climbing, not in water, not blind, not riding, not sprinting, attack charged > 90%.
 - `GetCritState()`: the raw data a crit decision needs, so code can do its own math: {Fall, VelocityY, OnGround, InWater, InLava, Climbing, InWeb, Levitation, Flying, Gliding, Riding, Blind, Sprinting, Charge, JumpDown}
 - `MacePossible()`: holding a mace and falling far enough for a smash attack (more than 1.5 blocks, not on elytra).
-- `GetEffects()`
+- `GetEffects()`: Returns the effects.
 - `HasEffect(effect)`: true when it has effect.
 - `AddClientEffect(effect, seconds?, level?)`: Adds client effect.
 - `RemoveClientEffect(effect)`: Removes client effect.
@@ -2466,20 +2645,20 @@ ClipboardService: the system clipboard.
 - `GetMovementModes()`: Returns the movement modes.
 - `ResetMovement()`: Resets movement.
 - `GetHealthStats()`: PlayerService: health stats in one call, plus a few shortcuts.
-- `GetAbsorption()`
-- `GetFood()`
-- `IsHungry(below)`
+- `GetAbsorption()`: Returns the absorption.
+- `GetFood()`: Returns the food.
+- `IsHungry(below)`: true when it is hungry.
 - `GetTarget()`: PlayerService.GetTarget(): what you look at: the entity under the crosshair, else the block, else nil.
-- `GetTargetEntity()`
-- `GetTargetBlock()`
-- `Click(button)`: Click(button?): a real mouse click: "Left" (default; attack or start mining), "Right" (use / place), "Middle" (pick block).
-- `IsMouseButtonDown(button, b2)`: IsMouseButtonDown(button?): see UserInputService.IsMouseButtonDown.
-- `LeftClick()`
-- `RightClick()`
-- `MiddleClick()`
-- `Attack(entity)`: Attack(entity?): hits that entity, or the one under the crosshair. Returns true when something was hit.
-- `Interact(entity)`: Interact(entity?): right click on that entity, or on what is under the crosshair (entity or block).
-- `UseItem()`: UseItem(): uses the held item (eat, throw, shoot...), like a right click into the air.
+- `GetTargetEntity()`: Returns the target entity.
+- `GetTargetBlock()`: Returns the target block.
+- `Click(button?)`: a real mouse click: "Left" (default; attack or start mining), "Right" (use / place), "Middle" (pick block).
+- `IsMouseButtonDown(button?)`: see UserInputService.IsMouseButtonDown.
+- `LeftClick()`: Left click.
+- `RightClick()`: Right click.
+- `MiddleClick()`: Middle click.
+- `Attack(entity?)`: hits that entity, or the one under the crosshair. Returns true when something was hit.
+- `Interact(entity?)`: right click on that entity, or on what is under the crosshair (entity or block).
+- `UseItem()`: uses the held item (eat, throw, shoot...), like a right click into the air.
 - `OnClick` (event): The player's events, the same signals as Services.EventService.On* (handlers get (thing, event)).
 - `OnInteract` (event)
 - `OnInteractEntity` (event)
@@ -2525,6 +2704,10 @@ ClipboardService: the system clipboard.
 - `DrawBox(target, props)`: a box around an entity or a block, or at a Vector3 with props.Size. Box fields: Color, Transparency, FillTransparency (1 = no fill), Thickness, Visible, AlwaysOnTop, Size, MaxDistance.
 - `ClearDrawings()`: Clears drawings.
 - `GetDrawingCount()`: Returns the drawing count.
+- `SetLogo(on)`: Sets the logo.
+- `IsLogoShown()`: true when it is logo shown.
+- `SetThemeColor(c)`: SetThemeColor(Color3 or "#RRGGBB"): the Luancher theme colour in game (menus, logo, notifications, new Lua UI). The launcher calls it by itself when you pick another theme. Saved: it stays after a restart.
+- `GetThemeColor()`: the theme colour as a Color3 (use it to give your own UI the launcher's colour).
 
 ### Services.RunService
 
@@ -2547,7 +2730,7 @@ ClipboardService: the system clipboard.
 - `GetScores(objective)`: {Owner, Text, Score, ScoreText, Hidden} for every entry, highest score first.
 - `GetScore(player, objective)`: the number, or nil. player = a name or an entity.
 - `GetTeams()`: {Name, DisplayName, Prefix, Suffix, Color, Players = {names}} for every team.
-- `GetTeam` = `teamOf`: GetTeam(player): the team of a player (a name or an entity), or nil.
+- `GetTeam(player)`: the team of a player (a name or an entity), or nil.
 - `IsTeammate(player)`: true when the player is in your team.
 
 ### Services.ServerService
@@ -2623,21 +2806,21 @@ ClipboardService: the system clipboard.
 
 ### Services.UserInputService
 
-- `IsKeyDown(key)`: true when it is key down.
-- `IsMouseButtonDown` = `isMouseButtonDown`
-- `IsMouseButtonPressed(button)`: true when it is mouse button pressed.
-- `IsLeftMouseDown()`: IsLeftMouseDown(), IsRightMouseDown(), IsMiddleMouseDown(): the same as IsMouseButtonDown(1 / 2 / 3).
-- `IsRightMouseDown()`: true when it is right mouse down.
-- `IsMiddleMouseDown()`: true when it is middle mouse down.
-- `GetMouseLocation()`: Returns the mouse location.
-- `GetScreenSize()`: Returns the screen size.
-- `GetOpenScreen()`: Returns the open screen.
+- `IsKeyDown(key)`: true while the key is down, pressed by you or held by a script. key = Enum.KeyCode.W, "w", "space"...
+- `IsMouseButtonDown(button?)`: true while that mouse button is down: pressed by you or held by a script (Press / Hold / Click). button = 1-5, "Left" / "Right" / "Middle" or Enum.UserInputType.MouseButton1 (default 1).
+- `IsMouseButtonPressed(button?)`: like IsMouseButtonDown, but only your real mouse (scripts holding a button do not count).
+- `IsLeftMouseDown()`: the same as IsMouseButtonDown(1).
+- `IsRightMouseDown()`: the same as IsMouseButtonDown(2).
+- `IsMiddleMouseDown()`: the same as IsMouseButtonDown(3).
+- `GetMouseLocation()`: {X, Y} of the mouse in Lua UI pixels.
+- `GetScreenSize()`: {X, Y}, the screen size in Lua UI pixels.
+- `GetOpenScreen()`: the name of the open window ("InventoryScreen", "ChatScreen", "lua" for a Lua menu...) or nil.
 - `CloseScreen()`: closes whatever window is open (chest, menu, chat). Minecraft keys (and simulated clicks) only act with no window open, unless SetMenuInput(true).
-- `Click(input)`: Simulated input, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...) and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
-- `Press(input, seconds?)`: Press.
-- `Hold(input)`: Hold.
-- `Release(input)`: Release.
-- `ReleaseAll()`: Release all.
+- `Click(input)`: a simulated tap, like a real key or mouse press: Minecraft key bindings react (attack, use, inventory...) and so do Luancher binds and IsKeyDown. input = Enum.UserInputType.MouseButton1/2/3, Enum.KeyCode.X or "g".
+- `Press(input, seconds?)`: presses and lets go by itself after seconds (default one tap). Does not wait.
+- `Hold(input)`: holds the key or button down until Release(input) or the end of the script.
+- `Release(input)`: lets go of a held key or button.
+- `ReleaseAll()`: lets go of everything this script holds.
 - `SetMenuInput(true)`: every Minecraft key binding keeps working while a window is open (inventory, chests, chat, the Escape menu on a server), for simulated keys and buttons (Hold, Press, Click) and for PlayerService / ActionService movement: walking, jumping, sneaking, sprinting, attack and mining, use and place, drop, hotbar keys, swap hands. Your own clicks and typing still go to the window. Ends with the script; SetMenuInput(false) turns it off.
 - `IsMenuInput()`: true while a script has SetMenuInput on.
 - `SetMissDelay(false)`: a left click that hits nothing (air, too far) no longer blocks attacking and mining for half a second, so holding attack while the crosshair crosses gaps keeps mining at once. Ends with the script; SetMissDelay(true) brings the normal delay back. IsMissDelay(): false while a script has it off.
@@ -2695,7 +2878,9 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `GetLight(pos)`: light level 0-15 there (max of block and sky light), plus block light and sky light.
 - `CanMobsSpawn(pos)`: block light 0 (mobs spawn in the dark since 1.18).
 
-## Object methods
+## Objects: fields and methods
+
+Objects you get from services (a block, an entity, a face, an item...). Fields are read as `obj.Field`, methods are called as `obj:Method()`.
 
 ### BillboardMethods
 
@@ -2713,6 +2898,33 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 
 ### Block
 
+- `block.X` (number): block coordinates (also .Y and .Z, whole numbers).
+- `block.Position` (Vector3): the block corner (X, Y, Z). The center is Position + Vector3.new(0.5, 0.5, 0.5).
+- `block.Id` (string): "minecraft:stone".
+- `block.Name` (string): the name shown in game ("Stone").
+- `block.Air` (boolean): true for air.
+- `block.Hardness` (number): how long it takes to mine (-1 = unbreakable).
+- `block.Tool` (string): the tool that mines it fastest ("pickaxe", "axe", "shovel", "hoe" or "none").
+- `block.ToolTier` (string): the lowest tier that drops it ("wood", "stone", "iron", "diamond").
+- `block.RequiresTool` (boolean): true when it drops nothing without the right tool.
+- `block.Transparency` (number): 0-1, settable: makes the block see-through on your screen only.
+- `block.Deleted` (boolean): true after block:Delete() (hidden on your client).
+- `block.Faces` (list of Face): the 6 sides: Top, Bottom, North, South, East, West. Loop: for i, face in block.Faces do ... end
+- `block.VisibleFaces` (list of Face): only the faces your eyes can see, the most visible first.
+- `block.BestFace` (Face or nil): the most visible face (nearest on a tie); nil when you cannot see the block.
+- `block.IsVisible` (boolean): true when your eyes see any part of the block (blocks in the way hide it).
+- `block.State` (table): block state properties ({facing = "north", half = "top"...}).
+- `block.Solid` (boolean): true for solid blocks. Also FullBlock, Liquid, Fluid, Replaceable.
+- `block.Light` (number): light level here; also SkyLight, BlockLight, LightEmission, CanSeeSky.
+- `block.Exposed` (boolean): true when at least one side touches air.
+- `block.Biome` (string): the biome id at the block.
+- `block.RedstonePower` (number): redstone power it gets (0-15); Powered = power above 0.
+- `block.Item` (string): the item id of the block.
+- `block.DropsWithHeldItem` (boolean): true when the held item makes it drop.
+- `block.BlastResistance` (number): explosion resistance. Also Friction, SpeedFactor.
+- `block.Collision` (boolean): true when it has a collision box; CollisionBox gives its size.
+- `block.HasBlockEntity` (boolean): chests, furnaces, signs...; BlockEntity holds its data.
+- `block.SignText` (table or nil): signs: {Front = {4 lines}, Back = {4 lines}}.
 - `obj:ResetTransparency()`
 - `obj:Delete()`
 - `obj:UnDelete()`
@@ -2743,13 +2955,45 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `obj:Lerp(o, t)`
 - `obj:ToHex()`
 
-### DialogObj
+### Dialog
 
+- `dialog.Id` (number): its number; DialogService.Get().LocalId is the same while it is open.
+- `dialog.ButtonClicked` (event): (label, values) when one of its buttons is pressed; values = {key = value} of the inputs.
+- `dialog.Closed` (event): fires once when it closes (button, Esc, another screen, dialog:Close()).
 - `obj:IsOpen()`: dialog:IsOpen(): true while your dialog is on screen.
 - `obj:Close()`: dialog:Close(): closes it (no button runs).
 
 ### Entity
 
+- `entity.Id` (number): the entity id in this world.
+- `entity.Name` (string): its name ("Zombie", a player name, a custom name).
+- `entity.Type` (string): "minecraft:zombie".
+- `entity.TypeName` (string): "Player", "Monster", "Animal", "Villager", "Item", "Experience", "Projectile", "Vehicle" or "Other".
+- `entity.Position` (Vector3): feet position (also .X, .Y, .Z).
+- `entity.EyePosition` (Vector3): eye position.
+- `entity.Health` (number): health (also MaxHealth, HealthPercent, Absorption).
+- `entity.Distance` (number): distance from you; HorizontalDistance ignores height.
+- `entity.IsPlayer` (boolean): true for players; IsLocalPlayer for you.
+- `entity.Yaw` (number): where it looks (also Pitch, HeadYaw, BodyYaw, LookVector).
+- `entity.Alive` (boolean): false once it died or was removed.
+- `entity.UUID` (string): its UUID.
+- `entity.Hitbox` (Hitbox): its box on your client: Size, Offset, Visible, Color... (see the guide, Hitboxes).
+- `entity.Faces` (list of Face): the 6 sides of its box. Loop: for i, face in entity.Faces do ... end
+- `entity.VisibleFaces` (list of Face): only the sides your eyes can see (blocks in the way hide them), the most visible first.
+- `entity.BestFace` (Face or nil): the most visible side; nil when a wall hides the whole entity.
+- `entity.IsVisible` (boolean): true when your eyes see any part of it.
+- `entity.CanSee` (boolean): true when it can see you (the game's line of sight check).
+- `entity.Size` (Vector3): box size; BoundingBox has Min and Max.
+- `entity.Velocity` (Vector3): movement per tick; Speed is its length in blocks per second.
+- `entity.OnGround` (boolean): also Sprinting, Sneaking, Swimming, InWater, InLava, OnFire, Invisible, Glowing, Riding, Sleeping, FallFlying, Climbing.
+- `entity.Hostile` (boolean): true for monsters that attack you; Aggressive, Leashed, Persistent for mobs.
+- `entity.Armor` (table): {Head, Chest, Legs, Feet} items; also ArmorValue, MainHand, OffHand.
+- `entity.Effects` (list): {Id, Level, Duration} of its potion effects.
+- `entity.Attributes` (table): MaxHealth, MovementSpeed, AttackDamage, Armor, ArmorToughness, KnockbackResistance, Scale, EntityReach.
+- `entity.Ping` (number): players: latency in ms; also TabName, SkinModel, IsFriend, HeldSlot, Gamemode.
+- `entity.Tamed` (boolean): wolves, cats, parrots; also Sitting, OwnedByMe.
+- `entity.OwnerName` (string): projectiles: who shot it; OwnerId, MyProjectile.
+- `entity.Item` (table): an item on the ground: {Id, Name, Count...}; ItemAge, PickupDelay. XP orbs have XP.
 - `obj:Refresh()`
 - `obj:ResetData(dataType)`: ResetData(dataType): undo what code changed on this entity (Enum.DataType.Hitbox, "Glow", "Highlight", "Billboard", "All").
 - `obj:IsAlive()`
@@ -2769,6 +3013,28 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `obj:Cancel()`: event:Cancel() / event:UnCancel() / event:IsCancelled(): the same as the EventService functions.
 - `obj:UnCancel()`
 - `obj:IsCancelled()`
+
+### Face
+
+- `face.Name` (string): "Top", "Bottom", "North", "South", "East" or "West".
+- `face.Direction` (string): "up", "down", "north", "south", "east" or "west" (as block:Place's Face).
+- `face.Normal` (Vector3): the direction the face points to, e.g. (0, 1, 0) for Top.
+- `face.Center` (Vector3): the middle of the face (also .Position).
+- `face.Size` (Vector3): its size, 0 across the face: Top of a full block = (1, 0, 1), of a slab too.
+- `face.Area` (number): width x height in blocks.
+- `face.IsVisible` (boolean): your eyes see part of it: rays to 9 points on it, blocks in the way hide it.
+- `face.VisibleAmount` (number): 0-1, how much of it you see (the part of the 9 points that are seen).
+- `face.IsFacingYou` (boolean): it points towards your eyes (a face pointing away can never be seen).
+- `face.IsExposed` (boolean): no full block is glued to it (false = it can never be seen).
+- `face.IsOnScreen` (boolean): its aim point is inside the screen; ScreenX and ScreenY give where.
+- `face.Distance` (number): from your eyes to its aim point.
+- `face.InReach` (boolean): its visible part is within your reach (blocks: mining reach; entities: attack reach).
+- `face.AimPoint` (Vector3): a point on its visible part (the center when nothing is visible).
+- `face.X` (number): X, Y, Z = AimPoint, so CameraService.LookAt(face) aims at the part you can see.
+- `face.Block` (Block or nil): the block it belongs to (nil for an entity face).
+- `face.Entity` (Entity or nil): the entity it belongs to (nil for a block face).
+- `obj:LookAt(speed)`: face:LookAt(speed?): turns the camera to the face's AimPoint (speed as CameraService.LookAt).
+- `obj:SilentLookAt(seconds, speed)`: face:SilentLookAt(seconds?, speed?): the player (not the camera) turns to the AimPoint, see CameraService.SilentLookAt.
 
 ### GhostInventory
 
@@ -2800,6 +3066,44 @@ VersionService: which Minecraft version and client brand servers see. Reset (End
 - `obj:ReleaseFocus()`
 - `obj:IsDestroyed()`
 - `obj:Clone()`
+
+### Item
+
+- `item.Slot` (number): 1-9 hotbar, 10-36 backpack, 37 feet, 38 legs, 39 chest, 40 head, 41 offhand.
+- `item.Id` (string): "minecraft:diamond_sword".
+- `item.Name` (string): the name shown (a custom name when it has one; HasCustomName).
+- `item.Count` (number): how many in the stack; MaxStack is the most a stack holds.
+- `item.Empty` (boolean): true for an empty slot.
+- `item.Key` (string): the same for items with the same id and data (name, lore, enchantments); durability does not count.
+- `item.Durability` (number): uses left; MaxDurability, Damage, DurabilityPercent, Unbreakable.
+- `item.ToolType` (string): "pickaxe", "axe", "shovel", "hoe", "sword" or "none"; Kind is a wider kind ("bow", "food"...).
+- `item.Enchantments` (list): {Id, Level}; Glint, Enchantable, RepairCost.
+- `item.Lore` (list of string): its lore lines.
+- `item.Food` (table or nil): {Nutrition, Saturation, CanAlwaysEat} for food.
+- `item.AttackDamage` (number): also AttackSpeed.
+- `item.EquipSlot` (string): armour: "Head", "Chest", "Legs", "Feet"; ArmorValue, ArmorToughness.
+- `item.IsBlock` (boolean): true for blocks you can place; BlockId is the block.
+- `item.Effects` (list): potions and tipped arrows: {Id, Level, Duration}.
+- `item.Contents` (list): shulker boxes and bundles: the stacks inside.
+- `item.Cooldown` (number): 0-1, the item cooldown (ender pearls, shields...).
+- `item.Components` (table): every data component as text; CustomData is the custom_data tag.
+- `obj:IsDamageable()`: Durability: item.Durability (uses left), item.MaxDurability, item.Damage and item.DurabilityPercent are fields. item:GetDurability() -> left, max, percent (nil for items that do not wear out or are unbreakable). item:IsDamageable(), item:IsLowDurability(percent?) (default 10 %).
+- `obj:GetDurability()`
+- `obj:IsLowDurability(percent)`
+- `obj:Drop(all)`
+- `obj:Equip(hotbar)`
+- `obj:MoveTo(slot, count)`
+- `obj:CountAll()`
+- `obj:IsArmor()`
+- `obj:IsFood()`
+- `obj:IsTool()`
+- `obj:IsWeapon()`
+- `obj:Select()`: puts it in your hand (hotbar slot, or swaps it into the hotbar). Returns true when it is held.
+- `obj:Interact()`: selects it and uses it (right click).
+- `obj:Hit()`: selects it and attacks with it (left click).
+- `obj:InteractStart()`: selects it and starts holding use (bow, food, shield).
+- `obj:InteractStop()`: lets go of use.
+- `obj:Refresh()`: the item in its slot now.
 
 ### PacketHook
 

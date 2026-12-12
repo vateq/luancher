@@ -43,6 +43,11 @@ OBJECTS = {
     'GhostInventory': ('inv', 'local inv = Services.GhostService.SpawnInventory({ Title = "Ghost" })', False),
     'BillboardMethods': ('tag', 'local tag = Services.BillboardService.AddPoint(game.LocalPlayer.Position + Vector3.new(0, 3, 0), { Text = "Here" })', False),
     'HookPacketObj': ('packet', None, False),
+    'Face': ('face', 'local block = Services.Blocks.GetTargetBlock()\nlocal face = block and block.BestFace', True),
+    'Item': ('item', 'local item = Services.ItemService.GetHeldItem()', True),
+    'Dialog': ('dialog', 'local dialog = Services.DialogService.Show({ Title = "Hello", Buttons = { "OK" } })', False),
+    'Hitbox': ('hitbox', 'local entity = Services.EntityService.GetNearest(16)\nlocal hitbox = entity and entity.Hitbox', True),
+    'RaycastResult': ('hit', 'local hit = game.World.Raycast()', True),
     'PacketHook': ('hook', 'local hook = Services.HookService.HookPacket("punch", function(packet) end)', False),
 }
 
@@ -143,6 +148,18 @@ def service_example(service, fn, params, kind):
     if GETTER.match(fn):
         return pre + 'local result = %s\nprint(result)' % call
     return pre + call
+
+
+def field_example(cls, fn):
+    """print(block.Faces) for an object field, with the code that gets the object."""
+    obj = OBJECTS.get(cls)
+    if not obj or not obj[1]:
+        return None
+    var, make, guard = obj
+    line = 'print(%s.%s)' % (var, fn)
+    if guard:
+        return make + '\nif %s then\n  %s\nend' % (var, line)
+    return make + '\n' + line
 
 
 def method_example(cls, fn, sep, params):
