@@ -28,7 +28,7 @@ final class NameEdit {
         this.folder = folder;
         this.renaming = renaming;
         if (kind == Kind.RENAME) {
-            folderEntry = java.nio.file.Files.isDirectory(ScriptManager.resolveSafe(renaming));
+            folderEntry = java.nio.file.Files.isDirectory(ScriptManager.resolveSafe(renaming), java.nio.file.LinkOption.NOFOLLOW_LINKS);
             text = renaming.substring(renaming.lastIndexOf('/') + 1);
             anchor = 0;
             cursor = folderEntry ? text.length() : ScriptKinds.base(text).length();   // the name without its extension
@@ -67,16 +67,17 @@ final class NameEdit {
         };
     }
 
-    /** What a new file starts with: a comment with its name, a module skeleton in libraries, empty blocks. */
+    /** A first run prints visible output even in the main menu. Keep autorun files inert. */
     static String content(String rel) {
         String name = rel.substring(rel.lastIndexOf('/') + 1);
+        String example = rel.startsWith("autorun/") ? "\n" : "print(\"Hello from Luancher!\")\n";
         return switch (ScriptKinds.kind(name)) {
             case ScriptKinds.BLOCKS -> BlockEditor.emptyFile(name);
-            case ScriptKinds.PYTHON -> "# " + name + "\n\n";
+            case ScriptKinds.PYTHON -> "# " + name + "\n" + (rel.startsWith("libraries/") ? "\n" : example);
             default -> rel.startsWith("libraries/")
                 ? "-- " + name + ": use it with  local " + moduleVar(name) + " = require(\"" + ScriptKinds.base(name) + "\")\n"
                     + "local M = {}\n\nfunction M.hello(who)\n  print(\"Hello, \" .. tostring(who))\nend\n\nreturn M\n"
-                : "-- " + name + "\n\n";
+                : "-- " + name + "\n" + example;
         };
     }
 
@@ -116,22 +117,28 @@ final class NameEdit {
         // keep the cursor visible in a long name
         int shift = Math.max(0, Ui.width(font, text.substring(0, cursor)) - (w - 8));
         g.enableScissor(x + 1, y, x + w - 1, y + rowH);
-        int a = Math.min(anchor, cursor), b = Math.max(anchor, cursor);
-        if (a != b) g.fill(tx - shift + Ui.width(font, text.substring(0, a)), y + 1, tx - shift + Ui.width(font, text.substring(0, b)), y + rowH - 1, 0x995B8CFF);
-        Ui.text(g, font, text, tx - shift, ty, Ui.TEXT);
-        if (text.isEmpty()) Ui.text(g, font, folderEntry ? "folder name" : "name.lua, .py, .mblock...", tx, ty, 0xFF5C6880);
-        if ((System.currentTimeMillis() - blinkFrom) % 1000 < 550) {
-            int cx = tx - shift + Ui.width(font, text.substring(0, cursor));
-            g.fill(cx, y + 2, cx + 1, y + rowH - 2, Ui.TEXT);
-        }
-        g.disableScissor();
+        try {
+            int a = Math.min(anchor, cursor), b = Math.max(anchor, cursor);
+            if (a != b) g.fill(tx - shift + Ui.width(font, text.substring(0, a)), y + 1, tx - shift + Ui.width(font, text.substring(0, b)), y + rowH - 1, 0x995B8CFF);
+            Ui.text(g, font, text, tx - shift, ty, Ui.TEXT);
+            if (text.isEmpty()) Ui.text(g, font, folderEntry ? "folder name" : "name.lua, .py, .mblock...", tx, ty, 0xFF5C6880);
+            if ((System.currentTimeMillis() - blinkFrom) % 1000 < 550) {
+                int cx = tx - shift + Ui.width(font, text.substring(0, cursor));
+                g.fill(cx, y + 2, cx + 1, y + rowH - 2, Ui.TEXT);
+            }
+        } finally { g.disableScissor(); }
     }
 
     /** Puts the cursor where the box was clicked. */
     void click(double mx) {
         Font font = Minecraft.getInstance().font;
-        int px = (int) mx - fieldX - 2, best = 0;
-        for (int i = 0; i <= text.length(); i++) if (Ui.width(font, text.substring(0, i)) <= px + 2) best = i;
+        int shift = Math.max(0, Ui.width(font, text.substring(0, cursor)) - (fieldW - 8));
+        int px = (int) mx - fieldX + shift, best = 0;
+        for (int i = 0; i < text.length();) {
+            i = text.offsetByCodePoints(i, 1);
+            if (Ui.width(font, text.substring(0, i)) > px) break;
+            best = i;
+        }
         cursor = anchor = best;
         blinkFrom = System.currentTimeMillis();
     }
@@ -148,17 +155,17 @@ final class NameEdit {
         switch (key) {
             case InputConstants.KEY_ESCAPE -> { return Result.CANCEL; }
             case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> { return Result.OK; }
-            case InputConstants.KEY_LEFT -> move(ctrl ? wordLeft() : Math.max(0, cursor - (hasSel() && !shift ? 0 : 1)), shift, -1);
-            case InputConstants.KEY_RIGHT -> move(ctrl ? wordRight() : Math.min(text.length(), cursor + (hasSel() && !shift ? 0 : 1)), shift, 1);
+            case InputConstants.KEY_LEFT -> move(ctrl ? wordLeft() : cursor == 0 ? 0 : text.offsetByCodePoints(cursor, -1), shift, -1);
+            case InputConstants.KEY_RIGHT -> move(ctrl ? wordRight() : cursor == text.length() ? cursor : text.offsetByCodePoints(cursor, 1), shift, 1);
             case InputConstants.KEY_HOME -> move(0, shift, 0);
             case InputConstants.KEY_END -> move(text.length(), shift, 0);
             case InputConstants.KEY_BACKSPACE -> {
                 if (hasSel()) deleteSel();
-                else if (cursor > 0) { int from = ctrl ? wordLeft() : cursor - 1; text = text.substring(0, from) + text.substring(cursor); cursor = anchor = from; }
+                else if (cursor > 0) { int from = ctrl ? wordLeft() : text.offsetByCodePoints(cursor, -1); text = text.substring(0, from) + text.substring(cursor); cursor = anchor = from; }
             }
             case InputConstants.KEY_DELETE -> {
                 if (hasSel()) deleteSel();
-                else if (cursor < text.length()) { int to = ctrl ? wordRight() : cursor + 1; text = text.substring(0, cursor) + text.substring(to); }
+                else if (cursor < text.length()) { int to = ctrl ? wordRight() : text.offsetByCodePoints(cursor, 1); text = text.substring(0, cursor) + text.substring(to); }
             }
             case InputConstants.KEY_A -> { if (ctrl) { anchor = 0; cursor = text.length(); } }
             case InputConstants.KEY_C -> { if (ctrl && hasSel()) mc.keyboardHandler.setClipboard(selText()); }
@@ -176,7 +183,7 @@ final class NameEdit {
 
     private void insert(String s) {
         if (hasSel()) deleteSel();
-        if (text.length() + s.length() > 120) s = s.substring(0, Math.max(0, 120 - text.length()));
+        s = TextLayout.limit(s, 120 - text.length());
         text = text.substring(0, cursor) + s + text.substring(cursor);
         cursor += s.length();
         anchor = cursor;

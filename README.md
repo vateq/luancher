@@ -1,7 +1,12 @@
 # Luancher
 
-A Minecraft Java Edition launcher (1.21 to 26.3) with a mod that adds Lua 5.1.5 scripts and macros to the game.
-The Lua mod runs on Minecraft **26.3**; other versions launch as plain Fabric instances with Modrinth mods.
+Luancher is a Windows launcher for Minecraft Java Edition. An **instance** is a separate game folder with its own worlds, mods and scripts. You can play without writing code.
+
+To try scripting, create a **Fabric 26.3** instance with Lua enabled. The mod runs Lua 5.1.5 inside the game. A short script can read your position, display a menu or react to an event. [Try the first example](#first-five-minutes) in a singleplayer world.
+
+[Download a release](https://github.com/vateq/luancher/releases/latest) · [Changes since 0.6.0](docs/changes-next.md) · [Start scripting](docs/guide.md) · [Single-file handbook](docs/LUANCHER-FULL.md)
+
+This guide describes the source tree. Check your release notes for the features in your download.
 
 ## Download
 
@@ -16,147 +21,109 @@ Get the newest build from [Releases](https://github.com/vateq/luancher/releases/
 
 Windows may warn that the app is from an unknown publisher, because the builds are not code-signed.
 
-## Quick start
+## First five minutes
 
-1. Run the installer, or `Luancher-Portable-<version>.exe`.
-2. Enter a nickname (offline account), pick or create an instance and press **Play**.
-3. The first time, the launcher downloads the game, Java from Mojang, Fabric Loader, Fabric API and the Lua mod.
-   Files you already have in `.minecraft` are copied instead of downloaded.
-4. In game (26.3):
-   - **Right Shift** opens the script panel (run a script, Clear to end everything) and script windows.
-   - **F9** opens the Lua console: logs, errors with line numbers and a command prompt.
-   - **End** stops all scripts immediately.
-   - **K** with `itemeditor.lua` running opens the item editor (name, lore, enchantments, /give data).
-5. The `scripts` folder has three system folders: `autorun` (runs by itself when the game starts), `libraries`
-   (modules for `require`) and `workspace` (files and configs of your scripts, see `FileService`).
-6. Script files: `.lua` / `.mlua` (Lua), `.py` / `.mpy` (Python, PyCode) and `.block` / `.mblock` (blocks,
-   ScratchCode), each with its own icon. New files are made right in the file tree, like in VS Code: a new row with an
-   empty name box whose icon follows the extension you type.
+1. Open the installer or portable executable. Choose an offline nickname for a local world or sign in with Microsoft for authenticated play. Server access depends on your account and the server's rules.
+2. Create a **Fabric 26.3** instance and press **Play**. The first launch may need to download game files, a Java runtime and Fabric dependencies.
+3. Enter a singleplayer world. In **Scripts**, create `height.mlua`. Paste the following script, save it and choose **Execute**.
 
-## Launcher tabs
-
-| Tab | What it does |
-|---|---|
-| Overview | Instances, account, Play |
-| Scripts | Lua editor with highlighting and completions; **Run in game** sends the script to the running game. **Debugger**: click a line number for a breakpoint; the script stops there and the panel shows its variables and call stack, with Continue (F8), Step (F10) and Stop |
-| Mods | Search and install Modrinth mods for the instance's version (dependencies included) |
-| Addons | **Addons** turn on new ways to write scripts: **ScratchCode** (build scripts from blocks, like Scratch) and **PyCode** (write scripts in Python). **Libraries** are Lua modules for `require` that turn long code into one line: `tools` (`require("tools").packetspy.load()`, `.explorer.load()`, `.nbt.load()`, `.entities.load()`, `.events.load()`: packet spy, game explorer, item NBT, entity list and event log windows), `hudstats` (FPS, CPS, ping, coords), `timers`, `waypoints` (with a death compass), `inventory` (auto refill, sorting), `quickkeys` (toggle sneak, zoom, fullbright), `speedrun`, `profiler`, `pathing` (Baritone-style goto/mine/follow), `humancam` (human-like camera) and `esplib` (ESP) |
-| Console | Run Lua lines in the running game and read its log |
-| Docs | The full API reference, searchable, with "Copy for AI" |
-| Settings | **Appearance**: theme colour and second colour (the logo, icons, buttons and the in-game UI follow it), background (Midnight, Graphite, Navy, Forest, Wine, Black, Tinted), pattern (Grid, Blueprint, Dots, Lines), pattern strength and size, corner roundness, launcher size, glow, animations. Also language (11 languages), memory, Java, folders and **Updates**: the launcher checks GitHub Releases at start and updates itself (installer or portable exe) with one click |
-
-## Writing scripts
-
-The API is Luancher's own: services (`Services.PlayerService`, `Services.ItemService`, `Services.BillboardService`,
-`Services.HttpService`...), `Enum.KeyCode`, the live game as a tree (`game.Entities`, `game.Blocks`, `game.UserInterface`)
-and UI from `Services.InstanceService.Create("LocalGui")` / `Create("MinecraftGui")` with frames, buttons, sliders and more.
-`ModService` calls the Java code of other installed mods, `FileService` keeps configs in `scripts/workspace`, and
-`ItemService.EditItem` changes the name, lore and enchantments of items (creative or singleplayer).
-
-- [docs/guide.md](docs/guide.md): how scripts work, with a cookbook of complete scripts. Written so you can paste it to an AI.
-- [docs/LUA-API.md](docs/LUA-API.md): every service, function, method and enum (generated by `tools/gen_api.py`).
-- [docs/blocks.md](docs/blocks.md): block scripts (ScratchCode), step by step.
-- [docs/python.md](docs/python.md): Python scripts (PyCode), step by step.
-- [docs/METEOR-MAP.md](docs/METEOR-MAP.md): which Meteor Client modules can be written in Lua, and how.
-
-### Blocks and Python
-
-Turn on the addons in the **Addons** tab of an instance:
-
-- **ScratchCode**: the Scripts tab gets **New block script**. Snap together events (key pressed, every tick, chat command,
-  player joins...), actions, player and camera blocks, game values, logic, loops, variables and functions. The blocks are
-  saved as a normal Lua script (`name.mblock`) that the game runs; the **Lua** button shows the code they make.
-- **PyCode**: `.py` files run in the game. Python is translated to Lua when the script starts (same line numbers in
-  errors), so every service, event and Enum works the same:
-
-```python
-ps = Services.PlayerService
-
-@Services.EventService.OnDamage.Connect
-def hurt(amount, event):
-    if ps.GetHealth() < 6:
-        Services.TitleService.Show("LOW HEALTH", f"{ps.GetHealth():.1f} HP left")
-
-Services.BindService.CreateBind(bind=Enum.KeyCode.F, bindstart=lambda *a: ps.SetFly(not ps.IsFlying()))
+```lua
+local pos = Services.PlayerService.GetBlockPosition()
+if not pos then print("Join a world first") return end
+print("Height", pos.Y)
 ```
 
-The script editor's top right has a language switch, **mBlock / mLua / mPy**, in the launcher and in the game's script
-panel: pick another language and the open script is translated to it (Lua ↔ Python ↔ blocks), with the editor changing to
-fit. Code that has no block stays as a "Lua" block.
+4. Read the result in **Console** or press **F9** in game. Move to a different height and execute again. **Right Shift** opens the game script panel. **Clear** stops the open script, **End** stops every script.
 
-### A Meteor-style client in Lua
+For more practice, open **Docs** and choose **Learn**. Each Execute starts a new run. Try the [camera example](docs/guide.md#what-happens-after-execute) to see what stays after a run, how a failed callback differs from a main script error and what **Clear** restores.
 
-`modmenu.lua` is a whole utility client written in Lua: a click GUI (Insert or `/menu`) with 83 modules in Combat,
-Player, Movement, Render, World and Misc, settings for each, key binds, `/toggle Name` and a list of active modules.
-It has KillAura, CrystalAura (with real explosion damage), AnchorAura, Velocity, Freecam (you mine and place what the
-camera looks at), AirPlace, PacketMine, NoSlow, Jesus, Timer, BoatFly, Slippy, NoRender, ItemPhysics, Chams,
-StorageESP and Search over the whole render distance, AutoFarm, ChestStealer, BookBot, Notebot, Swarm (control your
-other games) and more. Copy any module into your own script.
+**Flying, disabling fall damage, changing speed and sending custom packets break the rules of many servers.** Test in singleplayer or obtain explicit permission. Review downloaded scripts, mods and backups before running them.
 
-Bundled examples are copied into every new instance: `hello.lua`, `auto_attack.lua`, `auto_eat.lua`, `auto_tool.lua`,
-`auto_waterskill.lua`, `autofish.lua`, `xray.lua`, `vein_miner.lua`, `tunnel_miner.lua`, `modmenu.lua` and more.
+## Choose a task
+
+| I want to… | Where to start |
+|---|---|
+| Learn Lua | Open **Docs → Learn**. Each step includes an example, an exercise and a solution. In **Recipes**, edit an example before executing it. |
+| Fix a script | Paste the error from F9 into **Docs → What can go wrong?**. Search by API name or task in English or Polish. Follow related links and use Back to return. |
+| Inspect a world | Read data with `Services.X`, calculate in Lua and use service actions for packets. Check for nil outside a world. |
+| Wear a local model | Put a GLB, or an OBJ with its MTL and PNG files, in `scripts/workspace/models/`. Load it with `ModelService`, see [local 3D models](docs/guide.md#local-3d-models). The attachment is visible locally. |
+| Cancel or delay packets | `hookfunction(Enum.Packet.Attack, function(packet) packet:Cancel() end)`. Use `packet:Delay(0.5)` to send it later. |
+| Debug a slow script | Use a breakpoint in Scripts or profile the file. In the game editor use **Shift+F5** for a timed run and **F7** for its summary in F9. |
+| Manage instances | Use **Import instance** for supported Modrinth `.mrpack` files. In **Mods**, browse Modrinth or check installed Fabric mods for updates. |
+| Move a world | Close the game and use **Settings → Instance backup → Export folder**. Restore into a new instance. Check which scripts and mods it contains before playing. |
+
+## Script files and libraries
+
+| Location inside the instance | Purpose |
+|---|---|
+| `scripts/*.mlua` or `*.lua` | Lua files. Choose a file to Execute. |
+| `scripts/autorun/` | Runs its scripts once when Minecraft starts. A world might not be open yet. Use `Services.RunService.WorldJoined:Once(fn)` when needed. |
+| `scripts/libraries/` | Reusable modules. Install **panels** under **Addons → Libraries** before calling `require("panels")`. |
+| `scripts/workspace/` | FileService data, settings and model assets. Use relative paths such as `models/hat.glb`. |
+
+Use [ScratchCode](docs/blocks.md) for block scripts (`.mblock`, `.block`) or [PyCode](docs/python.md) for the supported Python subset (`.mpy`, `.py`). Both use the Lua engine. Review translated code before running it.
+
+[Guide and examples](docs/guide.md) · [Generated API](docs/LUA-API.md) · [Combined Markdown](docs/LUANCHER-FULL.md) · [Module map](docs/METEOR-MAP.md)
+
+## Lua AI and data sharing
+
+Lua AI works at once with a free AI, without a key. You can choose another provider in Settings. The selected provider receives the handbook, the conversation and the full console on each request (Settings → Lua AI turns the console off). It runs code in the game only when your own message asks for it. When you name an open source mod, the launcher can fetch its public files from GitHub and pass them to the provider. Review **Open script** and **Last console error** attachments and remove secrets. Provider context limits and charges may apply. Check generated code before inserting, saving or running it.
+
+Scripts can use `Services.HttpService` to read and send HTTP data without cookies. Java integration and other installed mods can access capabilities beyond ordinary Lua helpers. Only run code you trust.
 
 ## VS Code
 
-The extension is in the `extensions` folder (and in every release). It connects to the running launcher by itself (status bar: Play, scripts folder, instances). Version 2.1 gives the languages **mLua**, **mPy**
-and **mBlock** with icons (`.lua` / `.py` files that use the Luancher API are detected as mLua / mPy), a **block
-editor** for `.mblock` / `.block` files, a **debugger** (breakpoints, variables, call stack; Ctrl+F5), completions,
-hovers with examples, warnings for unknown `Services` and `Enum` names, a colour picker for `Color3`, go to
-`require("...")`, an outline, CodeLens Run / Debug / Reset, run on save, new scripts from templates, snippets, a
-script list, **F5** to run the file, **Ctrl+Enter** to run the selection and a live game log. Install it with:
+Install the VSIX from the corresponding release using **Extensions → Install from VSIX**. Open an instance's scripts folder. Start with **Luancher** commands in the palette for lessons, recipes and script templates. Press **F5** to execute a file, **Ctrl+Enter** for a selection or current line, and **Ctrl+F5** to debug a saved Lua script. Run on save is optional and disabled by default.
 
-```powershell
-code --install-extension extensions\luancher-lua-2.1.0.vsix
-```
-
-The launcher, the console and VS Code talk to the game only on `127.0.0.1`, with a secret token the game writes to
-`<instance>\luancher-bridge.json`.
+The extension connects to local launcher and game bridges on `127.0.0.1`. Keep their token files private. See the [extension guide](vscode-luancher/README.md) for language detection, completions, diagnostics and the debugger.
 
 ## Where data lives
 
-`%APPDATA%\Luancher`:
-
-- `versions`, `libraries`, `assets`, `runtime`: game files and Java, shared by instances,
-- `instances\<name>`: a separate game folder (`mods`, `scripts`, `saves`, `config`, `logs`),
-- `logs\<instance>-latest.log`: the full log of the last launch,
-- `config.json`: nickname, instances and settings.
+The default data folder is `%APPDATA%\Luancher`. Shared game assets, versions, libraries and Java live alongside `instances`. Each instance has its own saves, mods, scripts, settings and logs. Backups can contain private user files. They exclude launcher credentials, local AI chats and bridge descriptors.
 
 ## Project layout
 
 | Folder | Contents |
 |---|---|
-| `launcher-app` | The launcher (Electron). `main/` installs and launches the game, `ui/` is the interface, `resources/` holds the mod, scripts, addons and docs shipped in the exe |
-| `lua-mod` | The Fabric 26.3 mod with Lua 5.1.5 (LuaJava, native Lua) |
-| `vscode-luancher` | The VS Code extension (`python tools/make-vsix.py` packs it) |
-| `docs` | Guide, API reference, Meteor map |
-| `tools` | The docs generator, icon and vsix builders |
+| `launcher-app` | Electron main process, interface, libraries and documentation |
+| `lua-mod` | Fabric 26.3 client mod and Lua runtime |
+| `vscode-luancher` | VS Code extension |
+| `docs` and `tools` | Guides, generators, offline checks and release tooling |
 
 ## Building
 
 Requires Node.js 22+, JDK 25, Python 3 and [Gradle 9.9.0](https://gradle.org/releases/) unpacked to `tools\gradle-9.9.0`.
 
 ```powershell
-cd lua-mod
+Set-Location lua-mod
 ..\tools\gradle-9.9.0\bin\gradle build
-copy build\libs\luancher-lua-0.3.0.jar ..\launcher-app\resources\mods\
-cd ..
+Copy-Item build\libs\luancher-lua-0.7.0.jar ..\launcher-app\resources\mods\
+Set-Location ..
 python tools\gen_api.py
-cd launcher-app
+Set-Location launcher-app
 npm install
 npm start            # development mode
 npm run dist         # builds dist\Luancher.exe (portable)
 npm run dist:all     # portable + installer (dist\Luancher-Setup-<version>.exe)
-cd ..
+Set-Location ..
 python tools\make-vsix.py   # packs the VS Code extension into extensions\
 ```
 
-## Limits
+## Offline development checks
 
-- The offline account works in singleplayer and on servers without Microsoft authentication.
-- The Lua mod is pinned to Minecraft 26.3.
-- Fly, NoFall, Speed, packets and automation break the rules of most servers and are caught by anticheats.
-  Use them in singleplayer or where the rules allow it.
+Regenerate documentation with `python -B tools/gen_full.py`. This leaves the mod's completion asset alone. The regular `tools/gen_api.py` build regenerates it too.
+
+| Command | What it checks |
+|---|---|
+| `python -B tools/test_gen_api.py` | Source parsing, returned tables and [diagnostic strings](tools/check_messages.py) |
+| `node tools/check_examples.js` | Lua syntax, public declarations, library signatures, examples, fields and handbook size |
+| `node tools/check_ai.js --self-test` | [40 offline tasks](tools/ai-eval.md) against saved examples and the rendered handbook |
+| `node tools/test_docs.js` | Docs navigation, editing and mocked execution. Requires jsdom on the Node module path. |
+| `node tools/test_vscode.js` | Extension commands, editor features and completion performance on a large file |
+| `powershell -NoProfile -ExecutionPolicy Bypass -File tools/test_lua_docs.ps1` | Lessons, exercises and workflows from Execute through Clear in isolated Lua states. Requires JDK 25 and cached LuaJava jars. |
+
+Some checks in `tools/tests` and `lua-mod/src/test` also run example scripts in versions that are not published here, so they fail in a fresh clone. These checks use simulated clients and local fixtures. Game rendering, input behavior and live provider responses still need separate testing.
 
 ## License
 
-[MIT](LICENSE). Minecraft is a trademark of Mojang AB; this project is not affiliated with Mojang or Microsoft.
+[MIT](LICENSE). Minecraft is a trademark of Mojang AB. Luancher is independent of Mojang and Microsoft.

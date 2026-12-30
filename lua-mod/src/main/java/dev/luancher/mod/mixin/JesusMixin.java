@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.PlayerMods;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -20,10 +21,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class JesusMixin {
     @Inject(method = "getCollisionShape", at = @At("HEAD"), cancellable = true)
     private void luancher$jesus(BlockState state, BlockGetter level, BlockPos pos, CollisionContext ctx, CallbackInfoReturnable<VoxelShape> cir) {
-        if (!PlayerMods.isOn("jesus") || !(ctx instanceof EntityCollisionContext ec)) return;
-        var p = Minecraft.getInstance().player;
-        if (p == null || ec.getEntity() != p || p.isShiftKeyDown() || p.isInWater() || p.isInLava()) return;
-        if (p.getY() < pos.getY() + 0.9) return;   // only from above
-        cir.setReturnValue(Shapes.block());
+        if (ClientFeature.COLLISION.disabled()) return;
+        try {
+            if (!ClientFeature.onClientThread()) return;
+            if (!PlayerMods.isOn("jesus") || !(ctx instanceof EntityCollisionContext ec)) return;
+            var p = Minecraft.getInstance().player;
+            if (p == null || ec.getEntity() != p || !p.isAlive() || p.isPassenger() || p.isFallFlying()
+                    || p.isShiftKeyDown() || p.isInWater() || p.isInLava()) return;
+            if (p.getY() < pos.getY() + 0.9) return;   // only from above
+            cir.setReturnValue(Shapes.block());
+        } catch (Throwable failure) { ClientFeature.COLLISION.fail(failure); }
     }
 }

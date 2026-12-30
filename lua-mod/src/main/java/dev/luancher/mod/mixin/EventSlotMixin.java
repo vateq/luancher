@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.Events;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Inventory;
@@ -13,10 +14,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class EventSlotMixin {
     @Inject(method = "setSelectedSlot", at = @At("HEAD"), cancellable = true)
     private void luancher$slot(int slot, CallbackInfo ci) {
-        Inventory self = (Inventory) (Object) this;
-        var p = Minecraft.getInstance().player;
-        if (p == null || self != p.getInventory() || slot == self.getSelectedSlot() || !Events.active()) return;
-        if (Events.fire("slot_change", true, () -> self.setSelectedSlot(slot),
-                Events.data("slot", (double) (slot + 1), "from", (double) (self.getSelectedSlot() + 1)))) ci.cancel();
+        if (ClientFeature.SLOT.disabled()) return;
+        try {
+            if (!ClientFeature.onClientThread()) return;
+            Inventory self = (Inventory) (Object) this;
+            var p = Minecraft.getInstance().player;
+            if (p == null || self != p.getInventory() || slot == self.getSelectedSlot() || !Events.active()) return;
+            if (Events.fire("slot_change", true, () -> self.setSelectedSlot(slot),
+                    Events.data("slot", (double) (slot + 1), "from", (double) (self.getSelectedSlot() + 1)))) ci.cancel();
+        } catch (Throwable failure) { ClientFeature.SLOT.fail(failure); }
     }
 }

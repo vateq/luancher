@@ -12,54 +12,82 @@ import net.minecraft.world.entity.Entity;
 final class SilentLook {
     private SilentLook() {}
 
-    private static volatile LuaScript owner;
-    private static int mode;              // 0 angles, 1 point, 2 entity
-    private static double a, b, c;        // yaw/pitch or x/y/z
-    private static int entityId = -1;
-    private static long until;
-    private static double speed;          // degrees per tick, 0 = instant
+    private record Target(int mode, double a, double b, double c, int entityId, long until, double speed) {
+        boolean expired() { return until > 0 && System.currentTimeMillis() >= until; }
+    }
+    private static final LocalLayers<Target> targets = new LocalLayers<>();
+    private static volatile Target current;
     private static volatile boolean turning;
+    private static java.lang.ref.WeakReference<net.minecraft.client.player.LocalPlayer> subject = new java.lang.ref.WeakReference<>(null);
+    private static float lastYaw, lastPitch;
 
-    static boolean active() { return owner != null; }
-    static boolean turning() { return owner != null && turning; }
+    static boolean active() { return current != null; }
+    static boolean turning() { return active() && turning; }
 
     static void start(LuaScript sc, int m, double x, double y, double z, int id, double seconds, double degPerTick) {
         var p = Minecraft.getInstance().player;
         if (p == null) throw new IllegalStateException("The player is not in a world");
-        if (owner == null && !CameraMods.freelook) {
-            // The camera keeps the current view from now on.
-            CameraMods.yaw = p.getYRot();
-            CameraMods.pitch = p.getXRot();
+        if (!subject.refersTo(p)) { forget(); subject = new java.lang.ref.WeakReference<>(p); }
+        if (!active() && !CameraMods.freelook) {
+            CameraMods.yaw = lastYaw = p.getYRot();
+            CameraMods.pitch = lastPitch = p.getXRot();
         }
-        mode = m; a = x; b = y; c = z; entityId = id;
-        until = seconds > 0 ? System.currentTimeMillis() + (long) (seconds * 1000) : 0;
-        speed = Math.max(0, degPerTick);
-        turning = true;
-        owner = sc;
+        long until = seconds > 0 ? System.currentTimeMillis() + (long) (seconds * 1000) : 0;
+        current = targets.put(sc, new Target(m, x, y, z, id, until, Math.max(0, degPerTick)));
         step(p);
     }
 
-    /** Ends it: the player looks where the camera looks again. */
-    static void stop() {
-        if (owner == null) return;
-        owner = null;
+    static void forget() {
+        targets.clear();
+        subject.clear();
+        current = null;
         turning = false;
-        var p = Minecraft.getInstance().player;
-        if (p != null && !CameraMods.freelook) {
-            p.setYRot(CameraMods.yaw);
-            p.setXRot(CameraMods.pitch);
-            p.setYHeadRot(CameraMods.yaw);
-        }
     }
 
-    /** End of a client tick (after the player moved), so the turn is drawn smoothly between ticks. */
+    private static boolean unchanged(net.minecraft.client.player.LocalPlayer p) {
+        return p != null && subject.refersTo(p) && p.getYRot() == lastYaw && p.getXRot() == lastPitch;
+    }
+
+    private static void restoreView() {
+        var p = Minecraft.getInstance().player;
+        if (active() && unchanged(p) && !CameraMods.freelook) {
+            p.setYRot(lastYaw = CameraMods.yaw);
+            p.setXRot(lastPitch = CameraMods.pitch);
+            p.setYHeadRot(CameraMods.yaw);
+        }
+        current = null;
+        turning = false;
+    }
+
+    static void stop() { restoreView(); forget(); }
+
+    static void stop(LuaScript owner) {
+        if (!active()) return;
+        targets.put(owner, null);
+        restoreView();
+    }
+
+    static void end(LuaScript owner, boolean success) {
+        if (targets.end(owner, success)) {
+            var p = Minecraft.getInstance().player;
+            var prior = targets.get(null);
+            if (!unchanged(p)) { forget(); return; }
+            if (prior == null || prior.expired()) restoreView();
+            else { current = prior; step(p); }
+        }
+        if (current == null && !targets.hasPending()) forget();
+    }
+
     static void tick(Minecraft mc) {
-        if (owner == null) return;
-        if (mc.player == null || !owner.isRunning() || (until > 0 && System.currentTimeMillis() >= until)) { stop(); return; }
+        if (!active()) return;
+        if (mc.player == null || !subject.refersTo(mc.player)) { forget(); return; }
+        if (current.expired()) { stop(); return; }
         step(mc.player);
     }
 
     private static void step(net.minecraft.client.player.LocalPlayer p) {
+        int mode = current.mode, entityId = current.entityId;
+        double a = current.a, b = current.b, c = current.c, speed = current.speed;
         float yaw, pitch;
         if (mode == 0) { yaw = (float) a; pitch = (float) b; }
         else {
@@ -81,7 +109,7 @@ final class SilentLook {
             dp = Mth.clamp(dp, -s, s);
         }
         turning = Math.abs(Mth.wrapDegrees(yaw - cy - dy)) > 0.5f || Math.abs(pitch - cp - dp) > 0.5f;
-        p.setYRot(cy + dy);
-        p.setXRot(cp + dp);
+        p.setYRot(lastYaw = cy + dy);
+        p.setXRot(lastPitch = cp + dp);
     }
 }

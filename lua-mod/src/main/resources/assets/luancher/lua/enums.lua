@@ -30,7 +30,7 @@ local function staticEnum(typeName, entries)
   return setmetatable(e, {
     __index = function(_, k)
       if k == "GetEnumItems" then return function() return list end end
-      if k == "FromValue" then return function(_, v) return byValue[v] end end
+      if k == "FromValue" then return function(a, v) if a == e then return byValue[v] end return byValue[a] end end
       rawerror("Enum." .. typeName .. " has no item '" .. tostring(k) .. "'", 2)
     end,
     __tostring = function() return "Enum." .. typeName end,
@@ -131,6 +131,10 @@ end
 
 Enum = setmetatable({
   KeyCode = KeyCode,
+  BodyPart = staticEnum("BodyPart", {
+    { "Head", "Head" }, { "Body", "Body" }, { "RightHand", "RightHand" }, { "LeftHand", "LeftHand" },
+    { "RightLeg", "RightLeg" }, { "LeftLeg", "LeftLeg" }, { "Back", "Back" },
+  }),
   Events = staticEnum("Events", { { "Attack", "attack" }, { "Break", "break" }, { "Place", "place" }, { "Interact", "interact" }, { "InteractEntity", "interact_entity" }, { "UseItem", "use_item" }, { "Click", "click" }, { "InventoryOpen", "inventory_open" }, { "InventoryClose", "inventory_close" }, { "InventoryClick", "inventory_click" }, { "ScreenOpen", "screen_open" }, { "Chat", "chat" }, { "Command", "command" }, { "ChatMessage", "chat_message" }, { "Drop", "drop" }, { "SlotChange", "slot_change" }, { "SwapHands", "swap_hands" }, { "Jump", "jump" }, { "Sneak", "sneak" }, { "Sprint", "sprint" }, { "Damage", "damage" }, { "Velocity", "velocity" }, { "Explosion", "explosion" }, { "Teleport", "teleport" }, { "Death", "death" }, { "Respawn", "respawn" } }),
   BindType = staticEnum("BindType", { { "Hold", "hold" }, { "Toggle", "toggle" }, { "Press", "press" }, { "DoubleTap", "double" } }),
   UserInputType = staticEnum("UserInputType", {

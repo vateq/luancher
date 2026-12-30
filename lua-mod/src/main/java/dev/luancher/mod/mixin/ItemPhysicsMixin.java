@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
@@ -24,18 +25,28 @@ public abstract class ItemPhysicsMixin {
     @WrapOperation(method = "submit(Lnet/minecraft/client/renderer/entity/state/ItemEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
         at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/PoseStack;translate(FFF)V"))
     private void luancher$noBob(PoseStack pose, float x, float y, float z, Operation<Void> op, @Local(argsOnly = true) ItemEntityRenderState st) {
-        if (!PlayerMods.isOn("itemPhysics")) { op.call(pose, x, y, z); return; }
-        var box = st.item.getModelBoundingBox();
-        // flat items: just above the ground; blocks: standing on it
-        op.call(pose, x, luancher$flat(st) ? 0.02f : (float) (-box.minY), z);
+        if (!ClientFeature.ITEM_PHYSICS.disabled()) {
+            try {
+                if (PlayerMods.isOn("itemPhysics")) y = luancher$flat(st) ? 0.02f : (float) -st.item.getModelBoundingBox().minY;
+            } catch (Throwable failure) { ClientFeature.ITEM_PHYSICS.fail(failure); }
+        }
+        op.call(pose, x, y, z);
     }
 
     @WrapOperation(method = "submit(Lnet/minecraft/client/renderer/entity/state/ItemEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
         at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/PoseStack;rotate(Lcom/mojang/math/Axis;F)V"))
     private void luancher$noSpin(PoseStack pose, Axis axis, float angle, Operation<Void> op, @Local(argsOnly = true) ItemEntityRenderState st) {
-        if (!PlayerMods.isOn("itemPhysics")) { op.call(pose, axis, angle); return; }
-        // a fixed turn from the item's seed, so piles look natural
-        op.call(pose, Axis.YP, (float) ((st.seed & 0xFFFF) % 360) * ((float) Math.PI / 180f));
-        if (luancher$flat(st)) op.call(pose, Axis.XP, (float) Math.PI / 2f);
+        boolean flat = false;
+        if (!ClientFeature.ITEM_PHYSICS.disabled()) {
+            try {
+                if (PlayerMods.isOn("itemPhysics")) {
+                    flat = luancher$flat(st);
+                    axis = Axis.YP;
+                    angle = (st.seed & 0xFFFF) % 360 * ((float) Math.PI / 180f);
+                }
+            } catch (Throwable failure) { ClientFeature.ITEM_PHYSICS.fail(failure); }
+        }
+        op.call(pose, axis, angle);
+        if (flat) op.call(pose, Axis.XP, (float) Math.PI / 2f);
     }
 }

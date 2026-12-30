@@ -5,7 +5,7 @@ const ACCENT_NOW = () => getComputedStyle(document.documentElement).getPropertyV
 // like any script and the launcher can open the blocks again.
 (function () {
 
-  const { C, KEYS, COLORS, defs, toolbox, patchGenerator, localsLine, header, MARK, END } = window.CodeTranslate.BLOCKS;
+  const { KEYS, COLORS, defs, toolbox, patchGenerator, header, MARK, END } = window.CodeTranslate.BLOCKS;
   const isBlockFile = name => /\.(blocks\.lua|mblock|block)$/i.test(name || '');
 
   // ------------------------------------------------------------------ setup
@@ -63,15 +63,25 @@ const ACCENT_NOW = () => getComputedStyle(document.documentElement).getPropertyV
 
   function serialize(name) {
     const state = window.Blockly.serialization.workspaces.save(workspace);
-    return toLua(name) + '\n' + MARK + '\n' + JSON.stringify(state) + '\n' + END + '\n';
+    // A block field must never end the Lua long comment. Escape overlapping terminators too.
+    const json = JSON.stringify(state).replace(/\](?===\])/g, '\\u005d');
+    return toLua(name) + '\n' + MARK + '\n' + json + '\n' + END + '\n';
   }
 
   // the blocks saved in a file, or null
   function blocksOf(text) {
-    const i = (text || '').lastIndexOf(MARK);
+    if (!text) return null;
+    const line = text.lastIndexOf('\n' + MARK);
+    const i = line >= 0 ? line + 1 : text.indexOf(MARK);
     if (i < 0) return null;
-    const j = text.indexOf(END, i);
-    try { return JSON.parse(text.slice(i + MARK.length, j < 0 ? undefined : j)); } catch { return null; }
+    const start = i + MARK.length, first = text.indexOf(END, start);
+    try { return JSON.parse(text.slice(start, first < 0 ? undefined : first)); }
+    catch {
+      // Older files could contain a literal terminator inside a JSON field.
+      const last = text.lastIndexOf(END);
+      if (last <= first) return null;
+      try { return JSON.parse(text.slice(start, last)); } catch { return null; }
+    }
   }
 
   function load(text) {

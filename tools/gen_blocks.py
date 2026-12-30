@@ -86,8 +86,11 @@ def main():
             fn = it['name']
             desc = (it.get('desc') or '').strip()
             if kind == 'event':
+                args = it.get('params')
+                params = (event_params(it.get('example'), fn) if args is None or args == '...' else
+                          [p.strip() for p in args.split(',') if p.strip()])
                 blocks.append({'kind': 'event', 'fn': fn, 'call': 'Services.%s.%s' % (name, fn),
-                               'params': event_params(it.get('example'), fn), 'tip': desc or ('When %s fires.' % fn)})
+                               'params': params, 'tip': desc or ('When %s fires.' % fn)})
             elif kind in ('fn', 'alias'):
                 params = it.get('params') or ''
                 if kind == 'alias':

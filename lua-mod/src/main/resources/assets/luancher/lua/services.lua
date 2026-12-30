@@ -10,52 +10,149 @@ local function check(cond, msg) if not cond then rawerror(msg, 3) end end
 -- ---------------------------------------------------------------------------
 -- Signal
 local Signal = {}
-Signal.__index = Signal
+Signal.__index = function(self, k) return I.bound(self, Signal[k]) end
+-- new(onFirstConnect?): creates a signal. The optional initializer runs on its first connection.
 function Signal.new(onFirstConnect)
   return setmetatable({ list = {}, onFirst = onFirstConnect }, Signal)
 end
-function Signal:Connect(fn)
+do
+-- Subscribe fn and return a connection. Once listeners disconnect before the callback can fire again.
+local function subscribe(self, fn, once)
   check(type(fn) == "function", "Connect: expected a function")
-  local c = { Connected = true }
-  local live = I.live
-  live.n = live.n + 1
-  function c.Disconnect() if c.Connected then c.Connected = false; live.n = live.n - 1 end end
+  local c, list = { Connected = true }, self.list
+  local h = { fn = fn, c = c, once = once }
+  function c.Disconnect()
+    if not h.fn then return end
+    c.Connected, h.fn = false, nil
+    I.live.n = I.live.n - 1
+    for i = #list, 1, -1 do
+      if list[i] == h then table.remove(list, i); break end
+    end
+    if #list == 0 and self.onIdle then self.onIdle() end
+  end
   c.disconnect = c.Disconnect
-  self.list[#self.list + 1] = { fn = fn, c = c }
-  if self.onFirst then local f = self.onFirst; self.onFirst = nil; f() end
+  list[#list + 1] = h
+  I.live.n = I.live.n + 1
+  -- onFirst runs once whenever it is armed, also after a service rearmed it with listeners still connected.
+  local init = self.onFirst or (#list == 1 and self.onActive)
+  if init then
+    self.onFirst = nil
+    local ok, err = pcall(init)
+    if not ok then
+      c.Disconnect()
+      if not self.onActive then self.onFirst = init end
+      rawerror(err, 2)
+    end
+  end
   return c
 end
-function Signal:Once(fn)
-  local c
-  c = self:Connect(function(...) c:Disconnect(); return fn(...) end)
-  return c
+-- Connect(fn) returns a connection. Call connection:Disconnect() to release the listener.
+function Signal:Connect(fn) return subscribe(self, fn, false) end
+-- Once(fn) returns a connection that disconnects before the first call to fn.
+function Signal:Once(fn) return subscribe(self, fn, true) end
 end
+-- Wait(timeout?) returns the next event's arguments, or no values after timeout seconds.
 function Signal:Wait(timeout)
+  check(coroutine.running(), "Signal.Wait: cannot wait in a synchronous hook")
+  local limit = timeout and tonumber(timeout)
+  check(not timeout or (limit and limit >= 0 and limit < math.huge), "Signal.Wait: expected a timeout in seconds")
   local result
-  local c = self:Connect(function(...) result = { ... } end)
-  local waited = 0
-  while not result do
+  -- GLB waits end on stop, death or world exit without firing a false completion event.
+  local version = self._animationVersion
+  local current = version and native.inGame() and I.actionGuard(false)
+  local c = self:Once(function(...) result = table.pack(...) end)
+  local deadline = limit and ticks() + limit * 20
+  while c.Connected and (not deadline or ticks() < deadline) do
+    if version and (version ~= self._animationVersion or current and not current()) then break end
     waitTicks(1)
-    waited = waited + 1
-    if timeout and waited >= timeout * 20 then break end
   end
   c:Disconnect()
-  if result then return unpack(result, 1, table.maxn(result)) end
+  if result and (not version or version == self._animationVersion and (not current or current())) then
+    return unpack(result, 1, result.n)
+  end
 end
+-- Fire(...) passes all arguments to the current listeners, in connection order.
 function Signal:Fire(...)
-  local i = 1
   local list = self.list
-  while i <= #list do
+  if #list == 0 then return end
+  -- Handlers can disconnect a later listener, add a new one or fire recursively.
+  if #list > 1 then
+    local snapshot = {}
+    for i = 1, #list do snapshot[i] = list[i] end
+    list = snapshot
+  end
+  for i = 1, #list do
     local h = list[i]
-    if not h.c.Connected then table.remove(list, i) else
-      spawn(h.fn, ...)
-      i = i + 1
+    local fn = h.fn
+    if fn then
+      if h.once then h.c.Disconnect() end
+      if self.quiet then
+        I.schedule(fn, true, ...)
+      else
+        spawn(fn, ...)
+      end
     end
   end
 end
-function Signal:HasConnections()
-  for _, h in ipairs(self.list) do if h.c.Connected then return true end end
-  return false
+-- DisconnectAll() removes all listeners. The signal can be used again.
+function Signal:DisconnectAll()
+  for i = #self.list, 1, -1 do self.list[i].c.Disconnect() end
+end
+-- HasConnections() returns true when at least one listener is connected.
+function Signal:HasConnections() return #self.list > 0 end
+
+-- Share a resource across a list of signals. Start on the first subscriber, release on the last.
+function I.signalGroup(signals, start, stop)
+  local active = 0
+  local function acquire()
+    active = active + 1
+    if active == 1 then start() end
+  end
+  local function release()
+    active = active - 1
+    if active == 0 then stop() end
+  end
+  for _, signal in ipairs(signals) do
+    signal.onActive, signal.onIdle = acquire, release
+  end
+end
+
+-- Subscribe to an optional native target or menu sampler for exactly the lifetime of the signal's listeners.
+function I.sampleSignal(signal, name)
+  if not native.signalListen then return end
+  signal.onActive = function() I.sample(name, true) end
+  signal.onIdle = function() I.sample(name, false) end
+end
+
+-- Distinguish two sessions even when disconnect and reconnect are processed in the same tick.
+I.session, I.respawn = 0, 0
+-- A same-dimension respawn can replace the player between two ticks without a leave event.
+connect("packetrespawn", function() I.respawn = I.respawn + 1 end)
+-- Record the actual level and menu identities. Numeric menu IDs can repeat even within one connection.
+function I.actionSnapshot(data)
+  if data and native.actionContext then
+    local level, menu = native.actionContext()
+    rawset(data, "_levelToken", level)
+    rawset(data, "_menuToken", menu)
+    rawset(data, "_session", I.session)
+  end
+  return data
+end
+connect("leave", function() I.session = I.session + 1 end)
+connect("join", function() I.session = I.session + 1 end)
+
+-- Poll only while a signal has listeners. A fresh reader owns each subscription period.
+function I.poll(signals, interval, reader, immediate, release)
+  local connection
+  I.signalGroup(signals, function()
+    local poll = reader()
+    local nextTick = ticks() + (immediate and interval or 1)
+    connection = connect("tick", poll, interval, nextTick)
+    if immediate then poll() end
+  end, function()
+    if connection then connection.disconnect(); connection = nil end
+    if release then release() end
+  end)
 end
 Signal.connect, Signal.once, Signal.wait, Signal.fire = Signal.Connect, Signal.Once, Signal.Wait, Signal.Fire
 I.Signal = Signal
@@ -93,15 +190,16 @@ I.isVector3 = function(v) return getmetatable(v) == Vector3 end
 
 -- Accepts (Vector3), (x, y, z), (block/entity object) and returns x, y, z.
 local function xyz(a, b, c, what)
-  if type(a) == "number" then return a, b, c end
+  if type(a) == "number" and type(b) == "number" and type(c) == "number" then return a, b, c end
   if type(a) == "table" then
-    if a.X and a.Y and a.Z then return a.X, a.Y, a.Z end
-    if a.x and a.y and a.z then return a.x, a.y, a.z end
-    if a.Position then local p = a.Position; return p.X, p.Y, p.Z end
+    local p = a.X and a or a.x and a or a.Position
+    if type(p) == "table" then
+      local x, y, z = p.X or p.x, p.Y or p.y, p.Z or p.z
+      if type(x) == "number" and type(y) == "number" and type(z) == "number" then return x, y, z end
+    end
   end
   rawerror((what or "position") .. ": expected a Vector3 or x, y, z", 3)
 end
-I.xyz = xyz
 
 local function color3int(c, default)
   if c == nil then return default end
@@ -112,11 +210,23 @@ end
 I.color3int = color3int
 
 -- Services table; each service tolerates both "." and ":" calls.
+-- Bind a service function to its receiver without adding a nil to a zero-argument call.
+function I.withoutSelf(obj, fn)
+  return function(...)
+    if rawequal((...), obj) then return fn(select(2, ...)) end
+    return fn(...)
+  end
+end
 Services = {}
+-- Read one field of a native snapshot, preserving false values. The snapshot requires a live world.
+function I.worldField(read, key)
+  if not native.inGame() then return nil end
+  return read()[key]
+end
 local function service(name, t)
   for k, fn in pairs(t) do
     if type(fn) == "function" then
-      t[k] = function(a, ...) if a == t then return fn(...) end return fn(a, ...) end
+      t[k] = I.withoutSelf(t, fn)
     end
   end
   t.ClassName = name
@@ -130,9 +240,9 @@ I.service = service
 -- Methods work with both obj:Method() and obj.Method() (as in Services.Blocks.GetDeleted()[1].UnDelete()).
 local function bound(obj, fn)
   if type(fn) ~= "function" then return fn end
-  return function(a, ...)
-    if rawequal(a, obj) then return fn(obj, ...) end
-    return fn(obj, a, ...)
+  return function(...)
+    if rawequal((...), obj) then return fn(...) end
+    return fn(obj, ...)
   end
 end
 I.bound = bound
@@ -160,7 +270,6 @@ local function extra(obj, d, k)
   end
   return v
 end
-I.extra = extra
 
 -- Block fields (a block from Services.Blocks, game.Blocks, a raycast...). Data is read when you get the block;
 -- block:Refresh() reads it again. Faces, VisibleFaces, BestFace and IsVisible are read each time you ask.
@@ -203,7 +312,10 @@ Block.__index = function(b, k)
   local d = rawget(b, "_d")
   if k == "Position" then return Vector3.new(d.x, d.y, d.z) end
   if k == "ClassName" then return "Block" end
-  if I.faceKeys[k] then return I.faceKey(b, k, native.blockFaces(d.x, d.y, d.z)) end
+  if I.faceKeys[k] then
+    if not native.inGame() then return nil end
+    return I.faceKey(b, k, native.blockFaces(d.x, d.y, d.z))
+  end
   for lk, uk in pairs(blockFields) do if uk == k then return d[lk] end end
   local m = Block[k]
   if m ~= nil then return bound(b, m) end
@@ -222,30 +334,128 @@ end
 Block.__tostring = function(b) local d = rawget(b, "_d"); return string.format("Block(%s @ %d, %d, %d)", d.id, d.x, d.y, d.z) end
 Block.__eq = function(a, b) local x, y = rawget(a, "_d"), rawget(b, "_d"); return x.x == y.x and x.y == y.y and x.z == y.z end
 function Block:ResetTransparency() self.Transparency = 0 end
-function Block:Delete() local d = rawget(self, "_d"); local ok = native.blockDelete(d.x, d.y, d.z); d.deleted = true; return ok end
-function Block:UnDelete() local d = rawget(self, "_d"); local ok = native.blockUndelete(d.x, d.y, d.z); d.deleted = false; return ok end
+function Block:Delete() local d = rawget(self, "_d"); local ok = native.blockDelete(d.x, d.y, d.z); if ok then d.deleted = true end; return ok end
+function Block:UnDelete() local d = rawget(self, "_d"); local ok = native.blockUndelete(d.x, d.y, d.z); if ok then d.deleted = false end; return ok end
 Block.Undelete = Block.UnDelete
-function Block:Refresh() rawset(self, "_d", native.blockGet(self.X, self.Y, self.Z)); rawset(self, "_v", nil); return self end
+-- Refresh() updates the block and returns it, or nil when the world is unavailable.
+function Block:Refresh()
+  if not native.inGame() then return nil end
+  local data = native.blockGet(self.X, self.Y, self.Z)
+  if not data then return nil end
+  rawset(self, "_d", data)
+  rawset(self, "_v", nil)
+  return self
+end
 function Block:Highlight(color) native.blockHighlight(self.X, self.Y, self.Z, color3int(color, native.themeGet())) end
 function Block:Unhighlight() native.blockHighlight(self.X, self.Y, self.Z, -1) end
-function Block:Interact() return native.blockInteract(self.X, self.Y, self.Z) end
--- block:GetBreakTime(): seconds to mine it with the held item (nil = can't be mined).
-function Block:GetBreakTime() local t = native.blockBreakTicks(self.X, self.Y, self.Z); if t < 0 then return nil end return t / 20 end
--- block:PacketMine(extraTicks?): mines with packets only (start, wait the mining time, stop). The client does not
--- show cracks and you can look elsewhere meanwhile. Returns true when the block is gone.
-function Block:PacketMine(extra)
-  local t = native.blockBreakTicks(self.X, self.Y, self.Z)
-  if t < 0 then return false end
-  native.blockPacketMine(self.X, self.Y, self.Z, "start")
-  if t > 1 then waitTicks(t + (extra or 1)) end
-  native.blockPacketMine(self.X, self.Y, self.Z, "stop")
-  waitTicks(2)
-  return native.blockGet(self.X, self.Y, self.Z).id == "minecraft:air"
+function Block:Interact() return I.actionCall("blockInteract", self.X, self.Y, self.Z) end
+do
+-- One-hit blocks and creative mode finish on START. The server stores a position only for slower blocks.
+local function breakTicks(b)
+  if native.playerInfo().gamemode == "creative" then return 1 end
+  return native.blockBreakTicks(b.x, b.y, b.z)
 end
--- block:PacketMineStart() / block:PacketMineStop() / block:PacketMineAbort(): the mining packets one by one.
+-- block:GetBreakTime(): seconds to mine it with the held item (nil = can't be mined).
+function Block:GetBreakTime()
+  if not native.inGame() then return nil end
+  local t = breakTicks(rawget(self, "_d"))
+  if t >= 0 then return t / 20 end
+end
+-- Return a fresh snapshot or nil without looking up blocks in unloaded chunks.
+local function readBlock(b)
+  if native.worldChunkLoaded and not native.worldChunkLoaded(b.x, b.z) then return nil end
+  return native.blockGet(b.x, b.y, b.z)
+end
+-- Recheck the target before each step. Only abort a live dig in the original world.
+local function digGuard(self, b)
+  local current = I.actionGuard(false)
+  local slot = native.selectedSlot and native.selectedSlot()
+  local function tool() return slot and native.invItem(slot) or {} end
+  local held = tool()
+  local function validDig()
+    local valid, dead = current()
+    if not valid then return false, dead end
+    local now = readBlock(b)
+    if not now then I.actionReason("unloaded") return false, true end
+    if now.air or now.id == "minecraft:air" then return false, true, true end
+    if now.id ~= b.id or not I.equalFields(now.State, b.State) then
+      I.actionReason("block_changed")
+      return false, true
+    end
+    local item = tool()
+    if slot and (slot ~= native.selectedSlot() or held.id ~= item.id or held.damage ~= item.damage
+        or held.Key ~= item.Key or not I.equalFields(held.Components, item.Components)) then
+      I.actionReason("tool_changed")
+      return false, true
+    end
+    return true
+  end
+  -- startDestroyBlock and raw START both precede vanilla's next carried-item sync.
+  if I.selectionTick == ticks() then
+    rawset(self, "_preparing", validDig)
+    waitTicks(1)
+    if rawget(self, "_preparing") ~= validDig then return function() return false end end
+    rawset(self, "_preparing", nil)
+  end
+  return validDig, current
+end
+-- block:PacketMine(extraTicks?) sends START, then STOP only for slower blocks. A change of tool or
+-- target aborts the pending dig. Returns true if the client observes air within two ticks of the last packet.
+-- A fast generator can replace the block before this is visible. Call again on a fresh block to send a new START.
+function Block:PacketMine(extra)
+  if not native.inGame() then I.actionReason("no_world") return false end
+  local b = rawget(self, "_d")
+  local valid, current = digGuard(self, b)
+  if not valid() then return false end
+  local t = breakTicks(b)
+  if t < 0 then I.actionReason("unbreakable") return false end
+  local delay = t > 1 and floor(t + (extra or 1)) or 0
+  check(delay == delay and delay < math.huge, "PacketMine: expected a finite number of ticks")
+  I.actionCall("blockPacketMine", b.x, b.y, b.z, "start")
+  if t > 1 then
+    for _ = 1, max(1, delay) do
+      rawset(self, "_dig", valid)
+      waitTicks(1)
+      if rawget(self, "_dig") ~= valid then return false end
+      rawset(self, "_dig", nil)
+      local ok, abort, air = valid()
+      if not ok then
+        if abort then self:PacketMineAbort() end
+        return air == true
+      end
+    end
+    I.actionCall("blockPacketMine", b.x, b.y, b.z, "stop")
+  end
+  for _ = 1, 2 do
+    waitTicks(1)
+    if not current() then return false end
+    local block = readBlock(b)
+    if not block then I.actionReason("unloaded") return false end
+    if block.air or block.id == "minecraft:air" then return true end
+  end
+  I.actionReason("no_block_change")
+  return false
+end
+-- block:PacketMineStart() sends a single START immediately. Repeat START for every new one-hit block.
+-- If you just changed hotbar slots, waitTicks(1) first so the server knows which item you hold.
 function Block:PacketMineStart() native.blockPacketMine(self.X, self.Y, self.Z, "start") end
-function Block:PacketMineStop() native.blockPacketMine(self.X, self.Y, self.Z, "stop") end
-function Block:PacketMineAbort() native.blockPacketMine(self.X, self.Y, self.Z, "abort") end
+-- block:PacketMineStop() sends one STOP for a previously started slow block. It cannot start a new dig.
+function Block:PacketMineStop()
+  rawset(self, "_preparing", nil)
+  rawset(self, "_dig", nil)
+  native.blockPacketMine(self.X, self.Y, self.Z, "stop")
+end
+-- block:PacketMineAbort() aborts the active dig. It cannot undo a block already destroyed by START.
+function Block:PacketMineAbort()
+  rawset(self, "_preparing", nil)
+  if rawget(self, "_clientDig") and not rawget(self, "_dig") then
+    rawset(self, "_clientDig", nil)
+    native.blockStopBreak()
+    return
+  end
+  rawset(self, "_dig", nil)
+  native.blockPacketMine(self.X, self.Y, self.Z, "abort")
+end
 -- block:Place(options?): places the held block here. Against a neighbouring block, or right in the air when there
 -- is none (airplace). options: {Face = "up" | "down" | "north" | "south" | "east" | "west", Offhand = true,
 -- Airplace = false (only against a block), Swing = false (no hand swing)}. The server still checks the reach.
@@ -255,21 +465,35 @@ function Block:Place(opts)
   if face ~= nil then face = string.lower(tostring(I.isEnumItem(face) and face.Name or face)) end
   return native.blockPlace(self.X, self.Y, self.Z, face, opts.Offhand == true, opts.Airplace ~= false, opts.Swing ~= false)
 end
+-- Break(timeout?) returns whether the client sees air after mining for at most timeout seconds (default 10).
+-- The client can predict removal before the server replies. Changing the tool or target aborts the attempt.
 function Block:Break(timeout)
+  if not native.inGame() then I.actionReason("no_world") return false end
   local d = rawget(self, "_d")
+  local valid = digGuard(self, d)
+  local ok, _, air = valid()
+  if not ok then return air == true end
   local limit = (timeout or 10) * 20
-  local done = native.blockBreakStep(d.x, d.y, d.z, true)
+  local done = I.actionCall("blockBreakStep", d.x, d.y, d.z, true)
   local n = 0
   while not done and n < limit do
+    rawset(self, "_clientDig", valid)
     waitTicks(1)
+    if rawget(self, "_clientDig") ~= valid then return false end
+    rawset(self, "_clientDig", nil)
     n = n + 1
-    done = native.blockBreakStep(d.x, d.y, d.z, false)
+    local proceed, abort, gone = valid()
+    if not proceed then
+      if abort then native.blockStopBreak() end
+      return gone == true
+    end
+    done = I.actionCall("blockBreakStep", d.x, d.y, d.z, false)
   end
-  if not done then native.blockStopBreak() end
+  if not done then I.actionReason("timeout") native.blockStopBreak() end
   return done
 end
+end
 function Block:DistanceTo(o) return Vector3.new(self.X + 0.5, self.Y + 0.5, self.Z + 0.5):DistanceTo(o.Position or o) end
-I.makeBlock = makeBlock
 
 -- Entity fields (from Services.EntityService, game.Entities, events...). Data is read when you get the entity;
 -- entity:Refresh() reads it again. Faces, VisibleFaces, BestFace and IsVisible are read each time you ask.
@@ -319,7 +543,6 @@ local function hitboxOf(id)
   function api.ResetSize() native.hitboxSet(id, 0 / 0, 0 / 0, 0 / 0) end
   function api.Reset() native.hitboxReset(id) end
   function api.SetSize(a, b, c)
-    if type(a) == "table" and not I.isVector3(a) then a, b, c = b, c, nil end
     local x, y, z = xyz(a, b, c, "Hitbox.SetSize"); native.hitboxSet(id, x, y, z)
   end
   function api.Show(color)
@@ -374,7 +597,10 @@ Entity.__index = function(e, k)
   if k == "EyePosition" then return Vector3.new(d.x, d.eyeY, d.z) end
   if k == "ClassName" then return d.isPlayer and "Player" or "Entity" end
   if k == "Hitbox" then return hitboxOf(d.entityId) end
-  if I.faceKeys[k] then return I.faceKey(e, k, native.entityFaces(d.entityId) or {}) end
+  if I.faceKeys[k] then
+    if not native.inGame() then return nil end
+    return I.faceKey(e, k, native.entityFaces(d.entityId) or {})
+  end
   for lk, uk in pairs(entityFields) do if uk == k then return d[lk] end end
   local m = Entity[k]
   if m ~= nil then return bound(e, m) end
@@ -386,7 +612,11 @@ Entity.__eq = function(a, b) return rawget(a, "_d").entityId == rawget(b, "_d").
 function Entity:Refresh() local d = native.entityGet(self.Id); if d then rawset(self, "_d", d); rawset(self, "_v", nil) end; return d ~= nil end
 -- ResetData(dataType): undo what code changed on this entity (Enum.DataType.Hitbox, "Glow", "Highlight", "Billboard", "All").
 function Entity:ResetData(dataType) return Services.EntityService.ResetData(self.Id, dataType) end
-function Entity:IsAlive() return native.entityGet(self.Id) ~= nil end
+-- IsAlive() returns false for a dead or unloaded entity.
+function Entity:IsAlive()
+  local data = native.entityGet(self.Id)
+  return data ~= nil and data.alive ~= false
+end
 function Entity:Attack() return native.entityAttack(self.Id) end
 function Entity:Interact() return native.entityInteract(self.Id) end
 function Entity:LookAt(speed)
@@ -403,11 +633,11 @@ function Entity:Glow(on, color)
 end
 -- entity:GetExplosionDamage(pos, power): damage an explosion at pos would do to this entity (see WorldService).
 function Entity:GetExplosionDamage(pos, power)
+  if not native.inGame() then return nil end
   local x, y, z = xyz(pos, nil, nil, "GetExplosionDamage")
   return native.explosionDamage(x, y, z, power or 6, self.Id)
 end
 function Entity:DistanceTo(o) return self.Position:DistanceTo(o.Position or o) end
-I.makeEntity = makeEntity
 
 -- Faces: block.Faces / entity.Faces are the 6 sides (Top, Bottom, North, South, East, West) of the block's shape or
 -- the entity's box, read when you ask (so read them again after moving). Loop: for i, face in block.Faces do ... end
@@ -483,7 +713,6 @@ end
 -- Lists returned by services can be looped directly: for i, e in es.GetEntities() do ... end (ipairs works too).
 local ListMT = { __call = function(t, _, i) i = (i or 0) + 1; local v = t[i]; if v ~= nil then return i, v end end }
 local function list(t) return setmetatable(t, ListMT) end
-I.list = list
 local function wrapList(src, maker) local out = {} for i, d in ipairs(src) do out[i] = maker(d) end return list(out) end
 
 -- ---------------------------------------------------------------------------
@@ -500,12 +729,14 @@ service("CursorService", {
 })
 Services.CursorService.Locked = CursorLocked
 
+-- @field Inst.RememberPosition (boolean or string): Set this on a Frame or ScrollingFrame after Position. Dragging saves its position under a per-script key. Use a string key, true for the current Name or false to disable saving.
+-- @field Inst.Tooltip (string): Plain text shown when the pointer rests on this UI element. Use an empty string to hide it.
+
 -- ---------------------------------------------------------------------------
 -- UserInputService
-local InputBegan, InputEnded
-local function startAllKeys() native.watchAllKeys(true) end
-InputBegan = Signal.new(startAllKeys)
-InputEnded = Signal.new(startAllKeys)
+local InputBegan, InputEnded = Signal.new(), Signal.new()
+I.signalGroup({ InputBegan, InputEnded }, function() native.watchAllKeys(true) end,
+  function() native.watchAllKeys(false) end)
 local function inputObject(name)
   local key = I.keyByName[name]
   local mouse = name:match("^mouse(%d)$")
@@ -597,7 +828,7 @@ Services.UserInputService.InputEnded = InputEnded
 local binds = {}
 local bindsByKey = {}
 local Bind = {}
-Bind.__index = Bind
+Bind.__index = function(self, k) return bound(self, Bind[k]) end
 Bind.__tostring = function(b) return "Bind(" .. b.Key .. ", " .. b.BindType .. ")" end
 local function callBind(b, fn, ...)
   if fn then spawn(fn, b, ...) end
@@ -615,19 +846,29 @@ function Bind:SetActive(on)
   on = on ~= false
   if self.Active == on then return end
   self.Active = on
-  callBind(self, on and self.bindstart or self.bindend)
+  if on then callBind(self, self.bindstart) else callBind(self, self.bindend) end
 end
 -- bind:Trigger(): runs bindstart now, as if the key was pressed.
 function Bind:Trigger() callBind(self, self.bindstart) end
 -- bind:SetKey(key): moves the bind to another key or mouse button.
 function Bind:SetKey(key)
+  check(not self._deleted, "Bind.SetKey: bind has been deleted")
   local new = keyOf(key)
-  local old = bindsByKey[self.Key]
-  if old then for j = #old, 1, -1 do if old[j] == self then table.remove(old, j) end end end
-  self.Key, self.KeyCode = new, I.keyByName[new]
+  if new == self.Key then return end
   native.watchKey(new)
+  native.watchKey(self.Key, false)
+  local old = bindsByKey[self.Key]
+  if old then
+    for j = #old, 1, -1 do if old[j] == self then table.remove(old, j) end end
+    if #old == 0 then bindsByKey[self.Key] = nil end
+  end
+  self.Key, self.KeyCode = new, I.keyByName[new]
   bindsByKey[new] = bindsByKey[new] or {}
   table.insert(bindsByKey[new], self)
+  if self.BindType == "hold" and self.Active then
+    self.Active = false
+    callBind(self, self.bindend, os.clock() - (self.since or os.clock()))
+  end
 end
 local function modifiersDown(b)
   for _, m in ipairs(b.modifiers) do if not native.isKeyDown(m) then return false end end
@@ -642,15 +883,15 @@ end
 connect("key", function(name, pressed)
   local list = bindsByKey[name]
   if not list then return end
-  for _, b in ipairs(list) do
-    if b.Enabled then
+  for _, b in ipairs(table.clone(list)) do
+    if b.Enabled and b.Key == name then
       if b.BindType == "hold" then
         if pressed and modifiersDown(b) and ready(b) then b.Active = true; b.since = os.clock(); callBind(b, b.bindstart)
         elseif not pressed and b.Active then b.Active = false; callBind(b, b.bindend, os.clock() - (b.since or os.clock())) end
       elseif b.BindType == "toggle" then
         if pressed and modifiersDown(b) and ready(b) then
           b.Active = not b.Active
-          callBind(b, b.Active and b.bindstart or b.bindend)
+          if b.Active then callBind(b, b.bindstart) else callBind(b, b.bindend) end
         end
       elseif b.BindType == "double" then
         if pressed and modifiersDown(b) then
@@ -668,14 +909,13 @@ connect("key", function(name, pressed)
   end
 end)
 -- whileactive(bind, dt): runs every tick while a Hold bind is held or a Toggle bind is on.
-local whileOn = false
+local whileOn
 local function watchWhile()
   if whileOn then return end
-  whileOn = true
-  connect("tick", function()
-    for _, b in ipairs(binds) do
+  whileOn = connect("tick", function()
+    for _, b in ipairs(table.clone(binds)) do
       if b.Enabled and b.Active and b.whileactive then
-        local ok, err = pcall(b.whileactive, b, 0.05)
+        local ok, err = I.tryCallback(b.whileactive, b, 0.05)
         if not ok then native.log("ERROR", "Bind " .. b.Name .. ": " .. tostring(err)) end
       end
     end
@@ -696,14 +936,18 @@ local BindService = service("BindService", {
       "CreateBind: bindtype must be Press, Hold, Toggle or DoubleTap")
     local mods = {}
     for _, m in ipairs(opts.modifiers or {}) do mods[#mods + 1] = keyOf(m) end
-    native.watchKey(key)
     local b = setmetatable({
       Key = key, KeyCode = I.keyByName[key], BindType = bindType, Name = opts.name or key, Enabled = true, Active = false, Presses = 0,
       bindstart = opts.bindstart or opts.onStart or opts.callback, bindend = opts.bindend or opts.onEnd, modifiers = mods,
       whileactive = opts.whileactive or opts.whileheld or opts.whileActive, cooldown = tonumber(opts.cooldown),
       window = tonumber(opts.window) or 0.3,
     }, Bind)
+    for _, field in ipairs({ "bindstart", "bindend", "whileactive" }) do
+      check(not b[field] or type(b[field]) == "function", "CreateBind: " .. field .. " must be a function")
+    end
+    native.watchKey(key)
     if b.whileactive then watchWhile() end
+    I.live.n = I.live.n + 1
     binds[#binds + 1] = b
     bindsByKey[key] = bindsByKey[key] or {}
     table.insert(bindsByKey[key], b)
@@ -711,22 +955,31 @@ local BindService = service("BindService", {
   end,
   -- DeleteBind(bind, name or key): removes binds.
   DeleteBind = function(x)
+    local ended = {}
     for i = #binds, 1, -1 do
       local b = binds[i]
       if b == x or i == x or b.Name == x or (type(x) ~= "number" and b.Key == (I.isEnumItem(x) and x.Value or x)) then
-        if b.Active and b.bindend then spawn(b.bindend, b) end
-        b.Active, b.Enabled = false, false
+        if b.Active and b.bindend then ended[#ended + 1] = b end
+        b.Active, b.Enabled, b._deleted = false, false, true
         table.remove(binds, i)
+        native.watchKey(b.Key, false)
+        I.live.n = I.live.n - 1
         local list = bindsByKey[b.Key]
         for j = #list, 1, -1 do if list[j] == b then table.remove(list, j) end end
+        if #list == 0 then bindsByKey[b.Key] = nil end
       end
     end
+    if whileOn then
+      local needed = false
+      for _, b in ipairs(binds) do if b.whileactive then needed = true break end end
+      if not needed then whileOn.disconnect(); whileOn = nil end
+    end
+    for _, b in ipairs(ended) do spawn(b.bindend, b) end
   end,
-  -- ClearBinds(): removes every bind of this script.
   ClearBinds = function()
-    for i = #binds, 1, -1 do Services.BindService.DeleteBind(binds[i]) end
+    local snapshot = table.clone(binds)
+    for i = #snapshot, 1, -1 do Services.BindService.DeleteBind(snapshot[i]) end
   end,
-  -- GetBind(name or key): the first bind with that name or key.
   GetBind = function(name)
     local key = I.isEnumItem(name) and name.Value or name
     for _, b in ipairs(binds) do if b.Name == name or b.Key == key then return b end end
@@ -738,18 +991,9 @@ local BindService = service("BindService", {
   -- WaitForKey(timeout?): waits for the next key or mouse button you press and returns its Enum.KeyCode (or the
   -- key name); nil after timeout seconds. Handy for "press a key to set the bind".
   WaitForKey = function(timeout)
-    native.watchAllKeys(true)
-    local got
-    local c = connect("key", function(name, pressed) if pressed and not got then got = name end end)
-    local t = 0
-    while not got do
-      waitTicks(1)
-      t = t + 1
-      if timeout and t >= timeout * 20 then break end
-    end
-    c.disconnect()
-    if not got then return nil end
-    return I.keyByName[got] or got
+    check(coroutine.running(), "WaitForKey: cannot wait in a synchronous hook")
+    local input = InputBegan:Wait(timeout)
+    return input and input.KeyCode
   end,
 })
 BindService.Binds = binds
@@ -764,6 +1008,7 @@ local function settingsGroup()
     native.settingSet(name, value)
   end
   g.get = function(setting) return native.settingGet(idOf(setting, "setting")) end
+  g.set, g.get = I.withoutSelf(g, g.set), I.withoutSelf(g, g.get)
   g.Set, g.Get = g.set, g.get
   return g
 end
@@ -791,7 +1036,7 @@ local PlayerService = service("PlayerService", {
   GetSpeed = function() return native.playerGet("speed") or 1 end,
   ResetSpeed = function() native.playerClear("speed") end,
   SetFly = mod("fly"),
-  IsFlying = function() return native.playerInfo().flying end,
+  IsFlying = function() return I.worldField(native.playerInfo, "flying") end,
   SetFlySpeed = function(mult) if mult == 1 then native.playerClear("flySpeed") else native.playerSet("flySpeed", mult) end end,
   SetNoFall = mod("noFall"),
   -- SetCriticals(true): every attack packet you send (clicks, KillAura, Entity:Attack) is preceded by two tiny
@@ -835,11 +1080,23 @@ local PlayerService = service("PlayerService", {
   SetSafeFallDistance = function(d) if d == nil then native.playerClear("safeFall") else native.playerSet("safeFall", d) end end,
   GetMods = function() return native.playerMods() end,
   ResetAll = function() for k in pairs(native.playerMods()) do native.playerClear(k) end end,
-  Info = function() return native.playerInfo() end,
+  Info = function() if not native.inGame() then return nil end return native.playerInfo() end,
   GetName = function() return native.playerName() end,
-  GetPosition = function() local i = native.playerInfo(); return Vector3.new(i.x, i.y, i.z) end,
-  GetBlockPosition = function() local i = native.playerInfo(); return Vector3.new(floor(i.x), floor(i.y), floor(i.z)) end,
-  GetVelocity = function() local i = native.playerInfo(); return Vector3.new(i.vx, i.vy, i.vz) end,
+  GetPosition = function()
+    if not native.inGame() then return nil end
+    local i = native.playerInfo()
+    return Vector3.new(i.x, i.y, i.z)
+  end,
+  GetBlockPosition = function()
+    if not native.inGame() then return nil end
+    local i = native.playerInfo()
+    return Vector3.new(floor(i.x), floor(i.y), floor(i.z))
+  end,
+  GetVelocity = function()
+    if not native.inGame() then return nil end
+    local i = native.playerInfo()
+    return Vector3.new(i.vx, i.vy, i.vz)
+  end,
   SetVelocity = function(a, b, c) local x, y, z = xyz(a, b, c, "SetVelocity"); native.playerVelocity(x, y, z, false) end,
   AddVelocity = function(a, b, c) local x, y, z = xyz(a, b, c, "AddVelocity"); native.playerVelocity(x, y, z, true) end,
   Jump = function(force) return native.playerJump(force == true) end,
@@ -850,27 +1107,33 @@ local PlayerService = service("PlayerService", {
     if seconds then wait(seconds); native.hold(direction or "forward", false) end
   end,
   StopMoving = function() for _, a in ipairs({ "forward", "back", "left", "right", "jump", "sneak", "sprint" }) do native.hold(a, false) end end,
-  GetHealth = function() return native.playerInfo().health end,
-  GetMaxHealth = function() return native.playerInfo().maxHealth end,
-  GetHunger = function() return native.playerInfo().food end,
-  GetSaturation = function() return native.playerInfo().saturation end,
-  GetArmor = function() return native.playerInfo().armor end,
-  GetXP = function() local i = native.playerInfo(); return i.xpLevel, i.xpProgress end,
-  GetGamemode = function() return native.playerInfo().gamemode end,
+  GetHealth = function() return I.worldField(native.playerInfo, "health") end,
+  GetMaxHealth = function() return I.worldField(native.playerInfo, "maxHealth") end,
+  GetHunger = function() return I.worldField(native.playerInfo, "food") end,
+  GetSaturation = function() return I.worldField(native.playerInfo, "saturation") end,
+  GetArmor = function() return I.worldField(native.playerInfo, "armor") end,
+  GetXP = function()
+    if not native.inGame() then return nil end
+    local i = native.playerInfo()
+    return i.xpLevel, i.xpProgress
+  end,
+  GetGamemode = function() return I.worldField(native.playerInfo, "gamemode") end,
   IsOnGround = function() return native.playerOnGround() end,
   -- In the air: not on the ground, not swimming, not climbing, not flying.
   IsInAir = function()
+    if not native.inGame() then return nil end
     local c = native.critState()
     return not c.onGround and not c.inWater and not c.inLava and not c.climbing and not c.flying and not c.passenger
   end,
-  GetFallDistance = function() return native.critState().fall end,
-  IsInWater = function() return native.critState().inWater end,
-  IsInLava = function() return native.critState().inLava end,
-  IsClimbing = function() return native.critState().climbing end,
-  IsSwimming = function() return native.playerInfo().swimming end,
+  GetFallDistance = function() return I.worldField(native.critState, "fall") end,
+  IsInWater = function() return I.worldField(native.critState, "inWater") end,
+  IsInLava = function() return I.worldField(native.critState, "inLava") end,
+  IsClimbing = function() return I.worldField(native.critState, "climbing") end,
+  IsSwimming = function() return I.worldField(native.playerInfo, "swimming") end,
   -- CritPossible(): a hit right now would be a critical hit (the same checks as Minecraft):
   -- falling, not on the ground, not climbing, not in water, not blind, not riding, not sprinting, attack charged > 90%.
   CritPossible = function(minCharge)
+    if not native.inGame() then return nil end
     local c = native.critState()
     return c.fall > 0 and not c.onGround and not c.climbing and not c.inWater and not c.blind
       and not c.passenger and not c.sprinting and c.charge > (minCharge or 0.9)
@@ -878,6 +1141,7 @@ local PlayerService = service("PlayerService", {
   -- GetCritState(): the raw data a crit decision needs, so code can do its own math:
   -- {Fall, VelocityY, OnGround, InWater, InLava, Climbing, InWeb, Levitation, Flying, Gliding, Riding, Blind, Sprinting, Charge, JumpDown}
   GetCritState = function()
+    if not native.inGame() then return nil end
     local c = native.critState()
     return { Fall = c.fall, VelocityY = c.vy, OnGround = c.onGround, InWater = c.inWater, InLava = c.inLava,
       Climbing = c.climbing, InWeb = c.inWeb, Levitation = c.levitation, Flying = c.flying, Gliding = c.gliding,
@@ -885,11 +1149,12 @@ local PlayerService = service("PlayerService", {
   end,
   -- MacePossible(): holding a mace and falling far enough for a smash attack (more than 1.5 blocks, not on elytra).
   MacePossible = function()
+    if not native.inGame() then return nil end
     local c = native.critState()
     return c.holdingMace and c.mace
   end,
-  GetEffects = function() return native.playerEffects() end,
   HasEffect = function(effect)
+    if not native.inGame() then return false end
     local id = idOf(effect, "effect"); if not id:find(":") then id = "minecraft:" .. id:lower() end
     for _, e in ipairs(native.playerEffects()) do if e.id == id then return true, e.level, e.seconds end end
     return false
@@ -910,6 +1175,26 @@ local PlayerService = service("PlayerService", {
 -- ---------------------------------------------------------------------------
 -- ItemService
 local ItemMT = {}
+
+-- Validate a player slot or a player item. Container item numbers use a different coordinate system.
+function I.playerSlot(slot, what, limit)
+  if type(slot) == "table" then
+    check(slot.PlayerSlot == nil, what .. ": use a player slot, not a container item")
+    slot = slot.Slot
+  end
+  slot = tonumber(slot)
+  check(slot and slot % 1 == 0 and slot >= 1 and slot <= (limit or 41),
+    what .. ": expected an integer slot from 1 to " .. (limit or 41))
+  return slot
+end
+
+-- Map the documented outside click (-1) to the native menu's outside slot (0).
+function I.menuSlot(slot)
+  slot = tonumber(slot)
+  check(slot and slot % 1 == 0 and slot >= -1, "InventoryService: expected a menu slot (1-based), or -1 outside")
+  return slot == -1 and 0 or slot
+end
+
 local toolType, toolTier
 -- ToolType: pickaxe, axe, shovel, hoe, sword, shears, spear, mace, trident or "none". ToolTier: wood, stone, copper, iron, gold, diamond, netherite or "none".
 local toolKinds = { "pickaxe", "shovel", "hoe", "sword", "spear", "axe" }
@@ -939,7 +1224,7 @@ end
 -- q: an item object (same Key), a filter table {Id=, Name=, Key=, Kind=, Slot=, Lore=}, a function, an Enum,
 -- or a string (kind, id, exact name, or part of the id).
 local function matches(it, q)
-  if it.Empty then return false end
+  if not it or it.Empty then return false end
   if type(q) == "function" then return q(it) end
   if I.isEnumItem(q) then
     if q.EnumType == "ItemKind" then return it.Kind == q.Value end
@@ -948,9 +1233,10 @@ local function matches(it, q)
   if type(q) == "table" then
     if getmetatable(q) == ItemMT then return q.Key ~= nil and it.Key == q.Key or (q.Key == nil and it.Id == q.Id and it.Name == q.Name) end
     if q.Key ~= nil and it.Key ~= q.Key then return false end
-    if q.Id ~= nil and it.Id ~= q.Id and it.Id ~= "minecraft:" .. tostring(q.Id) then return false end
+    local id = I.isEnumItem(q.Id) and q.Id.Value or q.Id
+    if id ~= nil and it.Id ~= id and it.Id ~= "minecraft:" .. tostring(id) then return false end
     if q.Name ~= nil and it.Name ~= q.Name then return false end
-    if q.Kind ~= nil and it.Kind ~= tostring(q.Kind) then return false end
+    if q.Kind ~= nil and it.Kind ~= (I.isEnumItem(q.Kind) and q.Kind.Value or tostring(q.Kind)) then return false end
     if q.Slot ~= nil and it.Slot ~= q.Slot then return false end
     if q.Lore ~= nil then
       local found = false
@@ -965,9 +1251,11 @@ local function matches(it, q)
   if it.Name:lower() == q then return true end
   return it.Id:find(q:gsub(" ", "_"), 1, true) ~= nil
 end
-local function allItems() return wrapList(native.invItems(), itemObj) end
+local function allItems() return native.inGame() and wrapList(native.invItems(), itemObj) or list({}) end
 local function findItem(q)
   local items = allItems()
+  if #items == 0 then return nil end
+  if getmetatable(q) == ItemMT and q.PlayerSlot == nil and matches(items[q.Slot], q) then return items[q.Slot] end
   local sel = native.selectedSlot()
   if matches(items[sel], q) then return items[sel] end
   for i = 1, 9 do if matches(items[i], q) then return items[i] end end
@@ -975,6 +1263,20 @@ local function findItem(q)
 end
 
 local ItemService
+function I.selectHotbar(slot)
+  local previous = native.selectedSlot and native.selectedSlot()
+  native.setSelectedSlot(slot)
+  if previous ~= slot then I.selectionTick = ticks() end
+end
+-- Select an optional query and return the hand to use, or nil if no matching item exists.
+function I.useHand(q, hand)
+  if q ~= nil then
+    local item = ItemService.SelectItem(q)
+    if not item then return nil end
+    if item.Slot == 41 and not hand then return "off" end
+  end
+  return hand and tostring(hand) or "main"
+end
 ItemService = service("ItemService", {
   GetItems = allItems,
   -- WriteBook(pages, title?): writes the book and quill in your hand ({"page 1", "page 2", ...}, up to 100 pages of
@@ -985,64 +1287,82 @@ ItemService = service("ItemService", {
     for i, p in ipairs(pages) do t[i] = (tostring(p):gsub(string.char(1), "")) end
     return native.bookWrite(table.concat(t, string.char(1)), title and tostring(title) or nil)
   end,
-  GetItem = function(slot) return itemObj(native.invItem(slot)) end,
-  GetHeldItem = function() return itemObj(native.invItem(native.selectedSlot())) end,
+  -- GetItem(slot): returns the player item at slot 1-41, or nil for an empty slot or outside a world.
+  GetItem = function(slot)
+    if not native.inGame() then return nil end
+    return itemObj(native.invItem(I.playerSlot(slot, "GetItem")))
+  end,
+  GetHeldItem = function()
+    local slot = native.selectedSlot()
+    if slot then return itemObj(native.invItem(slot)) end
+  end,
   FindItem = findItem,
-  FindItems = function(q) local out = {} for _, it in ipairs(allItems()) do if matches(it, q) then out[#out + 1] = it end end return out end,
+  FindItems = function(q) local out = {} for _, it in ipairs(allItems()) do if matches(it, q) then out[#out + 1] = it end end return list(out) end,
   CountItem = function(q) local n = 0 for _, it in ipairs(allItems()) do if matches(it, q) then n = n + it.Count end end return n end,
   HasItem = function(q) return findItem(q) ~= nil end,
-  SelectSlot = function(slot) native.setSelectedSlot(slot) end,
+  SelectSlot = function(slot) I.selectHotbar(I.playerSlot(slot, "SelectSlot", 9)) end,
   GetSelectedSlot = function() return native.selectedSlot() end,
   -- Puts the item in the hand: selects it on the hotbar, or swaps it from the backpack into the current slot.
   SelectItem = function(q)
-    local it = q == nil and ItemService.GetHeldItem() or findItem(q)
+    local it
+    if q == nil then it = ItemService.GetHeldItem() else it = findItem(q) end
     if not it then return nil end
-    if it.Slot <= 9 then native.setSelectedSlot(it.Slot); return it end
+    if it.Slot <= 9 then I.selectHotbar(it.Slot); return it end
     if it.Slot == 41 then return it end
     local target = native.selectedSlot()
     native.swapToHotbar(it.Slot, target)
     waitTicks(2)
-    return ItemService.GetItem(target)
+    if not native.inGame() or native.selectedSlot() ~= target then return nil end
+    local held = ItemService.GetItem(target)
+    return matches(held, it) and held or nil
   end,
   -- Packets, not mouse clicks: these work with a menu open too. q (optional) first puts that item in the hand.
   -- Interact = use (the targeted entity, then the targeted block, then the item: cast the rod, throw, place).
-  -- Returns what was used: "entity", "block", "item" or "none" (false when q was not found).
+  -- Returns local "entity", "block", "item", "busy" or "none" (false when q was not found).
   Interact = function(q, hand)
-    if q ~= nil and not ItemService.SelectItem(q) then return false end
-    return native.itemInteract(hand and tostring(hand) or "main", false)
+    hand = I.useHand(q, hand)
+    if not hand then return false end
+    return I.actionCall("itemInteract", hand, false)
   end,
   -- UseItem(q, hand): only the item itself (never the block or entity in front of you).
   UseItem = function(q, hand)
-    if q ~= nil and not ItemService.SelectItem(q) then return false end
-    return native.itemInteract(hand and tostring(hand) or "main", true)
+    hand = I.useHand(q, hand)
+    if not hand then return false end
+    return native.itemInteract(hand, true)
   end,
   -- Hit = attack the targeted entity, start breaking the targeted block, or swing. Returns "entity", "block" or "none".
   Hit = function(q) if q ~= nil and not ItemService.SelectItem(q) then return false end return native.itemHit() end,
   -- InteractStart: starts using the item (eat, drink, draw a bow, charge a trident, block with a shield)
   -- and keeps using it until InteractStop, even with a menu open.
   InteractStart = function(q, hand)
-    if q ~= nil and not ItemService.SelectItem(q) then return false end
-    local what = native.itemInteractStart(hand and tostring(hand) or "main", true)
+    hand = I.useHand(q, hand)
+    if not hand then return false end
+    local what = native.itemInteractStart(hand, true)
     return what
   end,
   InteractStop = function() native.itemInteractStop() end,
   Swing = function(hand) native.itemSwing(hand and tostring(hand) or "main") end,
   UseOffhand = function() return native.itemInteract("off", false) end,
   StopUsing = function() native.itemInteractStop(); native.releaseUse() end,
-  IsUsing = function() return native.usingItem() end,
-  GetAttackCharge = function() return native.attackCharge() end,
-  GetCooldown = function(slot) return native.itemCooldown(slot or native.selectedSlot()) end,
+  IsUsing = function() if not native.inGame() then return false, 0 end return native.usingItem() end,
+  GetAttackCharge = function() if not native.inGame() then return nil end return native.attackCharge() end,
+  GetCooldown = function(slot)
+    if not native.inGame() then return nil end
+    return native.itemCooldown(I.playerSlot(slot or native.selectedSlot(), "GetCooldown"))
+  end,
   DropItem = function(all) native.dropSelected(all == true) end,
   SwapHands = function() native.swapHands() end,
   -- GetMiningSpeed(item or slot, block): how fast that item breaks the block (1 = hand). Second value: whether it drops.
   GetMiningSpeed = function(item, a, b, c)
-    local slot = type(item) == "table" and item.Slot or tonumber(item) or native.selectedSlot()
+    if not native.inGame() then return nil end
+    local slot = I.playerSlot(item or native.selectedSlot(), "GetMiningSpeed")
     local x, y, z = xyz(a, b, c, "GetMiningSpeed")
     return native.miningSpeed(slot, x, y, z)
   end,
   -- CanHarvest(item or slot, block): true when breaking the block with that item drops it.
   CanHarvest = function(item, a, b, c)
-    local slot = type(item) == "table" and item.Slot or tonumber(item) or native.selectedSlot()
+    if not native.inGame() then return nil end
+    local slot = I.playerSlot(item or native.selectedSlot(), "CanHarvest")
     local x, y, z = xyz(a, b, c, "CanHarvest")
     local _, ok = native.miningSpeed(slot, x, y, z)
     return ok
@@ -1050,7 +1370,9 @@ ItemService = service("ItemService", {
 })
 
 -- Item fields (from ItemService, InventoryService, entity.MainHand...).
--- @field Item.Slot (number): 1-9 hotbar, 10-36 backpack, 37 feet, 38 legs, 39 chest, 40 head, 41 offhand.
+-- @field Item.Slot (number): 1-9 hotbar, 10-36 backpack, 37 feet, 38 legs, 39 chest, 40 head, 41 offhand. Menu items use 1-based menu slots instead.
+-- @field Item.MenuId (number or nil): ID of the menu that supplied this item, including empty slots.
+-- @field Item.PlayerSlot (boolean or nil): true for a menu slot backed by the player inventory. Use InventoryService.GetPlayerSlot(Slot) for its player index.
 -- @field Item.Id (string): "minecraft:diamond_sword".
 -- @field Item.Name (string): the name shown (a custom name when it has one; HasCustomName).
 -- @field Item.Count (number): how many in the stack; MaxStack is the most a stack holds.
@@ -1076,77 +1398,26 @@ ItemService = service("ItemService", {
 -- @method Item:Refresh(): the item in its slot now.
 -- Methods on item objects: item:Select(), item:Interact(), item:Hit(), item:InteractStart(), item:InteractStop().
 ItemMT.__index = {
-  Select = function(it) return ItemService.SelectItem(it.Slot <= 9 and function(x) return x.Slot == it.Slot end or it.Id) end,
-  Interact = function(it) if it:Select() then return ItemService.Interact() end return false end,
-  Hit = function(it) if it:Select() then return ItemService.Hit() end return false end,
-  InteractStart = function(it) if it:Select() then return ItemService.InteractStart() end return false end,
+  Select = function(it) return ItemService.SelectItem(it) end,
+  Interact = function(it) return ItemService.Interact(it) end,
+  Hit = function(it) return ItemService.Hit(it) end,
+  InteractStart = function(it) return ItemService.InteractStart(it) end,
   InteractStop = function() ItemService.InteractStop() end,
-  Refresh = function(it) return ItemService.GetItem(it.Slot) end,
+  Refresh = function(it)
+    if it.PlayerSlot ~= nil then
+      if not native.inGame() or it._session ~= I.session or it.MenuId ~= native.containerInfo().id then return nil end
+      return Services.InventoryService.GetContainerItem(it.Slot)
+    end
+    return ItemService.GetItem(it.Slot)
+  end,
 }
 
--- OnItemAmountChange(old, new, item): the count of one kind of item changed (picked up, fished, eaten, used, dropped).
--- A kind is the item's Key: same id AND same data (name, lore, enchantments...), so two papers with different names
--- are two kinds. item is the stack that changed (the new one when something was added), or {Id, Name, Key, Count = 0}
--- when the last one is gone. Count only the same kind with ItemService.CountItem(item).
-local OnItemAmountChange
-local amountWatching = false
-local function stackKeyOf(d) return d.Key or (d.id .. "|" .. tostring(d.name)) end
-local function watchAmounts()
-  if amountWatching then return end
-  amountWatching = true
-  spawn(function()
-    local last
-    while true do
-      if native.inGame() then
-        local totals, slots = {}, {}
-        for _, d in ipairs(native.invItems()) do
-          if not d.empty then
-            local k = stackKeyOf(d)
-            totals[k] = (totals[k] or 0) + d.count
-            slots[d.slot] = { key = k, count = d.count, data = d }
-          end
-        end
-        if last then
-          -- the slot that changed for a kind: grew when the total grew, shrank (or emptied) when it shrank
-          local function changedSlot(k, grew)
-            local best
-            for slot, cur in pairs(slots) do
-              if cur.key == k then
-                local before = last.slots[slot]
-                local was = before and before.key == k and before.count or 0
-                if (grew and cur.count > was) or (not grew and cur.count < was) then best = cur break end
-              end
-            end
-            if not best then for _, cur in pairs(slots) do if cur.key == k then best = cur break end end end
-            return best
-          end
-          for k, n in pairs(totals) do
-            local o = last.totals[k] or 0
-            if o ~= n then
-              local c = changedSlot(k, n > o)
-              OnItemAmountChange:Fire(o, n, itemObj(c.data))
-            end
-          end
-          for k, o in pairs(last.totals) do
-            if totals[k] == nil then
-              local old
-              for _, prev in pairs(last.slots) do if prev.key == k then old = prev.data break end end
-              local it = itemObj(old)
-              it.Count, it.Empty = 0, true
-              OnItemAmountChange:Fire(o, 0, it)
-            end
-          end
-        end
-        last = { totals = totals, slots = slots }
-      else
-        last = nil
-      end
-      waitTicks(1)
-    end
-  end)
+-- Convert one raw menu entry into a snapshot with the menu's 1-based slot and identity.
+function I.menuItem(d, id)
+  local item = itemObj(d)
+  item.PlayerSlot, item.MenuId, item._session = d.playerSlot == true, id, I.session
+  return item
 end
-OnItemAmountChange = Signal.new(watchAmounts)
-ItemService.OnItemAmountChange = OnItemAmountChange
 
 -- ---------------------------------------------------------------------------
 -- InventoryService
@@ -1155,6 +1426,46 @@ local function clickType(t)
   if I.isEnumItem(t) then return t.Value end
   return tostring(t)
 end
+-- Validate a physical menu slot. Unlike a click, a read cannot address the space outside the window.
+function I.menuIndex(slot, caller)
+  slot = tonumber(slot)
+  check(slot and slot >= 1 and slot % 1 == 0, caller .. ": expected a positive integer menu slot")
+  if not native.inGame() then return nil end
+  local menu = native.containerInfo()
+  check(slot <= menu.slots, caller .. ": slot " .. slot .. " is outside this menu (1-" .. menu.slots .. ")")
+  return slot, menu
+end
+
+do
+  local map, last, session
+  -- Invert the native player-to-menu mapping once per menu, including empty slots and the offhand.
+  function I.lookupPlayerSlot(index, menu)
+    if menu.ghost then return nil end
+    if not last or session ~= I.session or last.id ~= menu.id or last.type ~= menu.type or last.slots ~= menu.slots then
+      local slots = {}
+      for i = 1, 41 do
+        local slot = native.containerPlayerSlot(i)
+        if slot then slots[slot] = i end
+      end
+      map, last, session = slots, menu, I.session
+    end
+    return map[index]
+  end
+end
+-- Return the current container summary after the caller has checked that a world is active.
+function I.containerSnapshot()
+  local c = native.containerInfo()
+  return { Id = c.id, Type = c.type, Title = c.title, SlotCount = c.slots, IsPlayerInventory = c.isPlayerInventory, Ghost = c.ghost }
+end
+local SavedScreen = {}
+SavedScreen.__index = SavedScreen
+SavedScreen.__tostring = function(s) return "SavedScreen(" .. tostring(s.Title) .. ")" end
+I.SavedScreen = SavedScreen
+-- saved:Restore(): show the window again without asking the server. Returns false after changing worlds or dying.
+-- The server does not reopen it. If the server closed the container meanwhile, clicks in it do nothing there.
+function SavedScreen:Restore() return native.invRestoreScreen(self.Id) == true end
+-- saved:Discard(): forget the window. One script can keep 16.
+function SavedScreen:Discard() native.invDiscardScreen(self.Id) end
 local InventoryService
 InventoryService = service("InventoryService", {
   Open = function() native.invOpen() end,
@@ -1162,87 +1473,125 @@ InventoryService = service("InventoryService", {
   Close = function(opts) native.invClose(type(opts) == "table" and (opts.nopackets or opts.noPackets) == true) end,
   CloseInventory = function(opts) native.invClose(type(opts) == "table" and (opts.nopackets or opts.noPackets) == true) end,
   IsOpen = function() return native.invIsOpen() end,
+  -- SaveScreen(): remember the open chest, inventory or other container window. Returns a SavedScreen or nil.
+  -- saved:Restore() shows it again later, even after Close({nopackets = true}). Works until you change worlds or press Clear.
+  SaveScreen = function()
+    local id, container, title = native.invSaveScreen()
+    return id and setmetatable({ Id = id, ContainerId = container, Title = title }, I.SavedScreen) or nil
+  end,
+  -- GetContainer() returns the active menu, or nil outside a world.
   GetContainer = function()
-    local c = native.containerInfo()
-    return { Id = c.id, Type = c.type, Title = c.title, SlotCount = c.slots, IsPlayerInventory = c.isPlayerInventory, Ghost = c.ghost }
+    if not native.inGame() then return nil end
+    return I.containerSnapshot()
   end,
   GetItems = function() return allItems() end,
+  -- GetContainerItem(slot): returns the menu Item at a 1-based slot, including Empty, PlayerSlot and MenuId.
+  -- Returns nil outside a world. Use ItemService.GetItem for player slot numbers.
+  GetContainerItem = function(slot)
+    local index, menu = I.menuIndex(slot, "GetContainerItem")
+    if not index then return nil end
+    local entry = native.containerItems()[index]
+    check(entry and entry.slot == index, "GetContainerItem: menu slot " .. index .. " is no longer available")
+    return I.menuItem(entry, menu.id)
+  end,
+  -- GetPlayerSlot(menuSlot): returns the player slot (1-41) for a 1-based menu slot, even if empty.
+  -- Returns nil for non-player slots, ghost inventories or outside a world. Inverse of GetContainerSlot.
+  GetPlayerSlot = function(menuSlot)
+    local index, menu = I.menuIndex(menuSlot, "GetPlayerSlot")
+    if not index then return nil end
+    return I.lookupPlayerSlot(index, menu)
+  end,
   GetContainerItems = function()
     local out = {}
-    for i, d in ipairs(native.containerItems()) do local o = itemObj(d); o.Slot = d.slot; o.PlayerSlot = d.playerSlot; out[i] = o end
-    return out
+    if not native.inGame() then return list(out) end
+    local id = native.containerInfo().id
+    for i, d in ipairs(native.containerItems()) do out[i] = I.menuItem(d, id) end
+    return list(out)
   end,
   Find = function(q) local it = findItem(q); return it and it.Slot or nil, it end,
-  Click = function(slot, button, mode) return native.containerClick(slot, button or 0, clickType(mode)) end,
+  Click = function(slot, button, mode) return native.containerClick(I.menuSlot(slot), button or 0, clickType(mode)) end,
   -- ClickSlot(slot, Enum.UserInputType.MouseButton1 / 2, shift): clicks a slot of the open chest, furnace, etc. like the mouse.
   -- Slot numbers are the yellow ones from the debug option (1 = first slot of the container).
   ClickSlot = function(slot, button, shift)
-    local b = I.isEnumItem(button) and tonumber(button.Value:match("%d")) or tonumber(button) or 1
+    if I.isEnumItem(button) then button = button.Value:match("^mouse(%d)$") or button.Name:match("^M(%d)$") or false end
+    local b = button == nil and 1 or tonumber(button)
     check(b == 1 or b == 2, "ClickSlot: button 1 (left) or 2 (right)")
-    if shift then return native.containerClick(slot, 0, "quick_move") end
-    return native.containerClick(slot, b - 1, "pickup")
+    if shift then return native.containerClick(I.menuSlot(slot), b - 1, "quick_move") end
+    return native.containerClick(I.menuSlot(slot), b - 1, "pickup")
   end,
-  ShiftClickSlot = function(slot) return native.containerClick(slot, 0, "quick_move") end,
+  ShiftClickSlot = function(slot) return native.containerClick(I.menuSlot(slot), 0, "quick_move") end,
   -- Player slot (1-9 hotbar, 10-36 backpack, ...) -> its number in the open container, so you can click your own items too.
-  GetContainerSlot = function(playerSlot) return native.containerPlayerSlot(playerSlot) end,
+  -- GetContainerSlot(playerSlot) returns the menu index for player slot 1-41, or nil if unavailable or outside a world.
+  GetContainerSlot = function(playerSlot)
+    local slot = I.playerSlot(playerSlot, "GetContainerSlot")
+    if not native.inGame() then return nil end
+    return native.containerPlayerSlot(slot)
+  end,
   ClickPlayerSlot = function(playerSlot, button, shift)
-    local slot = native.containerPlayerSlot(playerSlot)
+    local slot = native.containerPlayerSlot(I.playerSlot(playerSlot, "GetContainerSlot"))
     check(slot ~= nil, "ClickPlayerSlot: this player slot is not shown in the open window")
     return InventoryService.ClickSlot(slot, button, shift)
   end,
-  QuickMove = function(slot) return native.containerClick(slot, 0, "quick_move") end,
-  Drop = function(slot, all) return native.containerClick(slot, all and 1 or 0, "throw") end,
-  Swap = function(slot, hotbar) return native.containerClick(slot, (hotbar or 1) - 1, "swap") end,
+  QuickMove = function(slot) return native.containerClick(I.menuSlot(slot), 0, "quick_move") end,
+  Drop = function(slot, all) return native.containerClick(I.menuSlot(slot), all and 1 or 0, "throw") end,
+  Swap = function(slot, hotbar)
+    local target = hotbar == 41 and 41 or I.playerSlot(hotbar or 1, "Swap", 9)
+    return native.containerClick(I.menuSlot(slot), target - 1, "swap")
+  end,
   Move = function(from, to)
+    check(native.inGame(), "InventoryService.Move: join a world first")
+    local size = native.containerInfo().slots
+    from, to = I.playerSlot(from, "Move", size), I.playerSlot(to, "Move", size)
+    if from == to then return end
     native.containerClick(from, 0, "pickup")
     native.containerClick(to, 0, "pickup")
     native.containerClick(from, 0, "pickup")
   end,
   -- Player inventory helper: swaps a backpack slot (10-36) into a hotbar slot (1-9).
-  MoveToHotbar = function(slot, hotbar) native.swapToHotbar(slot, hotbar or native.selectedSlot()) end,
+  MoveToHotbar = function(slot, hotbar)
+    native.swapToHotbar(I.playerSlot(slot, "MoveToHotbar"), I.playerSlot(hotbar or native.selectedSlot(), "MoveToHotbar", 9))
+  end,
   -- Player slots: 1-9 hotbar, 10-36 backpack, 37-40 armor (feet..head), 41 offhand. These work with no menu open
   -- (inventory clicks are packets) and with a chest open. An item object works as a slot too.
   -- MoveItem(from, to, count?): moves the stack (or count items) to another slot; a different item there swaps places.
-  -- Returns how many items moved.
+  -- Returns the local moved count. A click can be corrected by the server later.
   MoveItem = function(from, to, count)
-    from = type(from) == "table" and from.Slot or from
-    to = type(to) == "table" and to.Slot or to
-    return native.invMove(from, to, count)
+    return I.actionCall("invMove", I.playerSlot(from, "MoveItem"), I.playerSlot(to, "MoveItem"), count)
   end,
   -- SwapSlots(a, b): two slots trade places.
   SwapSlots = function(a, b)
-    a = type(a) == "table" and a.Slot or a
-    b = type(b) == "table" and b.Slot or b
-    return native.invMove(a, b)
+    return native.invMove(I.playerSlot(a, "SwapSlots"), I.playerSlot(b, "SwapSlots"))
   end,
   -- ToOffhand(slot or item): puts that item in the offhand (the offhand item goes to its slot).
   ToOffhand = function(slot)
-    slot = type(slot) == "table" and slot.Slot or slot
+    if type(slot) == "table" and slot.Slot then slot = I.playerSlot(slot, "ToOffhand") end
     if type(slot) ~= "number" then local it = findItem(slot); check(it, "ToOffhand: no such item"); slot = it.Slot end
     check(slot ~= 41, "ToOffhand: that is the offhand slot")
-    native.invOffhand(slot)
+    native.invOffhand(I.playerSlot(slot, "Offhand", 40))
   end,
   -- FromOffhand(slot?): takes the offhand item out into that slot (default: the first empty backpack or hotbar slot).
   FromOffhand = function(slot)
     if slot == nil then
       local items = allItems()
+      check(#items > 0, "FromOffhand: join a world first")
       for _, i in ipairs({ 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 1, 2, 3, 4, 5, 6, 7, 8, 9 }) do
         if items[i].Empty then slot = i break end
       end
       check(slot, "FromOffhand: the inventory is full")
     end
-    native.invOffhand(slot)
+    native.invOffhand(I.playerSlot(slot, "Offhand", 40))
   end,
   CountItem = function(q) return ItemService.CountItem(q) end,
   -- GetInventory(): every non-empty slot as {Name, Id, Slot, Count, IsDurable, Durability, MaxDurability, Unbreakable}.
   -- Durability is -1 for items that do not wear out and for unbreakable ones.
   GetInventory = function()
     local out = {}
+    if not native.inGame() then return list(out) end
     for _, d in ipairs(native.invItems()) do
       if not d.empty then
         local it = itemObj(d)
-        it.Unbreakable = d.unbreakable == true
-        it.IsDurable = d.durable == true or it.Unbreakable
+        it.Unbreakable = d.Unbreakable == true or d.unbreakable == true
+        it.IsDurable = d.durable == true or (d.maxDamage or 0) > 0 or it.Unbreakable
         it.Durability = (d.maxDamage and not it.Unbreakable) and (d.maxDamage - d.damage) or -1
         out[#out + 1] = it
       end
@@ -1254,111 +1603,545 @@ InventoryService = service("InventoryService", {
     local from, to = a, b
     if type(a) == "table" then from = a[1] or a.fromSlot or a.from; to = a[2] or a.toSlot or a.to end
     check(type(from) == "number" and type(to) == "number", "InventoryMove: give {fromSlot, toSlot}")
-    return native.invMove(from, to)
+    return InventoryService.MoveItem(from, to)
   end,
-  SelectSlot = function(slot) native.setSelectedSlot(slot) end,
+  SelectSlot = function(slot) I.selectHotbar(I.playerSlot(slot, "SelectSlot", 9)) end,
   GetSelectedSlot = function() return native.selectedSlot() end,
   -- EquipItem(q, hotbarSlot): finds an item, moves it to the hotbar if needed and selects it.
   EquipItem = function(q, hotbar)
     local it = findItem(q)
     if not it then return nil end
-    local target = hotbar or native.selectedSlot()
+    local target = I.playerSlot(hotbar or native.selectedSlot(), "EquipItem", 9)
     if it.Slot ~= target then
       if it.Slot <= 9 and not hotbar then target = it.Slot else native.invMove(it.Slot, target) end
     end
-    native.setSelectedSlot(target)
+    I.selectHotbar(target)
     return target
   end,
 })
+
+;(function()
+-- OnItemAmountChange(old, new, item): the count of one kind of item changed (picked up, fished, eaten, used, dropped).
+-- A kind is the item's Key: same id AND same data (name, lore, enchantments...), so two papers with different names
+-- are two kinds. item is the stack that changed (the new one when something was added), or {Id, Name, Key, Count = 0}
+-- when the last one is gone. Count only the same kind with ItemService.CountItem(item).
+local OnItemAmountChange = Signal.new()
+-- Return the stack key shared by matching items across player slots.
+local function stackKeyOf(d) return d.Key or (d.id .. "|" .. tostring(d.name)) end
+local OnSlotChanged, OnContainerSlotChanged = Signal.new(), Signal.new()
+
+-- Compare two slot snapshots. The native stack key deliberately excludes damage.
+local function slotChanged(a, b)
+  return a.empty ~= b.empty or a.id ~= b.id or a.name ~= b.name or a.Key ~= b.Key
+    or a.count ~= b.count or a.damage ~= b.damage or a.maxDamage ~= b.maxDamage
+end
+
+-- Publish a slot delta with separate before/after objects so handlers cannot change the next comparison.
+local function slotDeltas(signal, before, after, menuId)
+  for i, d in ipairs(after) do
+    local prev = before[i]
+    if prev and slotChanged(prev, d) then
+      if menuId then
+        signal:Fire(d.slot, I.menuItem(table.deepclone(prev), menuId), I.menuItem(table.deepclone(d), menuId), menuId)
+      else
+        signal:Fire(d.slot, itemObj(table.deepclone(prev)), itemObj(table.deepclone(d)))
+      end
+      if not signal:HasConnections() then break end
+    end
+  end
+end
+
+-- Count stacks only when the total-count signal has listeners. Reuse an existing slot snapshot on first use.
+local function summarize(current)
+  local totals, slots = {}, {}
+  for _, d in ipairs(current) do
+    if not d.empty then
+      local k = stackKeyOf(d)
+      totals[k] = (totals[k] or 0) + d.count
+      slots[d.slot] = { key = k, count = d.count, data = d }
+    end
+  end
+  return totals, slots
+end
+
+I.poll({ OnItemAmountChange, OnSlotChanged }, 1, function()
+  local last
+  return function()
+    if native.inGame() then
+      local current = native.invItems()
+      if last and last.session ~= I.session then last = nil end
+      if last and OnSlotChanged:HasConnections() then slotDeltas(OnSlotChanged, last.items, current) end
+      if not OnItemAmountChange:HasConnections() then
+        last = { items = current, session = I.session }
+        return
+      end
+      local totals, slots = summarize(current)
+      if last and not last.totals then last.totals, last.slots = summarize(last.items) end
+      if last then
+        -- the slot that changed for a kind: grew when the total grew, shrank (or emptied) when it shrank
+        local function changedSlot(k, grew)
+          local best
+          for slot, cur in pairs(slots) do
+            if cur.key == k then
+              local before = last.slots[slot]
+              local was = before and before.key == k and before.count or 0
+              if (grew and cur.count > was) or (not grew and cur.count < was) then best = cur break end
+            end
+          end
+          if not best then for _, cur in pairs(slots) do if cur.key == k then best = cur break end end end
+          return best
+        end
+        for k, n in pairs(totals) do
+          local o = last.totals[k] or 0
+          if o ~= n then
+            local c = changedSlot(k, n > o)
+            OnItemAmountChange:Fire(o, n, itemObj(c.data))
+          end
+        end
+        for k, o in pairs(last.totals) do
+          if totals[k] == nil then
+            local old
+            for _, prev in pairs(last.slots) do if prev.key == k then old = prev.data break end end
+            local it = itemObj(old)
+            it.Count, it.Empty = 0, true
+            OnItemAmountChange:Fire(o, 0, it)
+          end
+        end
+      end
+      last = { totals = totals, slots = slots, items = current, session = I.session }
+    else
+      last = nil
+    end
+  end
+end, true)
+-- OnItemAmountChange(old, new, item) fires when the total count for a stack key changes.
+ItemService.OnItemAmountChange = OnItemAmountChange
+-- OnSlotChanged(slot, before, after) compares player slots 1-41 each tick. Both Items include Empty.
+-- Detects moves, stack data, counts and damage changes. The first snapshot is silent.
+InventoryService.OnSlotChanged = OnSlotChanged
+
+I.poll({ OnContainerSlotChanged }, 2, function()
+  local previous, menuId, session
+  return function()
+    if not native.inGame() or not native.invIsOpen() then previous = nil return end
+    local menu = native.containerInfo()
+    if menu.ghost then previous = nil return end
+    local current = native.containerItems()
+    if previous and session == I.session and menu.id == menuId and #current == #previous then
+      slotDeltas(OnContainerSlotChanged, previous, current, menuId)
+    end
+    previous, menuId, session = current, menu.id, I.session
+  end
+end, true)
+-- OnContainerSlotChanged(slot, before, after, menuId) compares an open real menu every two ticks.
+-- Slots start at 1. Both Items include Empty and PlayerSlot. A new menu starts with a silent snapshot.
+InventoryService.OnContainerSlotChanged = OnContainerSlotChanged
+end)()
 
 -- ---------------------------------------------------------------------------
 -- PacketService
 local function packet(name, id, desc) return { Name = name, PacketId = id or name, Description = desc } end
 local sentThisTick, sentTick = 0, -1
+-- Count a send or replay against the shared per-tick allowance.
+function I.packetBudget()
+  if ticks() ~= sentTick then sentTick = ticks(); sentThisTick = 0 end
+  check(sentThisTick < 40, "PacketService: limit 40 packets per tick")
+  sentThisTick = sentThisTick + 1
+end
+
+-- Encode packet fields without rounding doubles or turning NaN into a missing field.
+function I.packetJson(fields)
+  check(type(fields) == "table", "PacketService: expected a table of fields")
+  local seen = {}
+  local function encode(v, depth)
+    check(depth < 24, "PacketService: fields are nested too deeply")
+    if type(v) == "number" then
+      check(v == v and math.abs(v) < math.huge, "PacketService: expected a finite number")
+      return string.format("%.17g", v)
+    end
+    if type(v) ~= "table" then return I.jsonEncode(v) end
+    check(not seen[v], "PacketService: fields contain a cycle")
+    seen[v] = true
+    local out, n, array = {}, #v, #v > 0
+    for k in pairs(v) do
+      if type(k) ~= "number" or k ~= floor(k) or k < 1 or k > n then array = false break end
+    end
+    if array or (depth > 0 and next(v) == nil) then
+      for i = 1, n do out[i] = encode(v[i], depth + 1) end
+      seen[v] = nil
+      return "[" .. table.concat(out, ",") .. "]"
+    end
+    for k, x in pairs(v) do
+      out[#out + 1] = I.jsonEncode(tostring(k)) .. ":" .. encode(x, depth + 1)
+    end
+    seen[v] = nil
+    return "{" .. table.concat(out, ",") .. "}"
+  end
+  return encode(fields, 0)
+end
+
+-- Accept both a captured summary and a predefined packet descriptor.
+function I.packetName(p)
+  local name = p
+  if type(p) == "table" then name = p.PacketId or p.Name end
+  check(type(name) == "string" and name:find("%S"), "PacketService: expected a packet id")
+  return name
+end
+
+-- Warn about a packet name that can never match. A typo would otherwise look like a hook that does nothing.
+local packetHints = { hit = "attack", damage = "attack", swing = "punch", swing_hand = "punch", arm = "punch" }
+function I.checkPacketName(where, name, dir, exact)
+  local ok, all = pcall(function() return Enum.Packet.GetEnumItems() end)
+  if not ok or #all == 0 or type(name) ~= "string" then return end
+  local low = name:lower():gsub("minecraft:", "")
+  if low == "" or low == "*" then return end
+  local other
+  for _, x in ipairs(all) do
+    local match = x.Value == low or not exact and x.Value:find(low, 1, true) ~= nil
+    if not match and not exact then
+      for class in x.Class:gmatch("[^, ]+") do if class:lower() == low then match = true end end
+    end
+    if match then
+      if dir == "both" or x.Type == "both" or x.Type == dir then return end
+      other = other or x
+    end
+  end
+  local hint = packetHints[low]
+  if other and not hint then
+    native.log("WARN", where .. ": " .. other.Value .. " is an " .. (other.Type == "out" and "outgoing" or "incoming")
+      .. ' packet. Use direction "' .. other.Type .. '".')
+  else
+    native.log("WARN", where .. ': no packet matches "' .. name .. '".' .. (hint and ' Did you mean "' .. hint .. '"?' or "")
+      .. " Type Enum.Packet. to see all names.")
+  end
+end
+
+-- Return a numeric capture id or explain how to obtain one for a signal.
+function I.packetId(p)
+  if type(p) == "table" then
+    check(p.Id ~= nil, "PacketService: missing Id. Call StartCapture() before receiving signals or use HookPacket.")
+    p = p.Id
+  end
+  local id = tonumber(p)
+  check(id and id > 0 and id < math.huge and id == floor(id), "PacketService: expected a packet from GetPackets or Create, or its Id")
+  return id
+end
+
 local PacketSent, PacketReceived
-local function listen() native.packetListen(true) end
-PacketSent = Signal.new(listen)
-PacketReceived = Signal.new(listen)
-connect("packet", function(dir, name, blocked)
-  local info = { Name = name, Blocked = blocked, Direction = dir == "sent" and "out" or "in" }
-  if dir == "sent" then PacketSent:Fire(info) else PacketReceived:Fire(info) end
-end)
+do
+  local filter, direction, active
+  -- Create a reusable network signal. Reconnecting after StopListening must also work
+  -- when older callbacks are still connected to this very signal.
+  function I.packetSignal(start, idle)
+    local s = Signal.new()
+    s.onIdle = idle
+    local function subscribe(method)
+      return I.bound(s, function(self, fn)
+        check(type(fn) == "function", "Connect: expected a function")
+        start()
+        local c = method(self, fn)
+        if not Signal.DisconnectAll and method == Signal.Connect then
+          -- Older dispatchers lack the last-disconnect callback.
+          local off = c.Disconnect
+          c.Disconnect = function()
+            if not c.Connected then return end
+            off()
+            if not s:HasConnections() then idle() end
+          end
+          c.disconnect = c.Disconnect
+        end
+        return c
+      end)
+    end
+    s.Connect, s.Once = subscribe(Signal.Connect), subscribe(Signal.Once)
+    s.connect, s.once = s.Connect, s.Once
+    return s
+  end
+  -- Subscribe once for both packet directions.
+  local function listen()
+    if active then return end
+    native.packetSubscribe(true, filter, direction)
+    active = true
+  end
+  -- Apply name and direction filters even when listening is paused.
+  function I.packetFilter(name, dir)
+    if name ~= nil then name = I.packetName(name) end
+    if I.isEnumItem(dir) then dir = dir.Value end
+    native.packetSubscribe(active, name, dir)
+    filter, direction = name, dir
+  end
+  -- Pause both signals without removing the script's callbacks.
+  function I.stopPackets()
+    native.packetSubscribe(false)
+    active = false
+  end
+  -- Stop feeding the script when both packet signals are idle.
+  local function idle()
+    if active and not PacketSent:HasConnections() and not PacketReceived:HasConnections() then I.stopPackets() end
+  end
+  PacketSent = I.packetSignal(listen, idle)
+  PacketReceived = I.packetSignal(listen, idle)
+  connect("packet", function(dir, name, blocked, flags)
+    local id, parent, index, reason, scriptName, hook = native.packetNext()
+    local info = { Id = id, BundleId = parent, BundleIndex = index, Reason = reason, Script = scriptName, HookId = hook,
+      Name = name, Blocked = blocked, Modified = flags == 1 or flags == 3,
+      Bundled = flags == 2 or flags == 3, Direction = dir == "sent" and "out" or "in" }
+    if dir == "sent" then PacketSent:Fire(info) else PacketReceived:Fire(info) end
+  end)
+end
 local PacketService = service("PacketService", {
+  -- Send(descriptor, ...): send a predefined packet. Send, Resend and Process share a limit of 40 per tick.
   Send = function(p, ...)
     check(p ~= nil, "Send: give a packet, e.g. Services.PacketService.InventoryPackets.InventoryClose")
     local name = type(p) == "table" and p.Name or tostring(p)
-    if ticks() ~= sentTick then sentTick = ticks(); sentThisTick = 0 end
-    sentThisTick = sentThisTick + 1
-    check(sentThisTick <= 40, "PacketService: limit 40 packets per tick")
+    I.packetBudget()
     native.packetSend(name, ...)
   end,
-  -- Block(packetId, Enum.PacketDirection.Outgoing): drops matching packets until Unblock or the script stops.
+  -- Block(packetId, direction?): drop this id until Unblock, Clear or disconnect. Defaults to outgoing.
+  -- The whole id is needed, e.g. "attack" for a hit. An unknown id is reported in the console.
   Block = function(p, dir)
-    local name = type(p) == "table" and p.PacketId or tostring(p)
-    native.packetBlock((I.isEnumItem(dir) and dir.Value) or dir or "out", name, true)
+    dir = (I.isEnumItem(dir) and dir.Value) or dir or "out"
+    native.packetRule(dir, I.packetName(p), true)
+    I.checkPacketName("PacketService.Block", I.packetName(p), dir, true)
   end,
+  -- Unblock(packetId, direction?): remove the block for that direction (outgoing by default).
   Unblock = function(p, dir)
-    local name = type(p) == "table" and p.PacketId or tostring(p)
-    native.packetBlock((I.isEnumItem(dir) and dir.Value) or dir or "out", name, false)
+    native.packetRule((I.isEnumItem(dir) and dir.Value) or dir or "out", I.packetName(p), false)
   end,
-  StopListening = function() native.packetListen(false) end,
+  -- GetBlocks(): active rules across scripts, each with Name, Direction, Mine and Owners (count).
+  GetBlocks = function() return list(native.spyRules()) end,
+  -- StopListening(): pause this script's packet signals until a new connection is made. Returns nothing.
+  StopListening = function() I.stopPackets() end,
+  -- SetEventFilter(name?, direction?): limit future signals by id substring and "in" or "out" before queuing.
+  -- Call with no arguments to reset. Does not affect hooks or capture. Returns nothing.
+  SetEventFilter = function(name, dir) I.packetFilter(name, dir) end,
+  -- GetEventStats(): per-script Listening, Delivered, Queued, Pending, Dropped, QueueDropped, ScriptDropped and Busy.
+  -- Pending awaits dispatch. Busy counts skipped hook calls, separate from lost signals. Totals last until Clear.
+  GetEventStats = function() return native.packetEvents() end,
 
-  -- Packet spy (like a remote spy): every packet is kept while capturing, with all its fields.
-  -- StartCapture() / StopCapture() (what was captured stays readable until the script ends or ClearCapture()); GetPackets({name = "move", direction = "out", since = id, limit = 200})
-  -- returns {Id, Direction, Name, Class, Time, Blocked} (oldest first).
-  StartCapture = function() return native.spyStart() end,
+  -- StartCapture({Budget = 20000}?): record and return a starting id for GetPackets({since = id}).
+  -- Budget is the size of this script's view in small packet units. Heavy packets cost more. The buffer is shared.
+  -- PacketSent and PacketReceived include Id during capture. Pass the event itself to GetFields or Resend.
+  StartCapture = function(options)
+    check(options == nil or type(options) == "table", "StartCapture: expected {Budget = 20000}")
+    local budget = options and (options.Budget or options.budget)
+    check(budget == nil or type(budget) == "number" and budget == floor(budget) and budget >= 1 and budget <= 20000,
+      "StartCapture: budget must be an integer from 1 to 20000")
+    return native.spyStart(budget)
+  end,
+  -- StopCapture(): stop recording for this script. The bounded history stays readable.
   StopCapture = function() native.spyStop() end,
+  -- ClearCapture(): discard the shared packet history and invalidate saved ids.
   ClearCapture = function() native.spyClear() end,
+  -- GetCaptureInfo(): returns Recording, Count, Total, Oldest, Sequence, Readers, Session, Generation, Budget, Cursor and Time.
+  -- Time is the current time in seconds on the same clock as captured entries.
+  -- Session changes on disconnect. Generation changes on disconnect or ClearCapture().
+  GetCaptureInfo = function() return native.spyStats() end,
+  -- GetPage(cursor?, limit?): one atomic page of Packets, oldest first, with Cursor, HasMore, Missed and Reset.
+  -- Pass the previous Cursor to continue, or GetCaptureInfo().Cursor for future traffic. Default 200, maximum 1000.
+  GetPage = function(cursor, limit)
+    check(cursor == nil or type(cursor) == "table" and type(cursor.Generation) == "number"
+      and type(cursor.Cost) == "number" and type(cursor.Total) == "number", "GetPage: expected a page Cursor")
+    limit = limit or 200
+    check(type(limit) == "number" and limit == floor(limit) and limit >= 1 and limit <= 1000, "GetPage: limit must be 1..1000")
+    local page = native.spyPage(cursor and cursor.Generation or -1, cursor and cursor.Cost or 0, cursor and cursor.Total or 0, limit)
+    page.Packets = list(page.Packets)
+    return page
+  end,
+  -- GetPackets({name = "move", direction = "out", since = id, limit = 200, blocked = false}): newest matches,
+  -- oldest first. Optional modified and bundled booleans filter edits and bundle children before the limit.
+  -- Entries include Id, Direction, Name, Class, Time, Blocked, Modified, Bundled, BundleId and BundleIndex (one-based).
+  -- Reason on dropped packets is Block, HookPacket, EventService or Deferred. Hook cancellations include Script and HookId.
   GetPackets = function(o)
     o = o or {}
     local dir = o.direction or o.Direction
     if I.isEnumItem(dir) then dir = dir.Value end
-    return list(native.spyList(o.since or o.Since, o["until"] or o.Until, o.name or o.Name, dir, o.limit or o.Limit))
+    local blocked = o.blocked
+    if blocked == nil then blocked = o.Blocked end
+    local modified, bundled = o.modified, o.bundled
+    if modified == nil then modified = o.Modified end
+    if bundled == nil then bundled = o.Bundled end
+    check(modified == nil or type(modified) == "boolean", "GetPackets: modified must be true or false")
+    check(bundled == nil or type(bundled) == "boolean", "GetPackets: bundled must be true or false")
+    return list(native.spyList(o.since or o.Since, o["until"] or o.Until, o.name or o.Name, dir, o.limit or o.Limit, blocked, modified, bundled))
   end,
-  -- GetFields(packet or id): every field of the packet ({x = 1.5, onGround = true, ...}); vectors are Vector3.
-  GetFields = function(p) return vecify(native.spyFields(type(p) == "table" and p.Id or p)) end,
-  GetFieldTypes = function(nameOrClass) return native.spyFieldTypes(tostring(nameOrClass)) end,
-  ToString = function(p) return native.spyText(type(p) == "table" and p.Id or p) end,
-  -- Resend(packet, {field = value}): sends an outgoing packet again (optionally changed);
-  -- for an incoming packet the game handles it again, as if the server had sent it once more.
-  Resend = function(p, changes)
+  -- GetChanges(packet or id): summary plus Steps in hook order. Each step has Script, HookId and Fields
+  -- with Field, Before and After previews. Truncated marks more than 16 steps. HookId 0 denotes Modify.
+  GetChanges = function(p) return vecify(native.spyChanges(I.packetId(p))) end,
+  -- IsKept(packet or id): true while this id is available in capture, storage or a hook.
+  IsKept = function(p)
     local id = type(p) == "table" and p.Id or p
-    if ticks() ~= sentTick then sentTick = ticks(); sentThisTick = 0 end
-    sentThisTick = sentThisTick + 1
-    check(sentThisTick <= 40, "PacketService: limit 40 packets per tick")
-    native.spySend(id, changes and I.jsonEncode(changes) or nil)
+    return tonumber(id) ~= nil and native.spyKept(id)
   end,
-  -- Modify(packet, {field = value}): a changed copy (not sent). Returns it like GetPackets entries.
-  Modify = function(p, changes) return native.spyInfo(native.spyModify(type(p) == "table" and p.Id or p, I.jsonEncode(changes or {}))) end,
-  -- Process(packet): lets the game handle an incoming packet again.
-  Process = function(p) native.spyProcess(type(p) == "table" and p.Id or p) end,
-  -- Create("ServerboundSetCarriedItemPacket" or "set_carried_item", {slot = 0}): builds a packet (not sent; send it with Resend).
+  -- GetInfo(packet or id): the stored summary, including Name, Id, Direction and Class. Expired ids raise an error.
+  GetInfo = function(p) return native.spyInfo(I.packetId(p)) end,
+  -- GetField(packet or id, path, options?): read a field or dotted path such as "change.position.X" or "packets.1.health".
+  -- Read payload.Channel for the custom payload channel ID, or payload.brand for the text of minecraft:brand.
+  -- For a list or array, {Start = 1, Count = 64} returns a slice and the total length. Maximum 512, one-based.
+  -- Example: local bytes, total = ps.GetField(p, "chunkData.buffer", {Start = 1, Count = 32})
+  -- Pass true to use the export format, e.g. {Snbt = text} for NBT or {Present = false} for an empty Optional.
+  GetField = function(p, field, export)
+    check(type(field) == "string" and field ~= "", "GetField: give a field name")
+    local id = I.packetId(p)
+    if type(export) == "table" then
+      local first, count = export.Start or export.start or 1, export.Count or export.count or 64
+      check(type(first) == "number" and first == floor(first) and first >= 1 and first <= 2147483647,
+        "GetField: Start must be a one-based index")
+      check(type(count) == "number" and count == floor(count) and count >= 0 and count <= 512,
+        "GetField: Count must be 0..512")
+      local slice, total = native.spyField(id, field, false, first, count)
+      return vecify(slice), total
+    end
+    return vecify(native.spyField(id, field, export == true))
+  end,
+  -- GetEncodedSize(packet or id): payload bytes before packet id, framing and compression. A bundle sums its children.
+  -- Runs the packet codec on demand. Some types require an active registry or have no public codec.
+  GetEncodedSize = function(p) return native.spySize(I.packetId(p)) end,
+  -- GetFields(packet or id, preview?): field table. Pass true for just scalars and vectors. Vectors are Vector3, text is plain, empty optionals are nil.
+  -- Large lists show a bounded preview. ToCode uses complete values or reports an error.
+  GetFields = function(p, preview) return vecify(native.spyFields(I.packetId(p), preview == true)) end,
+  -- GetPacketTypes(filter?, direction?): vanilla Name, Class, Group and Direction ("in" or "out") before capture.
+  -- filter matches part of the id or Java class. Group is the declaring package, which may span several phases.
+  GetPacketTypes = function(filter, dir)
+    check(filter == nil or type(filter) == "string", "GetPacketTypes: expected a name or class substring")
+    if I.isEnumItem(dir) then dir = dir.Value end
+    return list(native.spyTypes(filter, dir))
+  end,
+  -- GetProtocolPackets(phase?, direction?): Name, Direction, Phase and numeric WireId from the local protocol.
+  -- phase defaults to "play". Other phases are "handshake", "status", "login" and "configuration".
+  GetProtocolPackets = function(phase, dir)
+    if I.isEnumItem(dir) then dir = dir.Value end
+    return list(native.spyProtocol(phase, dir))
+  end,
+  -- GetFieldSchema(nameOrClass, direction?): fields keyed by name with Type, GenericType, Optional, Nullable,
+  -- ElementType for arrays, collections and optionals, and EnumValues for enums or their elements.
+  GetFieldSchema = function(nameOrClass, dir)
+    if I.isEnumItem(dir) then dir = dir.Value end
+    return native.spySchema(tostring(nameOrClass), dir)
+  end,
+  -- GetFieldTypes(nameOrClass, direction?): field name to Java type. Specify "in" or "out" for shared ids.
+  GetFieldTypes = function(nameOrClass, dir)
+    if I.isEnumItem(dir) then dir = dir.Value end
+    return native.spyFieldTypes(tostring(nameOrClass), dir)
+  end,
+  -- ToString(packet or id): the packet's Java text representation.
+  ToString = function(p) return native.spyText(I.packetId(p)) end,
+  -- Resend(packet, changes?): send an outgoing packet or handle an incoming one locally. Changes are optional.
+  -- Requires an active play connection. Packets exclusive to other protocol phases are rejected.
+  Resend = function(p, changes)
+    local id = I.packetId(p)
+    I.packetBudget()
+    native.spySend(id, changes and I.packetJson(changes) or nil)
+  end,
+  -- Modify(packet, changes): return a changed copy without sending it. Nested records accept partial tables.
+  -- For set_entity_data use {packedItems={Patch={{id=9, value=12}}}} to edit an existing numeric metadata entry.
+  -- Use the metadata id (0-254). Its position in the list can differ. The original serializer, order and other values are preserved.
+  -- Missing, duplicate and unsupported entries raise an error.
+  -- To clear Optional or nullable fields use {Present = false}. Item stacks accept {Id = "minecraft:stone", Count = 2} or {Nbt = snbt}.
+  Modify = function(p, changes) return native.spyInfo(native.spyModify(I.packetId(p), I.packetJson(changes or {}))) end,
+  -- ReplaySeries(packets, intervalTicks?): validate incoming packets and replay locally starting next tick.
+  -- Returns a handle with Cancel(), Status, Completed, Total and Error. Default spacing is one tick.
+  -- Zero spacing uses the remaining shared budget. ClearCapture, disconnect and respawn invalidate pending work.
+  ReplaySeries = function(packets, intervalTicks)
+    check(type(packets) == "table" and #packets > 0 and #packets <= 512, "ReplaySeries: expected 1..512 incoming packets")
+    local interval = intervalTicks == nil and 1 or intervalTicks
+    check(type(interval) == "number" and interval >= 0 and interval < math.huge and floor(interval) == interval,
+      "ReplaySeries: intervalTicks must be a non-negative integer")
+    local ids = {}
+    for k in pairs(packets) do
+      check(type(k) == "number" and k == floor(k) and k >= 1 and k <= #packets, "ReplaySeries: expected a list of packets")
+    end
+    for i = 1, #packets do
+      local p = packets[i]
+      local id = I.packetId(p)
+      check(type(id) == "number" and id > 0 and id == floor(id), "ReplaySeries: invalid packet at index " .. i)
+      local ok, err = pcall(native.spySeriesCheck, id)
+      check(ok, "ReplaySeries: packet " .. i .. ": " .. tostring(err))
+      ids[i] = id
+    end
+    local h = { Status = "Pending", Completed = 0, Total = #ids }
+    local epoch, due, connection = native.spyEpoch(), ticks() + 1
+    local function finish(status, reason)
+      h.Status, h.Error = status, reason
+      connection.disconnect()
+    end
+    -- Cancel(): stop future replays and return true if the series was still active.
+    function h:Cancel()
+      if not connection.Connected() then return false end
+      finish("Cancelled")
+      return true
+    end
+    connection = connect("tick", function()
+      if native.spyEpoch() ~= epoch then finish("Cancelled", "The world or capture changed") return end
+      if ticks() < due then return end
+      while connection.Connected() and (sentTick ~= ticks() or sentThisTick < 40) do
+        h.Status = "Running"
+        I.packetBudget()
+        local ok, err = pcall(native.spyProcess, ids[h.Completed + 1])
+        if not ok then
+          finish("Failed", tostring(err))
+          native.log("ERROR", "ReplaySeries: " .. h.Error)
+          return
+        end
+        h.Completed = h.Completed + 1
+        if not connection.Connected() then return end
+        if h.Completed == #ids then finish("Completed") return end
+        if native.spyEpoch() ~= epoch then finish("Cancelled", "The world or capture changed") return end
+        due = ticks() + interval
+        if interval > 0 then return end
+      end
+    end)
+    return h
+  end,
+  -- Process(packet): handle an incoming packet locally. Outgoing packets require Resend.
+  Process = function(p)
+    I.packetBudget()
+    native.spyProcess(I.packetId(p))
+  end,
+  -- Create(nameOrClass, fields?, direction?): build a packet without sending it. Example: Create("set_carried_item", {slot = 0}, "out").
+  -- Use "in" or "out" to select a direction for shared ids. Text components accept strings or {Json = json}.
+  -- Create("custom_payload", {payload={Channel="minecraft:brand", brand="Luancher"}}, "out") builds an outgoing
+  -- brand payload. Use "in" for the incoming direction.
+  -- Entity movement delta accepts {xa=1, ya=0, za=0} or {steps={{xa=1, ya=0, za=0, ticks=1}}} in protocol units.
+  -- Registry keys and holders accept "registry|id". Use decimal strings for long integers outside Lua's exact range.
+  -- NBT fields accept {Snbt = text}. For "bundle" use {packets = {{Class = "ClientboundSetHealthPacket", Fields = {health = 15}}}}.
   Create = function(nameOrClass, fields, dir)
     if I.isEnumItem(dir) then dir = dir.Value end
-    return native.spyInfo(native.spyCreate(tostring(nameOrClass), I.jsonEncode(fields or {}), dir))
+    return native.spyInfo(native.spyCreate(tostring(nameOrClass), I.packetJson(fields or {}), dir))
   end,
-  -- GetKnownPackets(): "name=Class" of every packet seen since the game started.
+  -- GetKnownPackets(): "name=Class" for every packet seen since the game started.
   GetKnownPackets = function() return list(native.spyClasses()) end,
-  -- ToCode(packet): Lua code that builds and sends this packet again.
+  -- ExportFields(packet or id): a field table for Create. Includes SNBT, decimal strings for large longs and typed
+  -- bundle children {Class, Fields}. Raises an error on unsupported values or if reconstruction fails.
+  ExportFields = function(p) return native.spyExport(I.packetId(p)) end,
+  -- ToCode(packet or id): executable Lua that recreates and replays the packet in its original direction.
   ToCode = function(p)
-    local info = type(p) == "table" and p or native.spyInfo(p)
-    local f = native.spyFields(info.Id)
+    local info = native.spyInfo(I.packetId(p))
+    local f = native.spyExport(info.Id)
     local function lit(v, ind)
       if type(v) == "string" then return string.format("%q", v) end
+      if type(v) == "number" then
+        check(v == v and math.abs(v) < math.huge, "ToCode: cannot export non-finite numbers")
+        return string.format("%.17g", v)
+      end
       if type(v) ~= "table" then return tostring(v) end
       local keys = {}
       for k in pairs(v) do keys[#keys + 1] = k end
-      table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+      table.sort(keys, function(a, b)
+        if type(a) ~= type(b) then return type(a) == "number" end
+        return a < b
+      end)
       local parts = {}
-      for _, k in ipairs(keys) do
-        local key = type(k) == "number" and "" or ((tostring(k):match("^[%a_][%w_]*$") and k or ("[" .. string.format("%q", k) .. "]")) .. " = ")
-        parts[#parts + 1] = ind .. "  " .. key .. lit(v[k], ind .. "  ")
+      for i, k in ipairs(keys) do
+        local key = k == i and "" or ("[" .. lit(k, "") .. "] = ")
+        parts[i] = ind .. "  " .. key .. lit(v[k], ind .. "  ")
       end
       if #parts == 0 then return "{}" end
       return "{\n" .. table.concat(parts, ",\n") .. "\n" .. ind .. "}"
     end
     return "local PacketService = Services.PacketService\n" ..
-      "local p = PacketService.Create(" .. string.format("%q", info.Class) .. ", " .. lit(f, "") .. ")\n" ..
+      "local p = PacketService.Create(" .. string.format("%q", info.Class) .. ", " .. lit(f, "") ..
+      ', "' .. (info.Direction == "Incoming" and "in" or "out") .. '")\n' ..
       "PacketService.Resend(p)\n"
   end,
 })
@@ -1371,10 +2154,18 @@ local PacketService = service("PacketService", {
 -- Hooks run right away on the game thread: keep them quick, they cannot wait(). Packets your own script sends
 -- while it runs are not hooked by that script.
 local packetHooks, hookSeq = {}, 0
-local HookPacketObj = {}
-HookPacketObj.__index = function(p, k)
+local Packet = {}
+Packet.__index = function(p, k)
   if k == "Fields" then
     local f = vecify(native.spyFields(rawget(p, "Id")))
+    -- Preserve edits and the identity of tables already returned by Get.
+    local cache = rawget(p, "_read")
+    if cache then
+      for key, v in pairs(cache) do
+        if v == Packet then f[key] = nil else f[key] = v end
+      end
+      rawset(p, "_read", nil)
+    end
     rawset(p, "Fields", f)
     return f
   end
@@ -1383,16 +2174,67 @@ HookPacketObj.__index = function(p, k)
     rawset(p, "Class", c)
     return c
   end
-  return HookPacketObj[k]
+  return Packet[k]
 end
-HookPacketObj.__tostring = function(p) return "Packet(" .. p.Name .. ", " .. p.Direction .. ")" end
--- packet:Get(field): one field. packet:Set(field, value): changes it in the packet that goes on.
-function HookPacketObj:Get(field) return self.Fields[field] end
-function HookPacketObj:Set(field, value) rawget(self, "_changes")[field] = value; self.Fields[field] = value end
--- packet:Cancel(): the packet is dropped (not sent / not handled by the game).
-function HookPacketObj:Cancel() rawset(self, "_cancel", true) end
-function HookPacketObj:IsCancelled() return rawget(self, "_cancel") == true end
-function HookPacketObj:ToString() return native.spyText(rawget(self, "Id")) end
+Packet.__tostring = function(p) return "Packet(" .. p.Name .. ", " .. p.Direction .. ")" end
+-- packet:Get(field): return one field or nil without reading the rest of the packet.
+function Packet:Get(field)
+  local fields = rawget(self, "Fields")
+  if fields then return fields[field] end
+  if type(field) ~= "string" then return nil end
+  local cache = rawget(self, "_read")
+  if not cache then cache = {}; rawset(self, "_read", cache) end
+  local value = cache[field]
+  if value == nil then
+    value = vecify(native.spyHookField(self.Id, field))
+    cache[field] = value == nil and Packet or value
+  end
+  if value == Packet then return nil end
+  return value
+end
+-- packet:Set(field, value): change a field, or pass nil to clear an Optional.
+function Packet:Set(field, value)
+  local changes = rawget(self, "_changes")
+  if not changes then changes = {}; rawset(self, "_changes", changes) end
+  changes[field] = value == nil and { Present = false } or value
+  local fields = rawget(self, "Fields")
+  if fields then fields[field] = value; return end
+  local cache = rawget(self, "_read")
+  if not cache then cache = {}; rawset(self, "_read", cache) end
+  cache[field] = value == nil and Packet or value
+end
+-- packet:Cancel(): the packet is dropped (not sent / not handled by the game). A held packet is thrown away.
+function Packet:Cancel()
+  rawset(self, "_cancel", true)
+  if rawget(self, "_held") then rawset(self, "_held", nil) native.spyHeld(self.Id, false) end
+end
+function Packet:IsCancelled() return rawget(self, "_cancel") == true end
+function Packet:ToString() return native.spyText(rawget(self, "Id")) end
+
+-- packet:Hold(): stop the packet and keep it until packet:Send(). Call it inside the hook. Put packets in a table to send them
+-- together later. Clear, a disconnect or changing servers forgets them unsent.
+function Packet:Hold()
+  if rawget(self, "_held") then return self end
+  check(rawget(self, "_open"), "packet:Hold: call it inside the hook, before it returns")
+  local changes = rawget(self, "_changes")
+  native.spyHold(self.Id, changes and next(changes) ~= nil and I.packetJson(changes) or nil)
+  rawset(self, "_held", true)
+  rawset(self, "_cancel", true)
+  return self
+end
+-- packet:Send(): let a held packet go now, with changes made by Set before Hold. Works once. Returns false if it is already gone.
+function Packet:Send()
+  if not rawget(self, "_held") then return false end
+  rawset(self, "_held", nil)
+  return native.spyHeld(self.Id, true)
+end
+-- packet:Delay(seconds): stop the packet and send it by itself after this time. Call it inside the hook.
+function Packet:Delay(seconds)
+  check(type(seconds) == "number" and seconds >= 0 and seconds < math.huge, "packet:Delay: give the time in seconds, e.g. packet:Delay(0.5)")
+  self:Hold()
+  Services.RunService.Delay(seconds, function() self:Send() end)
+  return self
+end
 
 local PacketHook = {}
 PacketHook.__index = PacketHook
@@ -1401,21 +2243,28 @@ PacketHook.__tostring = function(h) return "PacketHook(" .. h.Filter .. ", " .. 
 function PacketHook:Unhook() Services.HookService.UnhookPacket(self) end
 function PacketHook:SetEnabled(on) self.Enabled = on ~= false end
 
-I.sync.packet = function(hookId, packetId, dir, name)
+I.sync.packet = function(hookId, packetId, outgoing, name, bundled, parent, index)
   local h = packetHooks[hookId]
   if not h or not h.Enabled then return nil end
-  local p = setmetatable({ Id = packetId, Name = name, Direction = dir == "out" and "Outgoing" or "Incoming", _changes = {} },
-    HookPacketObj)
+  local p = setmetatable({ Id = packetId, Name = name, BundleId = parent, BundleIndex = index, Bundled = bundled == true, Direction = outgoing and "Outgoing" or "Incoming" },
+    Packet)
   h.Count = h.Count + 1
-  local ok, r = pcall(h.fn, p)
+  rawset(p, "_open", true)
+  local ok, r = I.tryCallback(h.fn, p)
+  rawset(p, "_open", nil)
   if not ok then
+    -- The original goes out after an error, so a held copy would be sent twice.
+    if rawget(p, "_held") then rawset(p, "_held", nil) native.spyHeld(packetId, false) end
     native.log("ERROR", "HookPacket(" .. h.Filter .. "): " .. tostring(r))
     return nil
   end
   if r == false or rawget(p, "_cancel") then h.Cancelled = h.Cancelled + 1 return false end
   local changes = rawget(p, "_changes")
-  if type(r) == "table" then for k, v in pairs(r) do changes[k] = v end end
-  if next(changes) ~= nil then return I.jsonEncode(changes) end
+  if type(r) == "table" then
+    changes = changes or {}
+    for k, v in pairs(r) do changes[k] = v end
+  end
+  if changes and next(changes) ~= nil then return I.packetJson(changes) end
   return nil
 end
 
@@ -1428,14 +2277,21 @@ local function hookDir(d)
   return "both"
 end
 
+-- Internal subscriptions share the native dispatcher, but only their owning signal can release them.
+I.serviceHooks = {}
 local HookService = service("HookService", {
-  -- HookPacket(name?, fn, direction?): name = a packet name ("move_player_pos", "punch", "set_health"), a class
+  -- HookPacket(name?, fn, direction?): name = Enum.Packet.Attack, a packet name ("attack", "move_player_pos", "set_health"), a class
   -- ("ServerboundUseItemPacket"), part of a name ("move"), or nil for every packet. direction = Enum.PacketDirection
-  -- or "out" / "in" (default both). Returns a hook: hook:Unhook(), hook:SetEnabled(on), hook.Count, hook.Cancelled.
+  -- or "out" / "in" (default both). Returns a hook with Unhook(), SetEnabled(on), Count and Cancelled.
+  -- "attack" is the hit that deals damage. "punch" is only the arm swing. A name that matches no packet is reported in the console.
+  -- packet.BundleIndex starts at 1 for children. BundleId refers to the captured envelope. Cancelling a child leaves its siblings intact.
+  -- Use the explicit "bundle" filter to inspect or replace packets on the envelope before individual child hooks.
+  -- A failing callback or invalid edit leaves the last valid packet in place. GetEventStats().Busy counts
+  -- reentrant calls skipped by this script. Incoming protocol transitions and network controls bypass hooks.
   HookPacket = function(a, b, c)
     local filter, fn, dir
     if type(a) == "function" then fn, dir = a, b else filter, fn, dir = a, b, c end
-    check(type(fn) == "function", "HookPacket: give a function, e.g. HookPacket(\"punch\", function(packet) return false end)")
+    check(type(fn) == "function", "HookPacket: give a function, e.g. HookPacket(\"attack\", function(packet) return false end)")
     if type(filter) == "table" then filter = filter.PacketId or filter.Name or filter.Class end
     if filter == "*" then filter = nil end
     hookSeq = hookSeq + 1
@@ -1443,30 +2299,99 @@ local HookService = service("HookService", {
       Count = 0, Cancelled = 0, fn = fn }, PacketHook)
     packetHooks[h.Id] = h
     native.hookPacket(h.Id, h.Direction, filter and tostring(filter) or nil)
+    if filter then I.checkPacketName("HookPacket", tostring(filter), h.Direction) end
     return h
   end,
-  -- UnhookPacket(hook or name): removes that hook, or every hook of that packet name.
+  -- UnhookPacket(hook or name) removes a script hook or all script hooks with that name. Service listeners stay active.
   UnhookPacket = function(x)
     for id, h in pairs(packetHooks) do
-      if h == x or (type(x) == "string" and h.Filter == x) then
+      if h == x or (not I.serviceHooks[id] and type(x) == "string" and h.Filter == x) then
+        packetHooks[id], I.serviceHooks[id] = nil, nil
+        native.unhookPacket(id)
+      end
+    end
+  end,
+  -- UnhookAll() removes all hooks created by the script. It leaves service signals subscribed.
+  UnhookAll = function()
+    for id in pairs(packetHooks) do
+      if not I.serviceHooks[id] then
         packetHooks[id] = nil
         native.unhookPacket(id)
       end
     end
   end,
-  -- UnhookAll(): removes every hook of this script.
-  UnhookAll = function()
-    for id in pairs(packetHooks) do native.unhookPacket(id) end
-    packetHooks = {}
-  end,
-  -- GetHooks(): this script's packet hooks.
+  -- GetHooks() returns the script's packet hooks in registration order, excluding service subscriptions.
   GetHooks = function()
     local out = {}
-    for _, h in pairs(packetHooks) do out[#out + 1] = h end
+    for id, h in pairs(packetHooks) do
+      if not I.serviceHooks[id] then out[#out + 1] = h end
+    end
     table.sort(out, function(x, y) return x.Id < y.Id end)
     return list(out)
   end,
 })
+
+-- Global functions, without a service.
+-- hookfunction(packet, fn, direction?): fn(packet) runs before the game sends or handles this packet. It goes on by itself unless you
+-- stop it with packet:Cancel(), packet:Delay(seconds) or packet:Hold(). Name it with Enum.Packet.Attack or "attack".
+-- "*" catches every packet. direction = "out" (you send it) or "in" (from the server). Returns a hook with Unhook().
+-- hookfunction(func, fn): replace a Luancher function for this script. Returns the old function, so you can still call it.
+function hookfunction(target, fn, direction)
+  check(type(fn) == "function", "hookfunction: give a function as the second argument, e.g. hookfunction(Enum.Packet.Attack, function(packet) packet:Cancel() end)")
+  if type(target) ~= "function" then
+    check(type(target) == "string" or I.isEnumItem(target), "hookfunction: the first argument is a packet (Enum.Packet.Attack) or a function (Services.ChatService.Send)")
+    return Services.HookService.HookPacket(target, fn, direction)
+  end
+  local found = false
+  for _, svc in pairs(Services) do
+    if type(svc) == "table" then
+      for k, v in pairs(svc) do
+        if rawequal(v, target) then rawset(svc, k, I.withoutSelf(svc, fn)) found = true
+        elseif type(v) == "table" and not getmetatable(v) then
+          for name, inner in pairs(v) do if rawequal(inner, target) then rawset(v, name, fn) found = true end end
+        end
+      end
+    end
+  end
+  check(found, "hookfunction: this function does not belong to Services. Use hookmetamethod for methods of objects.")
+  return target
+end
+
+local namecall = setmetatable({}, { __mode = "k" })
+local mainThread = {}
+local function thread() return coroutine.running() or mainThread end
+-- getnamecallmethod(): the name of the called method, inside a "__namecall" hook.
+function getnamecallmethod() return namecall[thread()] end
+-- hookmetamethod(object, name, fn): replace "__index", "__newindex", "__tostring" or "__namecall" for this kind of object, e.g. every
+-- Block. "__namecall" runs fn(self, ...) on each method call. Returns the old one. Ends with Clear.
+function hookmetamethod(object, name, fn)
+  check(type(name) == "string" and name:sub(1, 2) == "__", 'hookmetamethod: the second argument is a name such as "__index" or "__namecall"')
+  check(type(fn) == "function", "hookmetamethod: give a function as the third argument")
+  local mt = type(object) == "table" and getmetatable(object)
+  check(type(mt) == "table", "hookmetamethod: this object has no metamethods")
+  local key = name == "__namecall" and "__index" or name
+  local old = rawget(mt, key)
+  if type(old) == "table" then
+    local t = old
+    if key == "__index" then old = function(_, k) return t[k] end else old = function(_, k, v) t[k] = v end end
+  end
+  if name ~= "__namecall" then rawset(mt, name, fn) return old end
+  check(old, "hookmetamethod: this object has no methods")
+  local function restore(id, before, ...) namecall[id] = before return ... end
+  rawset(mt, "__index", function(o, k)
+    local v = old(o, k)
+    if type(v) ~= "function" then return v end
+    return function(...)
+      local id = thread()
+      local before = namecall[id]
+      namecall[id] = k
+      -- block.Break() without the object works like block:Break().
+      if rawequal((...), o) then return restore(id, before, fn(...)) end
+      return restore(id, before, fn(o, ...))
+    end
+  end)
+  return function(self, ...) return old(self, getnamecallmethod())(self, ...) end
+end
 -- ---------------------------------------------------------------------------
 -- EventService
 -- The game's actions as events you see before they happen: EventService.OnAttack:Connect(function(entity, event) end).
@@ -1511,7 +2436,7 @@ local EVENT_FIELDS = { message = "Message", sender = "Sender", button = "Button"
   server = "ByServer" }
 
 local Event = {}
-Event.__index = Event
+Event.__index = function(self, k) return bound(self, Event[k]) end
 Event.__eq = I.enumEq
 Event.__tostring = function(e) return "Enum.Events." .. tostring(e.Name) end
 -- event:Cancel() / event:UnCancel() / event:IsCancelled(): the same as the EventService functions.
@@ -1540,17 +2465,20 @@ end
 
 local function fillEvent(ev, d)
   if d.entity then ev.Entity = makeEntity(native.entityGet(d.entity)) end
-  if d.x then ev.Position = Vector3.new(d.x, d.y, d.z); ev.Block = makeBlock(native.blockGet(d.x, d.y, d.z)) end
-  if d.ax then ev.Against = makeBlock(native.blockGet(d.ax, d.ay, d.az)) end
+  if d.x then
+    ev.Position = Vector3.new(d.x, d.y, d.z)
+    if native.inGame() then ev.Block = makeBlock(native.blockGet(d.x, d.y, d.z)) end
+  end
+  if d.ax and native.inGame() then ev.Against = makeBlock(native.blockGet(d.ax, d.ay, d.az)) end
   if d.px then ev.Position = Vector3.new(d.px, d.py, d.pz) end
   if d.vx then ev.Velocity = Vector3.new(d.vx, d.vy, d.vz) end
   if d.slot then
     ev.Slot = d.slot
-    if ev.Value == "use_item" or ev.Value == "drop" then ev.Item = itemObj(native.invItem(d.slot)) end
+    if (ev.Value == "use_item" or ev.Value == "drop") and native.inGame() then ev.Item = itemObj(native.invItem(d.slot)) end
   end
-  if ev.Value == "swap_hands" then ev.Item = itemObj(native.invItem(native.selectedSlot())) end
+  if ev.Value == "swap_hands" and native.inGame() then ev.Item = itemObj(native.invItem(native.selectedSlot())) end
   if ev.Value == "click" then ev.Target = ev.Entity or ev.Block end
-  if ev.Value == "respawn" or ev.Value == "jump" and not ev.Position then ev.Position = Services.PlayerService.GetPosition() end
+  if (ev.Value == "respawn" or ev.Value == "jump") and not ev.Position and native.inGame() then ev.Position = Services.PlayerService.GetPosition() end
   if d.type then
     ev.Inventory = { Title = d.title or "", Type = d.type, Size = d.size or 0, ContainerId = d.containerId or 0,
       IsPlayerInventory = d.type == "inventory" or d.type == "creative" }
@@ -1563,15 +2491,35 @@ local function fillEvent(ev, d)
 end
 
 local eventSignals = {}   -- kind -> Signal
+-- Subscribe once per execution and kind, including the independent wildcard subscription.
+local function watchEvent(signal, kind)
+  local listening = false
+  I.signalGroup({ signal }, function()
+    native.eventListen(kind, true)
+    listening = true
+  end, function()
+    if listening then
+      listening = false
+      native.eventListen(kind, false)
+    end
+  end)
+end
+-- Return the shared signal for this event. User-defined events stay local to the script.
 local function eventSignal(kind)
   local s = eventSignals[kind]
   if not s then
-    s = Signal.new(function() native.eventListen(kind) end)
+    s = Signal.new()
+    if EVENT_KINDS[kind] then
+      watchEvent(s, kind)
+    else
+      s.onIdle = function() eventSignals[kind] = nil end
+    end
     eventSignals[kind] = s
   end
   return s
 end
-local OnAnyEvent = Signal.new(function() native.eventListen("*") end)
+local OnAnyEvent = Signal.new()
+watchEvent(OnAnyEvent, "*")
 
 -- Runs the handlers (they run right away, until they wait).
 local function dispatchEvent(ev)
@@ -1631,7 +2579,8 @@ local EventService = service("EventService", {
     end
     if ev.Value == "click" and not ev.Target then ev.Target = ev.Entity or ev.Block end
     local def = EVENT_KINDS[kind]
-    if ev.Data == nil then ev.Data = def and ev[def[2]] or fields end
+    if ev.Data == nil and def then ev.Data = ev[def[2]] end
+    if ev.Data == nil then ev.Data = fields end
     return ev
   end,
   -- FireEvent(event): runs this script's handlers (OnX and OnAnyEvent); when nobody cancels, a game event does its
@@ -1647,7 +2596,10 @@ local EventService = service("EventService", {
     return ok
   end,
   -- Connect(type, fn): fn(data, event) for that event type (Enum.Events.X or your own name).
-  Connect = function(t, fn) return eventSignal(eventKindOf(t)):Connect(fn) end,
+  Connect = function(t, fn)
+    check(type(fn) == "function", "EventService.Connect: expected a function")
+    return eventSignal(eventKindOf(t)):Connect(fn)
+  end,
   -- GetEventTypes(): every Enum.Events item.
   GetEventTypes = function() return Enum.Events:GetEnumItems() end,
 })
@@ -1734,6 +2686,24 @@ PacketService.ActionPackets = {
 
 -- ---------------------------------------------------------------------------
 -- Blocks
+-- Compare flat property maps and sign lines without depending on table identity or key order.
+function I.equalFields(a, b)
+  if a == b then return true end
+  if not a or not b then return false end
+  for k, v in pairs(a) do if b[k] ~= v then return false end end
+  for k, v in pairs(b) do if a[k] ~= v then return false end end
+  return true
+end
+
+-- Compare real block state, incoming redstone power and both sign faces, excluding light and player-dependent data.
+function I.sameBlock(a, b)
+  if a.id ~= b.id or a.Fluid ~= b.Fluid or a.RedstonePower ~= b.RedstonePower or not I.equalFields(a.State, b.State) then
+    return false
+  end
+  local s, t = a.SignText, b.SignText
+  return s == t or (s and t and I.equalFields(s.Front, t.Front) and I.equalFields(s.Back, t.Back))
+end
+
 local deletedBlocks
 -- one block, an Enum, or a list of them -> "id;id;..." for native.blocksInRadius
 function I.blockIds(block)
@@ -1745,23 +2715,62 @@ function I.blockIds(block)
   return idOf(block, "block")
 end
 service("Blocks", {
-  GetBlock = function(a, b, c) local x, y, z = xyz(a, b, c, "GetBlock"); return makeBlock(native.blockGet(x, y, z)) end,
+  -- GetBlock(pos or x, y, z) returns a block snapshot, or nil outside a world.
+  GetBlock = function(a, b, c)
+    local x, y, z = xyz(a, b, c, "GetBlock")
+    if not native.inGame() then return nil end
+    return makeBlock(native.blockGet(x, y, z))
+  end,
+  -- GetBlockChangedSignal(pos, intervalTicks?): returns a Signal for a Vector3 or block position.
+  -- Connect(function(before, after) ... end) gets two Block snapshots when ID, state, fluid, redstone power or
+  -- sign text changes. Samples every tick by default. Keep the position loaded. A dimension switch resets the baseline.
+  GetBlockChangedSignal = function(pos, intervalTicks)
+    local x, y, z = xyz(pos, nil, nil, "GetBlockChangedSignal")
+    local interval = intervalTicks == nil and 1 or intervalTicks
+    check(type(interval) == "number" and interval >= 1 and interval % 1 == 0,
+      "GetBlockChangedSignal: intervalTicks must be a positive integer")
+    for _, v in ipairs({ x, y, z }) do
+      check(v >= -2147483648 and v < 2147483648, "GetBlockChangedSignal: invalid block coordinates")
+    end
+    x, y, z = floor(x), floor(y), floor(z)
+    local signal = Signal.new()
+    I.poll({ signal }, interval, function()
+      local previous, dimension, session
+      return function()
+        if not native.inGame() then previous = nil return end
+        if native.worldChunkLoaded and not native.worldChunkLoaded(x, z) then previous = nil return end
+        local current = native.blockGet(x, y, z)
+        local where = I.observeWorld().dimension
+        if current and previous and dimension == where and session == I.session and not I.sameBlock(previous, current) then
+          signal:Fire(makeBlock(previous), makeBlock(table.deepclone(current)))
+        end
+        previous, dimension, session = current, where, I.session
+      end
+    end, true)
+    return signal
+  end,
   -- PlaceBlock(pos, options?): places the held block at pos, also in the air. Same options as block:Place().
   PlaceBlock = function(pos, opts)
     local x, y, z = xyz(pos, nil, nil, "PlaceBlock")
     return Block.Place({ X = math.floor(x), Y = math.floor(y), Z = math.floor(z) }, opts)
   end,
-  GetTargetBlock = function() return makeBlock(native.blockTarget()) end,
+  -- GetTargetBlock() returns the targeted block or nil when looking elsewhere or outside a world.
+  GetTargetBlock = function() if not native.inGame() then return nil end return I.actionSnapshot(makeBlock(native.blockTarget())) end,
   -- GetBlocksInRadius(radius, filter?, limit?): filter is one block or a list of blocks.
   GetBlocksInRadius = function(radius, filter, limit)
+    if not native.inGame() then return list({}) end
     return wrapList(native.blocksInRadius(radius or 5, filter and I.blockIds(filter) or nil, limit), makeBlock)
   end,
   -- FindBlocks(block or {blocks}, radius?, limit?): those blocks, nearest first. As far as the render distance (loaded chunks),
   -- fast: parts of chunks without them are skipped.
   FindBlocks = function(block, radius, limit)
+    if not native.inGame() then return list({}) end
     return wrapList(native.blocksInRadius(radius or 16, I.blockIds(block), limit or 256), makeBlock)
   end,
-  FindNearest = function(block, radius) return makeBlock(native.blocksInRadius(radius or 16, idOf(block, "block"), 1)[1]) end,
+  FindNearest = function(block, radius)
+    if not native.inGame() then return nil end
+    return makeBlock(native.blocksInRadius(radius or 16, I.blockIds(block), 1)[1])
+  end,
   ResetAllTransparency = function() native.blockResetAllTransparency() end,
   -- GetDeleted(): the blocks deleted with block:Delete() (client side), so they can be restored with :UnDelete().
   GetDeleted = function() return deletedBlocks() end,
@@ -1774,8 +2783,9 @@ service("Blocks", {
 -- Blocks.OnTarget: fires when the block under the crosshair changes, with the block or nil.
 do
   local OnBlockTarget = Signal.new()
+  I.sampleSignal(OnBlockTarget, "blocktarget")
   connect("blocktarget", function()
-    if OnBlockTarget.list[1] then OnBlockTarget:Fire(makeBlock(native.blockTarget())) end
+    if OnBlockTarget.list[1] then OnBlockTarget:Fire(native.inGame() and I.actionSnapshot(makeBlock(native.blockTarget())) or nil) end
   end)
   Services.Blocks.OnTarget = OnBlockTarget
 end
@@ -1803,6 +2813,7 @@ end
 -- GetEntities(32) or GetEntities({range = 128, ignorenames = {"Player1234"}, ignoretypenames = {"Item"},
 --   typenames = {"Monster"}, types = {Enum.Entities.Zombie}, ignoretypes = {...}})
 local function getEntities(a, filter)
+  if not native.inGame() then return list({}) end
   local o = type(a) == "table" and a or { range = a, type = filter }
   local range = o.range or o.Range or o.radius or o.Radius or 32
   local typeFilter = o.type or o.Type
@@ -1815,20 +2826,22 @@ local function getEntities(a, filter)
   local out = {}
   for _, d in ipairs(raw) do
     local tn, ty = d.typeName:lower(), d.type:lower()
+    local short = ty:gsub("^minecraft:", "")
     local ok = not (ignNames and ignNames[d.name:lower()])
       and not (ignTypeNames and ignTypeNames[tn])
       and not (onlyTypeNames and not onlyTypeNames[tn])
-      and not (onlyTypes and not onlyTypes[ty])
-      and not (ignTypes and ignTypes[ty])
-    if ok and o.alive ~= false then ok = d.alive end
+      and not (onlyTypes and not (onlyTypes[ty] or onlyTypes[short]))
+      and not (ignTypes and (ignTypes[ty] or ignTypes[short]))
+    if ok and o.alive ~= false and o.Alive ~= false then ok = d.alive end
     if ok then out[#out + 1] = makeEntity(d) end
   end
   return list(out)
 end
 -- OnTarget fires when the entity under the crosshair changes (items on the ground count), with the entity or nil.
 local OnTarget = Signal.new()
+I.sampleSignal(OnTarget, "target")
 connect("target", function(id)
-  if OnTarget.list[1] then OnTarget:Fire(id and makeEntity(native.entityGet(id)) or nil) end
+  if OnTarget.list[1] then OnTarget:Fire(id and native.inGame() and I.actionSnapshot(makeEntity(native.entityGet(id))) or nil) end
 end)
 -- ResetData selector: an entity, an id, a UUID string, a type ("minecraft:zombie" / Enum.Entities.Zombie),
 -- a TypeName ("Monster", "Player"...) or "All".
@@ -1850,24 +2863,27 @@ local function dataTypeOf(t)
 end
 local EntityService = service("EntityService", {
   GetEntities = getEntities,
-  GetLiving = function(radius) return wrapList(native.entities(radius or 32, "living"), makeEntity) end,
-  GetNearest = function(radius, filter) return makeEntity(native.entities(radius or 32, filter and idOf(filter, "entity") or "living")[1]) end,
+  GetLiving = function(radius) if not native.inGame() then return list({}) end return wrapList(native.entities(radius or 32, "living"), makeEntity) end,
+  GetNearest = function(radius, filter) if not native.inGame() then return nil end return makeEntity(native.entities(radius or 32, filter and idOf(filter, "entity") or "living")[1]) end,
   GetEntity = function(id) return makeEntity(native.entityGet(id)) end,
   -- EntityInteract(entity): right-click interaction sent straight to the server, without aiming the camera
-  -- or pressing a mouse button (e.g. opens a villager's trades). Returns true when the game accepted it.
+  -- or pressing a mouse button. Returns the local consumed flag and result name. Neither confirms a server response.
   EntityInteract = function(entity)
     check(entity ~= nil, "EntityInteract: give an entity, e.g. Services.VillagerService.GetNearest(4)")
-    local id = type(entity) == "number" and entity or entity.Id
-    return native.entityInteract(id)
+    local id = type(entity) == "table" and entity.Id or entity
+    check(type(id) == "number" and id % 1 == 0, "EntityInteract: expected an entity or its numeric ID")
+    return I.actionCall("entityInteract", id)
   end,
-  -- Attack(entity): one hit, like a left click on it (same as entity:Attack()). entity = Entity or its Id.
+  -- Attack(entity) takes an Entity or its Id. Returns no values. Use ActionService.Try for packet evidence.
   -- The server decides the damage (your weapon, charge, criticals); watch the cooldown with ItemService.GetAttackCharge().
   Attack = function(entity)
     check(entity ~= nil, "Attack: give an entity, e.g. Services.EntityService.GetNearest(4)")
-    return native.entityAttack(type(entity) == "number" and entity or entity.Id)
+    local id = type(entity) == "table" and entity.Id or entity
+    check(type(id) == "number" and id % 1 == 0, "Attack: expected an entity or its numeric ID")
+    return I.actionCall("entityAttack", id)
   end,
   -- GetTarget(): the entity under the crosshair (mobs, players, items on the ground, XP orbs...), or nil.
-  GetTarget = function() return makeEntity(native.entityTarget()) end,
+  GetTarget = function() if not native.inGame() then return nil end return I.actionSnapshot(makeEntity(native.entityTarget())) end,
   -- ResetData(selector, dataType): undo what code changed. Returns how many entities were reset.
   --   EntityService.ResetData(entity, Enum.DataType.Hitbox)   ResetData("Monster", "Glow")   ResetData("All")
   ResetData = function(sel, dataType)
@@ -1877,11 +2893,14 @@ local EntityService = service("EntityService", {
 })
 EntityService.OnTarget = OnTarget
 
-local playerList = {}
-local LocalPlayer = setmetatable({}, {
+local LocalPlayer
+LocalPlayer = setmetatable({}, {
   __index = function(_, k)
     if k == "ClassName" then return "LocalPlayer" end
     if k == "Name" then return native.playerName() end
+    local method = PlayerService[k]
+    if type(method) == "function" then return I.withoutSelf(LocalPlayer, method) end
+    if not native.inGame() then return nil end
     local i = native.playerInfo()
     if k == "Position" then return Vector3.new(i.x, i.y, i.z) end
     if k == "Velocity" then return Vector3.new(i.vx, i.vy, i.vz) end
@@ -1894,32 +2913,26 @@ local LocalPlayer = setmetatable({}, {
   __newindex = function() rawerror("LocalPlayer: use Services.PlayerService to change things", 2) end,
   __tostring = function() return "LocalPlayer" end,
 })
-local PlayerAdded, PlayerRemoving
-local watching = false
-local function watchPlayers()
-  if watching then return end
-  watching = true
-  spawn(function()
-    while true do
-      if native.inGame() then
-        local now = {}
-        for _, d in ipairs(native.players()) do now[d.name] = d end
-        for name, d in pairs(now) do if not playerList[name] then PlayerAdded:Fire(makeEntity(d)) end end
-        for name, d in pairs(playerList) do if not now[name] then PlayerRemoving:Fire(makeEntity(d)) end end
-        playerList = now
-      end
-      waitTicks(20)
+local PlayerAdded, PlayerRemoving = Signal.new(), Signal.new()
+I.poll({ PlayerAdded, PlayerRemoving }, 20, function()
+  local players = {}
+  return function()
+    local now = {}
+    if native.inGame() then
+      for _, d in ipairs(native.players()) do now[d.name] = d end
+      for name, d in pairs(now) do if not players[name] then PlayerAdded:Fire(makeEntity(d)) end end
+      for name, d in pairs(players) do if not now[name] then PlayerRemoving:Fire(makeEntity(d)) end end
     end
-  end)
-end
-PlayerAdded = Signal.new(watchPlayers)
-PlayerRemoving = Signal.new(watchPlayers)
+    players = now
+  end
+end, true)
 local Players = service("Players", {
-  GetPlayers = function() return wrapList(native.players(), makeEntity) end,
+  GetPlayers = function() return native.inGame() and wrapList(native.players(), makeEntity) or list({}) end,
   GetPlayer = function(name)
+    if not native.inGame() then return nil end
     for _, d in ipairs(native.players()) do if d.name:lower() == tostring(name):lower() then return makeEntity(d) end end
   end,
-  GetNearestPlayer = function(radius) return makeEntity(native.entities(radius or 64, "players")[1]) end,
+  GetNearestPlayer = function(radius) if not native.inGame() then return nil end return makeEntity(native.entities(radius or 64, "players")[1]) end,
 })
 Players.LocalPlayer = LocalPlayer
 Players.PlayerAdded = PlayerAdded
@@ -1935,22 +2948,23 @@ local function itemEnum(id)
   if ok and e then return e end
   return id
 end
-I.itemEnum = itemEnum
 local VillagerService
 VillagerService = service("VillagerService", {
   FindVillagers = function(radius, profession)
     local out = {}
+    if not native.inGame() then return list(out) end
     for _, d in ipairs(native.villagers(radius or 16)) do
       if not profession or d.profession == tostring(profession):lower() then out[#out + 1] = makeEntity(d) end
     end
-    return out
+    return list(out)
   end,
   GetNearest = function(radius, profession) return VillagerService.FindVillagers(radius, profession)[1] end,
-  IsTrading = function() return native.tradesOpen() end,
+  IsTrading = function() return native.inGame() and native.tradesOpen() end,
   -- GetTrades(): {Input = {{Enum.Items.Carrot, 22}, {Enum.Items.Air, 0}}, Output = {Enum.Items.Emerald, 1}, IsLocked = false,
   --   Price, BasePrice, PriceChange (+ = price up, - = price down), IsDiscounted, IsMarkedUp, Demand, SpecialPriceDiff, Uses, MaxUses, UsesLeft, Xp}
   GetTrades = function()
     local out = {}
+    if not VillagerService.IsTrading() then return list(out) end
     for _, d in ipairs(native.tradesFull()) do
       out[#out + 1] = {
         Index = d.index,
@@ -1966,21 +2980,33 @@ VillagerService = service("VillagerService", {
     end
     return list(out)
   end,
-  GetOffers = function() return wrapList(native.trades(), offer) end,
+  GetOffers = function() return VillagerService.IsTrading() and wrapList(native.trades(), offer) or list({}) end,
   FindTrade = function(q)
-    for _, o in ipairs(wrapList(native.trades(), offer)) do
+    for _, o in ipairs(VillagerService.GetOffers()) do
       if o.Result and matches({ Id = o.Result.Id, Name = o.Result.Name, Kind = "", Empty = false }, q) then return o end
     end
   end,
-  -- Trade(index or item, times): buys up to `times` times; returns how many trades succeeded.
+  -- Trade(index or item, times) returns the number of local result clicks, not a server purchase count.
   Trade = function(which, times)
+    if not VillagerService.IsTrading() then return 0, "The trading window is not open" end
+    local menu = native.containerInfo().id
+    local current = I.actionGuard(true)
+    local function open()
+      if not current() then return false end
+      if VillagerService.IsTrading() and native.containerInfo().id == menu then return true end
+      I.actionReason("menu_changed")
+      return false
+    end
     local index = type(which) == "number" and which or nil
+    check(not index or (index >= 1 and index % 1 == 0), "Trade: expected a 1-based offer index")
     if not index then local o = VillagerService.FindTrade(which); if not o then return 0, "No such offer" end index = o.Index end
     local done = 0
     for _ = 1, times or 1 do
-      native.tradeSelect(index)
+      if not open() then break end
+      I.actionCall("tradeSelect", index)
       waitTicks(2)
-      if not native.tradeTake() then break end
+      if not open() then break end
+      if not I.actionCall("tradeTake") then I.actionReason("result_not_ready") break end
       done = done + 1
       waitTicks(2)
     end
@@ -1993,7 +3019,7 @@ VillagerService = service("VillagerService", {
 -- GhostService (client only: never sends packets)
 local ghostInventories = {}
 local GhostInventory = {}
-GhostInventory.__index = GhostInventory
+GhostInventory.__index = function(self, k) return bound(self, GhostInventory[k]) end
 function GhostInventory:Close() native.ghostInventoryClose(self.Id) end
 function GhostInventory:IsOpen() return native.screenOpen() == "GhostInventoryScreen" and not self.closed end
 local function itemSpec(v)
@@ -2002,7 +3028,7 @@ local function itemSpec(v)
   return idOf(v, "item"), 1, nil
 end
 connect("ghostinv", function(id, slot, inChest, button, mode)
-  button = button + 1 -- 1 = lewy, 2 = prawy, jak MouseButton1/2
+  button = button + 1 -- 1 = left, 2 = right, like MouseButton1/2
   local inv = ghostInventories[id]
   if not inv then return end
   if inChest then
@@ -2015,7 +3041,13 @@ connect("ghostinv", function(id, slot, inChest, button, mode)
 end)
 connect("ghostinvclose", function(id)
   local inv = ghostInventories[id]
-  if inv then inv.closed = true; ghostInventories[id] = nil; inv.Closed:Fire() end
+  if not inv then return end
+  inv.closed, ghostInventories[id] = true, nil
+  inv.Closed:Fire()
+  inv.Closed:DisconnectAll()
+  inv.SlotClicked:DisconnectAll()
+  inv.PlayerSlotClicked:DisconnectAll()
+  for _, slot in ipairs(inv.Slots) do slot.Clicked:DisconnectAll() end
 end)
 local GhostService = service("GhostService", {
   SpawnItem = function(opts, item, count, name)
@@ -2034,8 +3066,8 @@ local GhostService = service("GhostService", {
     check(type(opts) == "table", "SpawnEntity: expected a table {entity=Enum.Entities.Zombie, position=Vector3.new(...)}")
     local x, y, z = xyz(opts.position or opts.Position or Services.PlayerService.GetPosition(), nil, nil, "SpawnEntity")
     local id = native.ghostEntity(idOf(opts.entity or opts.Entity, "entity"), x, y, z, opts.name or "", opts.yaw or 0)
-    local e = makeEntity(native.entityGet(id)) or makeEntity({ entityId = id, x = x, y = y, z = z, eyeY = y, type = idOf(opts.entity), name = opts.name or "" })
-    rawset(e, "Move", function(_, a, b, c) local nx, ny, nz = xyz(a, b, c, "Move"); native.ghostEntityMove(id, nx, ny, nz) end)
+    local e = makeEntity(native.entityGet(id)) or makeEntity({ entityId = id, x = x, y = y, z = z, eyeY = y, type = idOf(opts.entity or opts.Entity), name = opts.name or "" })
+    rawset(e, "Move", I.withoutSelf(e, function(a, b, c) local nx, ny, nz = xyz(a, b, c, "Move"); native.ghostEntityMove(id, nx, ny, nz) end))
     rawset(e, "Destroy", function() native.ghostEntityRemove(id) end)
     return e
   end,
@@ -2046,23 +3078,24 @@ local GhostService = service("GhostService", {
     local maxSlot = 0
     local spec = {}
     for k, v in pairs(slots) do
-      check(type(k) == "number" and k >= 1 and k <= 54, "SpawnInventory: slot numbers 1-54")
+      check(type(k) == "number" and k % 1 == 0 and k >= 1 and k <= 54, "SpawnInventory: slot numbers 1-54")
       maxSlot = max(maxSlot, k)
       local id, count, name = itemSpec(v)
       spec[#spec + 1] = floor(k) .. "=" .. id .. "*" .. floor(count) .. "*" .. tostring(name or ""):gsub("[;*=]", "")
     end
     local rows = opts.rows or opts.Rows or max(1, math.ceil(maxSlot / 9))
+    check(type(rows) == "number" and rows % 1 == 0 and rows >= 1 and rows <= 6 and rows * 9 >= maxSlot, "SpawnInventory: use 1-6 rows with space for all slots")
     local id = native.ghostInventory(rows, tostring(opts.title or opts.Title or "Inventory"), table.concat(spec, ";"))
     local inv = setmetatable({ Id = id, Rows = rows, Slots = {}, SlotClicked = Signal.new(), PlayerSlotClicked = Signal.new(), Closed = Signal.new() }, GhostInventory)
     for i = 1, rows * 9 do
       local slotIndex = i
       local s = { Index = i, Clicked = Signal.new() }
       s.Item = slots[i]
-      function s.Set(_, item, count, name)
+      s.Set = I.withoutSelf(s, function(item, count, name)
         local sid, c, n = itemSpec(item)
         s.Item = item
         native.ghostInventorySet(id, slotIndex, sid or "air", count or c or 1, name or n or "")
-      end
+      end)
       function s.Clear() s:Set("air") end
       inv.Slots[i] = s
     end
@@ -2082,6 +3115,8 @@ local GhostService = service("GhostService", {
 local Camera = setmetatable({}, {
   __index = function(_, k)
     if k == "Name" or k == "ClassName" then return "Camera" end
+    local method = Services.CameraService[k]
+    if type(method) == "function" then return I.withoutSelf(Services.CameraService.CurrentCamera, method) end
     local c = native.cameraInfo()
     if not c then return nil end
     if k == "Position" then return Vector3.new(c.x, c.y, c.z) end
@@ -2151,8 +3186,9 @@ service("CameraService", {
       return lookAtPoint(p.X, p.Y, p.Z, b)
     end
     if type(a) == "table" and getmetatable(a) == Block then return lookAtPoint(a.X + 0.5, a.Y + 0.5, a.Z + 0.5, b) end
-    if type(a) == "table" then return lookAtPoint(a.X, a.Y, a.Z, b) end
-    return lookAtPoint(a, b, c, speed)
+    local x, y, z = xyz(a, b, c, "LookAt")
+    if type(a) == "table" then speed = b end
+    return lookAtPoint(x, y, z, speed)
   end,
   SetRotation = function(yaw, pitch, speed) rotateTo(yaw, pitch, speed) end,
   -- Human-like aim: SetHumanize(true) makes every LookAt / SetRotation of this script move like a hand on a mouse.
@@ -2166,18 +3202,23 @@ service("CameraService", {
   end,
   StopTracking = function() native.camTrack(nil) end,
   IsTracking = function() return native.camTracking() end,
-  -- WaitForRotation(timeout): waits until the current LookAt / SetRotation is finished.
+  -- WaitForRotation(timeout) returns false on timeout, death or world change, true when the rotation finishes.
   WaitForRotation = function(timeout)
-    local t = 0
+    local t, current = 0, I.actionGuard(false)
     while native.cameraMoving() and not native.camTracking() do
       waitTicks(1)
+      if not current() then return false end
       t = t + 1
       if timeout and t >= timeout * 20 then return false end
     end
     return true
   end,
   -- GetRotation(): yaw, pitch of the player (pitch 90 = straight down).
-  GetRotation = function() local i = native.playerInfo(); return i.yaw, i.pitch end,
+  GetRotation = function()
+    if not native.inGame() then return nil end
+    local i = native.playerInfo()
+    return i.yaw, i.pitch
+  end,
   Cancel = function() native.cancelCamera() end,
   IsMoving = function() return native.cameraMoving() end,
   SetPerspective = function(p) native.settingSet("Perspective", idOf(p)) end,
@@ -2268,13 +3309,15 @@ end
 local World = folder("World", {
   -- Raycast(origin, direction): direction's length is the distance. Raycast() = what you look at (20 blocks).
   Raycast = function(origin, direction)
+    if not native.inGame() then return nil end
     if origin == nil then return raycastResult(native.raycast(20)) end
     if type(origin) == "number" then return raycastResult(native.raycast(origin)) end
+    check(I.isVector3(origin) and I.isVector3(direction), "Raycast: give a distance or two Vector3 values (origin, direction)")
     local len = direction.Magnitude
     local u = direction.Unit
     return raycastResult(native.raycast(origin.X, origin.Y, origin.Z, u.X, u.Y, u.Z, len))
   end,
-  GetInfo = function() return native.worldInfo() end,
+  GetInfo = function() if not native.inGame() then return nil end return native.worldInfo() end,
   GetChildren = function() return {} end,
 }, function(k)
   if not native.inGame() then return nil end
@@ -2282,7 +3325,7 @@ local World = folder("World", {
   if k == "Time" then return w.time end
   if k == "ClockTime" then return ((w.time / 1000) + 6) % 24 end
   if k == "Day" then return w.day end
-  if k == "IsDay" then return w.time < 12500 or w.time > 23500 end
+  if k == "IsDay" then return w.time < 12542 or w.time > 23460 end
   local map = { IsRaining = "raining", IsThundering = "thundering", Dimension = "dimension", Biome = "biome",
     Fps = "fps", Server = "server", IsSingleplayer = "singleplayer", PlayerCount = "playerCount", Light = "light" }
   if map[k] then return w[map[k]] end
@@ -2522,20 +3565,6 @@ service("HudService", {
 -- ---------------------------------------------------------------------------
 -- SidebarService, ScoreboardService, BossBarService, ActionBarService, TitleService
 -- Data the server shows on the HUD, a script's own copies (client side only), and switches to hide each part.
-local hudWatchers = {}
-local hudWatching = false
-local function watchHud(fn)
-  hudWatchers[#hudWatchers + 1] = fn
-  if hudWatching then return end
-  hudWatching = true
-  connect("tick", function()
-    if not native.inGame() then return end
-    for _, w in ipairs(hudWatchers) do
-      local ok, err = pcall(w)
-      if not ok then native.log("WARN", tostring(err)) end
-    end
-  end)
-end
 local function seconds(v, default) return math.floor((tonumber(v) or default) * 20 + 0.5) end
 
 local function sidebarData()
@@ -2546,7 +3575,7 @@ local function sidebarData()
   s.Text = lines
   return s
 end
-local SidebarChanged
+local SidebarChanged = Signal.new()
 local SidebarService = service("SidebarService", {
   -- Get(): the sidebar as shown: {Title, Objective, Local, Lines = {{Text, Score, ScoreText, Owner}, ...}, Text = {line strings}}
   -- top line first, or nil when there is no sidebar.
@@ -2573,42 +3602,49 @@ local SidebarService = service("SidebarService", {
   IsVisible = function() return native.hudIsVisible("sidebar") end,
 })
 -- OnChange(sidebar): the title or a line changed (sidebar is nil when it disappeared).
-SidebarChanged = Signal.new(function()
+I.poll({ SidebarChanged }, 1, function()
   local last = ""
-  watchHud(function()
+  return function()
+    if not native.inGame() then return end
     local s = sidebarData()
     local key = s and (s.Title .. "\0" .. table.concat(s.Text, "\0")) or ""
     if key ~= last then
       last = key
       SidebarChanged:Fire(s)
     end
-  end)
+  end
 end)
 SidebarService.OnChange = SidebarChanged
 
 local function teamOf(p)
+  if not native.inGame() then return nil end
   if type(p) == "table" then p = p.Name end
   return native.sbPlayerTeam(tostring(p))
 end
 service("ScoreboardService", {
   -- GetObjectives(): {Name, DisplayName, Criteria, RenderType, Slots = {"sidebar", "list", ...}} for every objective.
-  GetObjectives = function() return native.sbObjectives() end,
-  GetObjective = function(name) return native.sbObjective(tostring(name)) end,
+  GetObjectives = function() if not native.inGame() then return {} end return native.sbObjectives() end,
+  GetObjective = function(name) if not native.inGame() then return nil end return native.sbObjective(tostring(name)) end,
   -- GetDisplayed(slot): the objective name shown in "sidebar", "list" (Tab) or "below_name", or nil.
-  GetDisplayed = function(slot) return native.sbDisplayed(tostring(slot or "sidebar")) end,
-  -- GetScores(objective): {Owner, Text, Score, ScoreText, Hidden} for every entry, highest score first.
-  GetScores = function(objective) return native.sbScores(tostring(objective)) end,
+  GetDisplayed = function(slot)
+    if not native.inGame() then return nil end
+    return native.sbDisplayed(tostring(slot or "sidebar"))
+  end,
+  -- GetScores(objective) returns {Owner, Text, Score, ScoreText, Hidden} entries, highest first, or nil if unavailable.
+  GetScores = function(objective) if not native.inGame() then return nil end return native.sbScores(tostring(objective)) end,
   -- GetScore(player, objective): the number, or nil. player = a name or an entity.
   GetScore = function(p, objective)
+    if not native.inGame() then return nil end
     if type(p) == "table" then p = p.Name end
     return native.sbScore(tostring(p), tostring(objective))
   end,
   -- GetTeams(): {Name, DisplayName, Prefix, Suffix, Color, Players = {names}} for every team.
-  GetTeams = function() return native.sbTeams() end,
+  GetTeams = function() if not native.inGame() then return {} end return native.sbTeams() end,
   -- GetTeam(player): the team of a player (a name or an entity), or nil.
   GetTeam = teamOf,
   -- IsTeammate(player): true when the player is in your team.
   IsTeammate = function(p)
+    if not native.inGame() then return false end
     local mine, theirs = native.sbPlayerTeam(native.playerName()), teamOf(p)
     return mine ~= nil and theirs ~= nil and mine.Name == theirs.Name
   end,
@@ -2632,10 +3668,11 @@ BarMT.__newindex = function(b, k, v)
 end
 BarMT.__tostring = function(b) return "BossBar " .. tostring(b.Name) end
 
-local OnBarAdded, OnBarRemoved, OnBarChanged
-local function watchBars()
+local OnBarAdded, OnBarRemoved, OnBarChanged = Signal.new(), Signal.new(), Signal.new()
+I.poll({ OnBarAdded, OnBarRemoved, OnBarChanged }, 1, function()
   local last = {}
-  watchHud(function()
+  return function()
+    if not native.inGame() then return end
     local now = {}
     for _, d in ipairs(native.bossBars()) do
       now[d.Id] = d
@@ -2645,11 +3682,8 @@ local function watchBars()
     end
     for id, d in pairs(last) do if not now[id] then OnBarRemoved:Fire(d) end end
     last = now
-  end)
-end
-local barsWatched = false
-local function barSignal() return Signal.new(function() if not barsWatched then barsWatched = true; watchBars() end end) end
-OnBarAdded, OnBarRemoved, OnBarChanged = barSignal(), barSignal(), barSignal()
+  end
+end)
 local BossBarService = service("BossBarService", {
   -- GetBossBars(): {Id, Name, Progress (0-1), Color, Overlay, DarkenScreen, PlayMusic, CreateFog, Local} for every bar shown.
   GetBossBars = function() return native.bossBars() end,
@@ -2675,7 +3709,7 @@ BossBarService.OnRemoved = OnBarRemoved
 BossBarService.OnChanged = OnBarChanged
 
 -- Action bar: the text line above the hotbar.
-local OnActionBar
+local OnActionBar = Signal.new()
 local ActionBarService = service("ActionBarService", {
   -- GetText(): the action bar text shown now ("" when none).
   GetText = function() local h = native.hudState(); return h.actionbarTime > 0 and h.actionbar or "" end,
@@ -2686,18 +3720,19 @@ local ActionBarService = service("ActionBarService", {
   IsVisible = function() return native.hudIsVisible("actionbar") end,
 })
 -- OnMessage(text): a new action bar message (from the server or from Show).
-OnActionBar = Signal.new(function()
+I.poll({ OnActionBar }, 1, function()
   local lastText, lastTime = nil, 0
-  watchHud(function()
+  return function()
+    if not native.inGame() then return end
     local h = native.hudState()
     if h.actionbarTime > lastTime or (h.actionbarTime > 0 and h.actionbar ~= lastText) then OnActionBar:Fire(h.actionbar) end
     lastText, lastTime = h.actionbar, h.actionbarTime
-  end)
+  end
 end)
 ActionBarService.OnMessage = OnActionBar
 
 -- Titles: the big text in the middle of the screen.
-local OnTitle
+local OnTitle = Signal.new()
 local TitleService = service("TitleService", {
   -- GetTitle(), GetSubtitle(): what is shown now ("" when nothing).
   GetTitle = function() local h = native.hudState(); return h.titleTime > 0 and h.title or "" end,
@@ -2714,13 +3749,14 @@ local TitleService = service("TitleService", {
   IsVisible = function() return native.hudIsVisible("title") end,
 })
 -- OnTitle(title, subtitle): a new title (from the server or from Show).
-OnTitle = Signal.new(function()
+I.poll({ OnTitle }, 1, function()
   local lastTitle, lastTime = nil, 0
-  watchHud(function()
+  return function()
+    if not native.inGame() then return end
     local h = native.hudState()
     if h.titleTime > lastTime or (h.titleTime > 0 and h.title ~= lastTitle) then OnTitle:Fire(h.title, h.subtitle) end
     lastTitle, lastTime = h.title, h.titleTime
-  end)
+  end
 end)
 TitleService.OnTitle = OnTitle
 
@@ -2734,7 +3770,7 @@ local localDialogs = {}
 -- @field Dialog.ButtonClicked (event): (label, values) when one of its buttons is pressed; values = {key = value} of the inputs.
 -- @field Dialog.Closed (event): fires once when it closes (button, Esc, another screen, dialog:Close()).
 local DialogObj = {}
-DialogObj.__index = DialogObj
+DialogObj.__index = function(self, k) return bound(self, DialogObj[k]) end
 -- dialog:IsOpen(): true while your dialog is on screen.
 function DialogObj:IsOpen() local d = native.dialogGet() return d ~= nil and d.LocalId == self.Id end
 -- dialog:Close(): closes it (no button runs).
@@ -2756,7 +3792,7 @@ connect("dialogaction", function(id, action, data)
   local values = dialogValues(data, d.types)
   local index = tonumber(tostring(action):match("^b(%d+)$"))
   local b = index and d.buttons[index]
-  if b and b.Callback then b.Callback(values) end
+  if b and b.Callback then spawn(b.Callback, values) end
   d.ButtonClicked:Fire(b and b.Label or action, values)
 end)
 connect("dialogclosed", function(id)
@@ -2764,6 +3800,8 @@ connect("dialogclosed", function(id)
   if not d then return end
   localDialogs[id] = nil
   d.Closed:Fire()
+  d.ButtonClicked:DisconnectAll()
+  d.Closed:DisconnectAll()
 end)
 
 local INPUT_TYPES = { text = "text", boolean = "boolean", checkbox = "boolean", option = "single_option",
@@ -2835,13 +3873,10 @@ local function dialogJson(o, types)
   return j, buttons
 end
 
-local OnDialogOpened, OnDialogClosed
-local dialogWatching = false
-local function watchDialogs()
-  if dialogWatching then return end
-  dialogWatching = true
-  local lastId = nil
-  connect("tick", function()
+local OnDialogOpened, OnDialogClosed = Signal.new(), Signal.new()
+I.poll({ OnDialogOpened, OnDialogClosed }, 1, function()
+  local lastId
+  return function()
     local d = native.dialogGet()
     local id = d and d.Id
     if id ~= lastId then
@@ -2849,11 +3884,8 @@ local function watchDialogs()
       if d then OnDialogOpened:Fire(d) end
       lastId = id
     end
-  end)
-end
-OnDialogOpened = Signal.new(watchDialogs)
-OnDialogClosed = Signal.new(watchDialogs)
-
+  end
+end)
 local DialogService = service("DialogService", {
   -- IsOpen(): true while a dialog window is on screen.
   IsOpen = function() return native.dialogGet() ~= nil end,
@@ -2935,6 +3967,7 @@ local function itemKey(v)
   return "minecraft:" .. v:lower():gsub("%s+", "_")
 end
 local function recipesFor(item, craftableOnly, anyGrid)
+  if not native.inGame() then return {} end
   local key = item and itemKey(item) or ""
   local list = native.craftRecipes(key, craftableOnly, anyGrid)
   -- Not an id? Try the display name ("Oak Planks").
@@ -2945,23 +3978,30 @@ local function recipesFor(item, craftableOnly, anyGrid)
   end
   return list
 end
-local function waitResult(ticks)
+local function waitResult(ticks, current, expected)
   for _ = 1, ticks do
+    if not current() then return nil end
     local g = native.craftInfo()
-    if g and g.Result and not g.Result.empty then return true end
+    if g and g.Result and not g.Result.empty and (not expected or g.Result.id == expected) then return g.Result end
     waitTicks(1)
   end
-  return false
+  I.actionReason("timeout")
+  return nil
 end
 local CraftingService = service("CraftingService", {
   -- GetGrid(): {Type = "inventory" or "crafting_table", Width, Height, Grid = {item ids, "" = empty}, Result = item}
   -- or nil when another window (chest...) is open.
   GetGrid = function()
+    if not native.inGame() then return nil end
     local g = native.craftInfo()
     if g then g.Result = itemObj(g.Result) end
     return g
   end,
-  IsTableOpen = function() local g = native.craftInfo(); return g ~= nil and g.Type == "crafting_table" end,
+  IsTableOpen = function()
+    if not native.inGame() then return false end
+    local g = native.craftInfo()
+    return g ~= nil and g.Type == "crafting_table"
+  end,
   -- GetRecipes(item?, craftableOnly?): recipes from your recipe book that fit the open grid:
   -- {Id, Result, Name, Count, Craftable, Shapeless, NeedsTable}. No item = all of them.
   GetRecipes = function(item, craftableOnly) return list(recipesFor(item, craftableOnly, false)) end,
@@ -2971,7 +4011,7 @@ local CraftingService = service("CraftingService", {
     return false, #recipesFor(item, true, true) > 0
   end,
   -- FastCraft(item, count?): crafts with the recipe book, like clicking the recipe there. count = how many items
-  -- you want (default: one craft), or "all". Returns how many were made. 2x2 recipes work without opening anything.
+  -- you want (default: one craft), or "all". Returns the local inventory increase. The server may correct it.
   FastCraft = function(item, count)
     local all = count == "all" or count == math.huge
     local want = all and math.huge or (tonumber(count) or 1)
@@ -2982,20 +4022,22 @@ local CraftingService = service("CraftingService", {
       end
       rawerror("CraftingService.FastCraft: you cannot craft " .. tostring(item) .. " now (missing items, or the recipe is not in your recipe book)", 2)
     end
+    local current = I.actionGuard(true)
     local before = ItemService.CountItem(first.Result)
     local made = 0
     while made < want do
       local r = recipesFor(item, true, false)[1]
       if not r then break end
-      native.craftPlace(r.Id, all)
-      if not waitResult(20) then break end
-      native.craftTake(all)
+      I.actionCall("craftPlace", r.Id, all)
+      if not waitResult(20, current, first.Result) then break end
+      I.actionCall("craftTake", all)
       waitTicks(2)
+      if not current() then break end
       local now = ItemService.CountItem(first.Result) - before
-      if now <= made then break end
+      if now <= made then I.actionReason("no_inventory_change") break end
       made = now
     end
-    native.craftClear()
+    if current() then I.actionCall("craftClear") end
     return made
   end,
   -- SlotCraft(slots, take?): puts items into the grid yourself. slots = {[1] = "oak_planks", [4] = "oak_planks"};
@@ -3003,17 +4045,23 @@ local CraftingService = service("CraftingService", {
   -- Takes the result unless take is false. Returns the result item (or nil when nothing matches the pattern).
   SlotCraft = function(slots, take)
     check(type(slots) == "table", "CraftingService.SlotCraft: give a table like {[1] = \"oak_planks\", [4] = \"oak_planks\"}")
-    native.craftClear()
+    local current = I.actionGuard(true)
+    I.actionCall("craftClear")
     waitTicks(1)
+    if not current() then return nil end
     for i = 1, 9 do
       if slots[i] ~= nil then
-        local placed = native.craftFill(i, itemKey(slots[i]), 1)
-        if placed < 1 then native.craftClear() rawerror("CraftingService.SlotCraft: no " .. tostring(slots[i]) .. " in the inventory", 2) end
+        local placed = I.actionCall("craftFill", i, itemKey(slots[i]), 1)
+        if placed < 1 then I.actionCall("craftClear") rawerror("CraftingService.SlotCraft: no " .. tostring(slots[i]) .. " in the inventory", 2) end
       end
     end
-    if not waitResult(20) then native.craftClear() return nil end
-    local result = itemObj(native.craftInfo().Result)
-    if take ~= false then native.craftTake(false) native.craftClear() end
+    local output = waitResult(20, current)
+    if not output then
+      if current() then I.actionCall("craftClear") end
+      return nil
+    end
+    local result = itemObj(output)
+    if take ~= false then I.actionCall("craftTake", false) I.actionCall("craftClear") end
     return result
   end,
   -- PlaceRecipe(recipe or id, all?): only puts the items of a recipe into the grid (the recipe book click).
@@ -3044,9 +4092,16 @@ service("SoundService", {
 -- ---------------------------------------------------------------------------
 -- RunService, StorageService
 local Heartbeat = Signal.new()
-connect("tick", function(n) if Heartbeat.list[1] then Heartbeat:Fire(0.05, n) end end)
+-- Relay one tick without allocating a second coroutine around Signal.Fire.
+connect("tick", function(n)
+  if Heartbeat.list[1] then Signal.Fire(Heartbeat, 0.05, n) end
+end, nil, nil, true)
 local RunService = service("RunService", {
-  Delay = function(seconds, fn, ...) local args = { ... }; spawn(function() wait(seconds); fn(unpack(args)) end) end,
+  -- Delay(seconds, fn, ...) schedules one call to fn with all supplied arguments.
+  Delay = function(seconds, fn, ...)
+    check(type(fn) == "function", "RunService.Delay: expected a function")
+    spawn(function(...) wait(seconds); fn(...) end, ...)
+  end,
   Spawn = function(fn, ...) spawn(fn, ...) end,
   Wait = function(seconds) return wait(seconds) end,
   GetTick = function() return ticks() end,
@@ -3063,34 +4118,27 @@ connect("leave", function() RunService.WorldLeft:Fire() end)
 
 -- ---------------------------------------------------------------------------
 -- FishService: only reads the fishing hook. Casting and reeling are up to you
--- (e.g. Services.UserInputService.Click(Enum.UserInputType.MouseButton2) with the rod in hand).
-local OnBite, OnCatch
-local fishWatching = false
-local function watchFish()
-  if fishWatching then return end
-  fishWatching = true
-  spawn(function()
-    local wasBiting, bitAt = false, -1000
-    while true do
-      local h = native.inGame() and native.fishState() or nil
-      local biting = h ~= nil and h.biting
-      if biting and not wasBiting then bitAt = ticks(); OnBite:Fire() end
-      -- Hook gone while (or right after) a fish was biting = the fish was pulled out.
-      if h == nil and (wasBiting or ticks() - bitAt <= 20) and bitAt > 0 then bitAt = -1000; OnCatch:Fire() end
-      wasBiting = biting
-      waitTicks(1)
-    end
-  end)
-end
-OnBite = Signal.new(watchFish)
-OnCatch = Signal.new(watchFish)
+-- (e.g. Services.ItemService.UseItem("fishing_rod") with the rod in hand).
+local OnBite, OnCatch = Signal.new(), Signal.new()
+I.poll({ OnBite, OnCatch }, 1, function()
+  local wasBiting, bitAt = false, -1000
+  return function()
+    if not native.inGame() then wasBiting, bitAt = false, -1000; return end
+    local h = native.fishState()
+    local biting = h ~= nil and h.biting
+    if biting and not wasBiting then bitAt = ticks(); OnBite:Fire() end
+    if h == nil and (wasBiting or ticks() - bitAt <= 20) and bitAt > 0 then bitAt = -1000; OnCatch:Fire() end
+    wasBiting = biting
+  end
+end, true)
 local FishService = service("FishService", {
   -- GetHook(): nil without a cast rod, otherwise {Position, InWater, Biting, Hooked}.
   GetHook = function()
+    if not native.inGame() then return nil end
     local h = native.fishState()
     if h then return { Position = Vector3.new(h.x, h.y, h.z), InWater = h.inWater, Biting = h.biting, Hooked = h.hooked } end
   end,
-  IsBiting = function() local h = native.fishState(); return h ~= nil and h.biting end,
+  IsBiting = function() local h = native.inGame() and native.fishState(); return h and h.biting or false end,
 })
 FishService.OnBite = OnBite
 FishService.OnCatch = OnCatch
@@ -3152,7 +4200,9 @@ ActionService = service("ActionService", {
   -- you stand). Second value: true when the goal was reached, false = the path goes as close as it could get.
   -- Walks, steps up 1 block, drops up to 3, swims; avoids lava, fire, cactus, cobweb and magma.
   -- Only uses loaded chunks. opts.maxNodes (default 20000) limits how hard it searches.
+  -- Returns an empty list and false outside a world.
   Pathfind = function(a, b, c, opts)
+    if not native.inGame() then return list({}), false end
     local x, y, z
     if type(a) == "table" then x, y, z = xyz(a, nil, nil, "Pathfind") opts = b else x, y, z = a, b, c end
     opts = opts or {}
@@ -3189,8 +4239,9 @@ EnchantService = service("EnchantService", {
   HasEnchantment = function(q, ench) return EnchantService.GetLevel(q, ench) > 0 end,
   IsEnchanted = function(q) local it = itemArg(q); return it ~= nil and not it.Empty and next(it.Enchantments) ~= nil end,
   -- Enchanting table (it must be open). GetOptions(): 3 options {Option, Cost, Lapis, Hint, HintName, HintLevel, Available}.
-  IsTableOpen = function() return (pcall(native.enchantOptions)) end,
+  IsTableOpen = function() return native.inGame() and (pcall(native.enchantOptions)) or false end,
   GetOptions = function()
+    if not native.inGame() then return list({}) end
     local r = native.enchantOptions()
     local out = {}
     for i, o in ipairs(r.options) do
@@ -3206,6 +4257,36 @@ EnchantService = service("EnchantService", {
 -- ServerService: the server you are on, the tab list, leaving and joining.
 local ServerService
 ServerService = service("ServerService", {
+  -- Respawned:Connect(function(info) ... end): after an incoming respawn is applied.
+  -- info.PreviousDimension and info.Dimension are ids. DimensionChanged distinguishes a dimension switch.
+  Respawned = Signal.new(),
+  -- ConnectionChanged:Connect(function(info) ... end): Kind is Phase, Transfer or Disconnected.
+  -- ConnectionId groups events for one connection. Phase is the protocol id. Transfers include Host and Port.
+  -- Disconnected includes the final Reason. Server-list pings use the status phase. Events arrive on a later tick.
+  -- Up to 64 transitions are buffered per script before dispatch. The oldest is discarded on overflow.
+  ConnectionChanged = I.packetSignal(function() native.watchConnections(true) end, function() native.watchConnections(false) end),
+  -- GetConnectionInfo(): ConnectionId, Connected, Memory, Phase, Accepting, AverageReceived and AverageSent for the play connection.
+  -- Averages are Minecraft's smoothed packet counts per second. Without a play connection Phase is "offline".
+  GetConnectionInfo = function() return native.packetConnection() end,
+  -- Ping(address): wait up to ten seconds for a Minecraft server-list reply without joining. One pending query per script.
+  -- Returns Success, Ping (ms), Protocol, Version, Motd, Online and MaxPlayers (-1 if hidden), or Success=false and Error.
+  Ping = function(address)
+    check(type(address) == "string" and address:find("%S"), "ServerService.Ping: expected a server address")
+    check(coroutine.running(), "ServerService.Ping: call from a script or spawn(), outside synchronous hooks")
+    native.serverPing(address)
+    -- Finish polling even if the caller's coroutine is abandoned before the reply.
+    local result
+    spawn(function()
+      repeat
+        waitTicks(1)
+        local ok, data = pcall(native.serverPingPoll)
+        result = ok and data or nil
+        if not ok then result = { Success = false, Error = tostring(data) } end
+      until result
+    end)
+    while not result do waitTicks(1) end
+    return result
+  end,
   -- GetInfo(): {Address, Name, Singleplayer, Connected, Ping, Players, Brand, LastAddress}
   GetInfo = function()
     local i = native.serverInfo()
@@ -3229,36 +4310,76 @@ ServerService = service("ServerService", {
     for _, p in ipairs(native.tabList()) do if p.name:lower() == name then return true end end
     return false
   end,
-  -- Disconnect(): leaves the world or server (next tick). Connect("play.example.com"): joins a server from the menu.
+  -- Disconnect(): queue leaving the current world and return false if already out of game.
   Disconnect = function() return native.serverDisconnect() end,
-  Connect = function(address) return native.serverConnect(tostring(address)) end,
+  -- Connect(address): request a server connection from the menu and return true when queued.
+  Connect = function(address)
+    check(address ~= nil and tostring(address):find("%S"), "Connect: give a server address")
+    return native.serverConnect(tostring(address))
+  end,
   -- Reconnect(): joins the last server again (after Disconnect or a kick).
   Reconnect = function()
     local last = native.serverInfo().last
-    check(last ~= "", "Reconnect: no server was joined yet")
+    check(last and last ~= "", "Reconnect: no server was joined yet")
     if native.inGame() then native.serverDisconnect() repeat waitTicks(1) until not native.inGame() waitTicks(10) end
     return native.serverConnect(last)
   end,
 })
+connect("serverconnection", function(info) ServerService.ConnectionChanged:Fire(info) end)
+connect("packetrespawn", function(before, after)
+  ServerService.Respawned:Fire({ PreviousDimension = before, Dimension = after, DimensionChanged = before ~= after })
+end)
 
 -- ---------------------------------------------------------------------------
+-- Keep observer reads of dimension and weather to one native snapshot per tick, including block watches.
+do
+  local epoch, tick, sample
+  -- Return the current observer snapshot without exposing the shared table to scripts.
+  function I.observeWorld()
+    if tick ~= ticks() or epoch ~= I.session then
+      sample = native.worldInfo()
+      tick, epoch = ticks(), I.session
+    end
+    return sample
+  end
+end
+
 -- WorldService: time, weather, dimension, biome and light.
 service("WorldService", {
+  -- GetInfo() returns nil outside a world, otherwise one snapshot of Time, Day, Dimension, Biome, Light,
+  -- IsRaining, IsThundering, PlayerCount (loaded players), FPS, Singleplayer and Server.
+  GetInfo = function()
+    if not native.inGame() then return nil end
+    local i = native.worldInfo()
+    return { Time = i.time, Day = i.day, Dimension = i.dimension, Biome = i.biome, Light = i.light,
+      IsRaining = i.raining, IsThundering = i.thundering, PlayerCount = i.playerCount, FPS = i.fps,
+      Singleplayer = i.singleplayer, Server = i.server }
+  end,
   -- GetExplosionDamage(pos, power?, entity?): the damage an explosion at pos does to the entity (default: you), worked
   -- out like the server: distance, blocks in the way, difficulty, armor, protection and resistance. power: end crystal 6
   -- (default), respawn anchor and bed 5, TNT 4, creeper 3. For CrystalAura: place where it hurts the target, not you.
   GetExplosionDamage = function(pos, power, entity)
+    if not native.inGame() then return nil end
     local x, y, z = xyz(pos, nil, nil, "GetExplosionDamage")
     return native.explosionDamage(x, y, z, power or 6, entity and (type(entity) == "table" and entity.Id or entity) or nil) or 0
   end,
-  GetTime = function() return native.worldInfo().time end,          -- 0-24000 (0 = sunrise, 6000 = noon, 18000 = midnight)
-  GetDay = function() return native.worldInfo().day end,
-  IsDay = function() local t = native.worldInfo().time; return t < 12542 or t > 23460 end,
-  IsNight = function() local t = native.worldInfo().time; return t >= 12542 and t <= 23460 end,
-  IsRaining = function() return native.worldInfo().raining end,
-  IsThundering = function() return native.worldInfo().thundering end,
-  GetDimension = function() return native.worldInfo().dimension end,  -- "minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"
+  GetTime = function() return I.worldField(native.worldInfo, "time") end,          -- 0-24000 (0 = sunrise, 6000 = noon, 18000 = midnight)
+  GetDay = function() return I.worldField(native.worldInfo, "day") end,
+  IsDay = function()
+    if not native.inGame() then return nil end
+    local t = native.worldInfo().time
+    return t < 12542 or t > 23460
+  end,
+  IsNight = function()
+    if not native.inGame() then return nil end
+    local t = native.worldInfo().time
+    return t >= 12542 and t <= 23460
+  end,
+  IsRaining = function() return I.worldField(native.worldInfo, "raining") end,
+  IsThundering = function() return I.worldField(native.worldInfo, "thundering") end,
+  GetDimension = function() return I.worldField(native.worldInfo, "dimension") end,  -- "minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"
   GetBiome = function(a, b, c)
+    if not native.inGame() then return nil end
     if a == nil then return native.worldInfo().biome end
     local x, y, z = xyz(a, b, c, "GetBiome")
     local _, _, _, biome = native.lightAt(x, y, z)
@@ -3266,27 +4387,144 @@ service("WorldService", {
   end,
   -- GetLight(pos): light level 0-15 there (max of block and sky light), plus block light and sky light.
   GetLight = function(a, b, c)
+    if not native.inGame() then return nil end
     local x, y, z
     if a == nil then local i = native.playerInfo() x, y, z = i.x, i.y, i.z else x, y, z = xyz(a, b, c, "GetLight") end
     return native.lightAt(x, y, z)
   end,
   -- CanMobsSpawn(pos): block light 0 (mobs spawn in the dark since 1.18).
   CanMobsSpawn = function(a, b, c)
+    if not native.inGame() then return nil end
     local x, y, z = xyz(a, b, c, "CanMobsSpawn")
     local _, blockLight = native.lightAt(x, y, z)
     return blockLight == 0
   end,
 })
 
+-- Compare samples from the same play session. Opening a world or reconnecting establishes a fresh baseline.
+;(function()
+-- Start a shared reader only for subscribed signals and dispatch each new pair of samples.
+local function watch(signals, interval, read, compare, keepDuringTransfer)
+  I.poll(signals, interval, function()
+    local previous, session
+    return function()
+      if not native.inGame() then
+        if not keepDuringTransfer or session ~= I.session then previous = nil end
+        return
+      end
+      local current = read()
+      if previous and session == I.session then compare(previous, current) end
+      previous, session = current, I.session
+    end
+  end, true)
+end
+
+-- Notify listeners only when a scalar value changed, including transitions to zero or false.
+local function changed(signal, before, after)
+  if before ~= after then signal:Fire(before, after) end
+end
+
+local dimension, biome, weather, day = Signal.new(), Signal.new(), Signal.new(), Signal.new()
+watch({ dimension, biome, weather, day }, 1, I.observeWorld, function(a, b)
+  changed(dimension, a.dimension, b.dimension)
+  changed(biome, a.biome, b.biome)
+  if a.raining ~= b.raining or a.thundering ~= b.thundering then
+    weather:Fire(a.raining, b.raining, a.thundering, b.thundering)
+  end
+  changed(day, a.day, b.day)
+end, true)
+-- OnDimensionChanged(before, after) gives both dimension IDs when the client changes dimension in one session.
+Services.WorldService.OnDimensionChanged = dimension
+-- OnBiomeChanged(before, after) gives the previous and current biome IDs at your position.
+Services.WorldService.OnBiomeChanged = biome
+-- OnWeatherChanged(wasRaining, raining, wasThundering, thundering) reports a change in either flag.
+Services.WorldService.OnWeatherChanged = weather
+-- OnDayChanged(before, after) gives both day numbers, including time skips.
+Services.WorldService.OnDayChanged = day
+
+local health, absorption, armor = Signal.new(), Signal.new(), Signal.new()
+local food, saturation, xp, mode = Signal.new(), Signal.new(), Signal.new(), Signal.new()
+watch({ health, absorption, armor, food, saturation, xp, mode }, 5, native.playerInfo, function(a, b)
+  if a.uuid ~= b.uuid then return end
+  if a.health ~= b.health or a.maxHealth ~= b.maxHealth then
+    health:Fire(a.health, b.health, a.maxHealth, b.maxHealth)
+  end
+  changed(absorption, a.absorption, b.absorption)
+  changed(armor, a.armor, b.armor)
+  changed(food, a.food, b.food)
+  changed(saturation, a.saturation, b.saturation)
+  if a.xpLevel ~= b.xpLevel or a.xpProgress ~= b.xpProgress then
+    xp:Fire(a.xpLevel, b.xpLevel, a.xpProgress, b.xpProgress)
+  end
+  changed(mode, a.gamemode, b.gamemode)
+end)
+-- OnHealthChanged(before, after, maxBefore, maxAfter) reports healing, damage or maximum health changes every five ticks.
+Services.PlayerService.OnHealthChanged = health
+-- OnAbsorptionChanged(before, after) compares absorption points every five ticks.
+Services.PlayerService.OnAbsorptionChanged = absorption
+-- OnArmorChanged(before, after) compares armor points every five ticks.
+Services.PlayerService.OnArmorChanged = armor
+-- OnHungerChanged(before, after) compares food levels every five ticks.
+Services.PlayerService.OnHungerChanged = food
+-- OnSaturationChanged(before, after) compares food saturation every five ticks.
+Services.PlayerService.OnSaturationChanged = saturation
+-- OnXPChanged(levelBefore, levelAfter, progressBefore, progressAfter) compares level and bar fraction every five ticks.
+Services.PlayerService.OnXPChanged = xp
+-- OnGamemodeChanged(before, after) compares game mode names every five ticks.
+Services.PlayerService.OnGamemodeChanged = mode
+
+local selected, using, movement = Signal.new(), Signal.new(), Signal.new()
+watch({ selected }, 1, native.selectedSlot, function(a, b) changed(selected, a, b) end)
+-- OnSelectedSlotChanged(before, after) compares selected hotbar indices (1-9) each tick, even for empty slots.
+Services.InventoryService.OnSelectedSlotChanged = selected
+
+watch({ using }, 1, function()
+  local active, duration = native.usingItem()
+  return { active = active, duration = duration }
+end, function(a, b)
+  if a.active ~= b.active then using:Fire(a.active, b.active, a.duration, b.duration) end
+end)
+-- OnUsingChanged(before, after, ticksBefore, ticksAfter) reports the start or end of sustained item use.
+-- Sampled each tick. Stopping use does not tell you whether it completed or was cancelled.
+Services.ItemService.OnUsingChanged = using
+
+watch({ movement }, 1, function()
+  local c = native.critState()
+  return { OnGround = c.onGround, InWater = c.inWater, InLava = c.inLava, InWeb = c.inWeb, Climbing = c.climbing,
+    Riding = c.passenger, Flying = c.flying, Gliding = c.gliding, Sprinting = c.sprinting }
+end, function(a, b)
+  if not I.equalFields(a, b) then movement:Fire(a, table.clone(b)) end
+end)
+-- OnMovementChanged(before, after) compares movement flags each tick. Both tables include OnGround, InWater,
+-- InLava, InWeb, Climbing, Riding, Flying, Gliding and Sprinting. Coordinate changes alone do not trigger it.
+Services.PlayerService.OnMovementChanged = movement
+end)()
+
 -- ---------------------------------------------------------------------------
 -- WaypointService: named places, saved between games (per world/server).
 local function wpKey()
   local i = native.serverInfo()
+  local dimension = native.inGame() and native.worldInfo().dimension or ""
+  if i.singleplayer and dimension ~= "" then
+    local id = native.worldSaveId()
+    check(id, "WaypointService: local save is unavailable")
+    return "waypoints-local:" .. id .. ":" .. dimension
+  end
   local where = i.address ~= "" and i.address or "single"
-  return "waypoints:" .. where .. ":" .. (native.inGame() and native.worldInfo().dimension or "")
+  return "waypoints:" .. where .. ":" .. dimension
 end
 local function wpLoad() return Services.StorageService.Get(wpKey(), {}) end
 local function wpSave(t) Services.StorageService.Set(wpKey(), t) end
+function I.waypointList(points)
+  local me = native.inGame() and Services.PlayerService.GetPosition() or Vector3.new(0, 0, 0)
+  local out = {}
+  for n, w in pairs(points) do
+    local pos = Vector3.new(w[1], w[2], w[3])
+    out[#out + 1] = { Name = n, Position = pos, Distance = (pos - me).Magnitude }
+  end
+  table.sort(out, function(a, b) return a.Distance < b.Distance end)
+  return list(out)
+end
 local WaypointService
 WaypointService = service("WaypointService", {
   -- Add("base", pos?) - pos defaults to where you stand.
@@ -3300,16 +4538,14 @@ WaypointService = service("WaypointService", {
   end,
   Remove = function(name) local t = wpLoad(); t[tostring(name)] = nil; wpSave(t) end,
   Get = function(name) local w = wpLoad()[tostring(name)]; return w and Vector3.new(w[1], w[2], w[3]) or nil end,
-  -- GetAll(): list of {Name, Position, Distance}, nearest first.
-  GetAll = function()
-    local me = native.inGame() and Services.PlayerService.GetPosition() or Vector3.new(0, 0, 0)
-    local out = {}
-    for n, w in pairs(wpLoad()) do
-      local pos = Vector3.new(w[1], w[2], w[3])
-      out[#out + 1] = { Name = n, Position = pos, Distance = (pos - me).Magnitude }
-    end
-    table.sort(out, function(a, b) return a.Distance < b.Distance end)
-    return list(out)
+  -- GetAll(): list of {Name, Position, Distance} for this save or server and dimension, nearest first.
+  GetAll = function() return I.waypointList(wpLoad()) end,
+  -- GetLegacy() returns old shared singleplayer points for the current dimension in GetAll format.
+  -- Empty outside singleplayer. Copy a chosen point with Add(name, position). The old data stays intact.
+  GetLegacy = function()
+    if not native.inGame() or not native.serverInfo().singleplayer then return list({}) end
+    local key = "waypoints:single:" .. native.worldInfo().dimension
+    return I.waypointList(Services.StorageService.Get(key, {}))
   end,
   -- Show(name, color) / Hide(name): highlights the waypoint block.
   Show = function(name, color) local p = WaypointService.Get(name); if p then Services.RenderService.Highlight(Services.Blocks.GetBlock(p), color) end return p end,
@@ -3323,6 +4559,7 @@ local OnMenuChange, OnGameJoin, OnGameLeave = Signal.new(), Signal.new(), Signal
 local OnResourcePackRequest, OnResourcePackAcceptSuccess = Signal.new(), Signal.new()
 connect("rprequest", function(url, required, id) OnResourcePackRequest:Fire(url, required, id) end)
 connect("rpsuccess", function(url, id) OnResourcePackAcceptSuccess:Fire(url, id) end)
+I.sampleSignal(OnMenuChange, "menu")
 connect("menu", function(id, old) OnMenuChange:Fire(id, old) end)
 connect("join", function() OnGameJoin:Fire() end)
 connect("leave", function() OnGameLeave:Fire() end)
@@ -3453,7 +4690,7 @@ end
 function I.extend(svc, t)
   for k, fn in pairs(t) do
     if type(fn) == "function" then
-      svc[k] = function(a, ...) if a == svc then return fn(...) end return fn(a, ...) end
+      svc[k] = I.withoutSelf(svc, fn)
     else
       svc[k] = fn
     end
@@ -3506,7 +4743,6 @@ local function target(t)
   check(type(t) == "string", "ModService: give a class name or a Java object")
   return t
 end
-I.javaProxy = proxy
 
 JavaMethods.Call = function(self, name, ...) return fromJava(native.modCall(target(self), tostring(name), args(...))) end
 JavaMethods.Get = function(self, field) return fromJava(native.modGet(target(self), tostring(field))) end
@@ -3596,43 +4832,57 @@ end
 --   local cfg = Services.FileService.LoadConfig("aura", { Range = 4.5, Players = true })
 --   cfg.Range = 5; Services.FileService.SaveConfig("aura", cfg)       -- scripts/workspace/aura.json
 do
-local function pretty(v, ind)
+local function pretty(v, ind, seen)
   ind = ind or ""
   if type(v) ~= "table" or I.isVector3(v) then return I.jsonEncode(v) end
-  local n = #v
-  local isList = n > 0 or next(v) == nil
-  if isList then for k in pairs(v) do if type(k) ~= "number" then isList = false break end end end
+  if not next(v) then return "[]" end
+  seen = seen or {}
+  check(not seen[v], "FileService.WriteJSON: the table contains itself")
+  seen[v] = true
+  local n, count = #v, 0
+  local isList = n > 0
+  for k in pairs(v) do
+    if type(k) ~= "number" or k % 1 ~= 0 or k < 1 or k > n then isList = false break end
+    count = count + 1
+  end
   local inner = ind .. "  "
   local parts = {}
-  if isList then
-    if n == 0 then return "[]" end
-    for i = 1, n do parts[i] = inner .. pretty(v[i], inner) end
+  if isList and count == n then
+    for i = 1, n do parts[i] = inner .. pretty(v[i], inner, seen) end
+    seen[v] = nil
     return "[\n" .. table.concat(parts, ",\n") .. "\n" .. ind .. "]"
   end
   local keys = {}
   for k, x in pairs(v) do if type(x) ~= "function" then keys[#keys + 1] = k end end
   table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-  for i, k in ipairs(keys) do parts[i] = inner .. I.jsonEncode(tostring(k)) .. ": " .. pretty(v[k], inner) end
+  for i, k in ipairs(keys) do parts[i] = inner .. I.jsonEncode(tostring(k)) .. ": " .. pretty(v[k], inner, seen) end
+  seen[v] = nil
   if #parts == 0 then return "{}" end
   return "{\n" .. table.concat(parts, ",\n") .. "\n" .. ind .. "}"
 end
 local function cfgPath(name)
+  check(name ~= nil and name ~= "", "FileService: expected a config name")
   name = tostring(name)
   if not name:find("%.%w+$") then name = name .. ".json" end
   return name
 end
 local function fill(t, defaults)
   for k, v in pairs(defaults) do
-    if t[k] == nil then t[k] = v
+    if t[k] == nil then t[k] = table.deepclone(v)
     elseif type(v) == "table" and type(t[k]) == "table" and not I.isVector3(v) then fill(t[k], v) end
   end
   return t
 end
+-- Return the path string or fail before an omitted argument creates a file named "nil".
+local function pathOf(path)
+  check(path ~= nil and path ~= "", "FileService: expected a file or folder path")
+  return tostring(path)
+end
 local FileService
 FileService = service("FileService", {
-  ReadFile = function(path) return native.fileRead(tostring(path)) end,
-  WriteFile = function(path, text) native.fileWrite(tostring(path), tostring(text), false) end,
-  AppendFile = function(path, text) native.fileWrite(tostring(path), tostring(text), true) end,
+  ReadFile = function(path) return native.fileRead(pathOf(path)) end,
+  WriteFile = function(path, text) native.fileWrite(pathOf(path), tostring(text), false) end,
+  AppendFile = function(path, text) native.fileWrite(pathOf(path), tostring(text), true) end,
   Exists = function(path) return (native.fileExists(tostring(path))) end,
   IsFolder = function(path) local _, f = native.fileExists(tostring(path)); return f end,
   -- ListFiles(folder?, recursive?): {Name, Path, IsFolder, Size, Modified}
@@ -3643,19 +4893,25 @@ FileService = service("FileService", {
     end
     return list(out)
   end,
-  MakeFolder = function(path) native.fileMkdir(tostring(path)) end,
-  Delete = function(path) return native.fileDelete(tostring(path)) end,
-  Move = function(from, to) native.fileMove(tostring(from), tostring(to)) end,
+  MakeFolder = function(path) native.fileMkdir(pathOf(path)) end,
+  Delete = function(path)
+    check(path ~= nil and path ~= "", "FileService.Delete: expected a file or folder path")
+    return native.fileDelete(tostring(path))
+  end,
+  Move = function(from, to)
+    check(from ~= nil and to ~= nil and from ~= "" and to ~= "", "FileService.Move: expected source and destination paths")
+    native.fileMove(tostring(from), tostring(to))
+  end,
   -- ReadJSON(path, default): the decoded value, or default when the file is missing or broken.
   ReadJSON = function(path, default)
-    local s = native.fileRead(tostring(path))
+    local s = native.fileRead(pathOf(path))
     if not s then return default end
     local ok, v = pcall(I.jsonDecode, s)
     if ok and v ~= nil then return v end
     native.log("WARN", "FileService.ReadJSON: " .. tostring(path) .. " is not valid JSON")
     return default
   end,
-  WriteJSON = function(path, value) native.fileWrite(tostring(path), pretty(value) .. "\n", false) end,
+  WriteJSON = function(path, value) native.fileWrite(pathOf(path), pretty(value) .. "\n", false) end,
   -- LoadConfig(name, defaults): workspace/name.json, with every missing key taken from defaults.
   LoadConfig = function(name, defaults)
     local t = FileService.ReadJSON(cfgPath(name), nil)
@@ -3707,7 +4963,10 @@ local KEYS = { Id = "id", Count = "count", Name = "name", Lore = "lore", Damage 
 I.extend(ItemService, {
   -- GetItemData(slot?): {Id, Count, Name, Lore, Enchantments = {{Id, Level}}, Damage, MaxDamage, Unbreakable, Glint,
   -- Components = {["minecraft:x"] = "value"}, Give = "/give syntax"}. slot: 1-41, default the held item.
-  GetItemData = function(slot) return itemData(native.itemEditGet(slot or native.selectedSlot())) end,
+  GetItemData = function(slot)
+    if not native.inGame() then return nil end
+    return itemData(native.itemEditGet(slot or native.selectedSlot()))
+  end,
   -- EditItem(changes) or EditItem(slot, changes): changes Name, Lore, Enchantments ({Sharpness = 5} or
   -- {{Id = "sharpness", Level = 5}}), StoredEnchantments (books), Count, Damage, Unbreakable, Glint (true / false /
   -- "default"), Id (another item, keeping the data), Components ({["minecraft:max_stack_size"] = "64"}).
@@ -3729,7 +4988,10 @@ I.extend(ItemService, {
   -- GiveItem('diamond_sword[enchantments={sharpness:5}] 1', slot?): an item from /give syntax (needs creative or singleplayer).
   GiveItem = function(give, slot) return native.itemEditGive(tostring(give), slot) end,
   -- GetEnchantmentList(): every enchantment id ("minecraft:sharpness", ...).
-  GetEnchantmentList = function() return list(native.itemEditEnchantments()) end,
+  GetEnchantmentList = function()
+    if not native.inGame() then return list({}) end
+    return list(native.itemEditEnchantments())
+  end,
   -- CanEditItems(): true, "creative" / "singleplayer", or false and why.
   CanEditItems = function() return native.itemEditCanEdit() end,
 })
@@ -3749,7 +5011,7 @@ I.extend(Services.RenderService, {
   GetThemeColor = function() return Color3.fromInt(native.themeGet()) end,
 })
 
--- VersionService: which Minecraft version and client brand servers see. Reset (End) puts back the real ones.
+-- VersionService: which Minecraft version and client brand servers see. Clear restores the real values.
 service("VersionService", {
   -- SetVersion("1.21.1", protocol?, pingOnly?): servers see this version. The protocol number is looked up from the
   -- name (GetVersionList); give it for other versions. pingOnly = true changes only the server list ping, joining
@@ -3766,7 +5028,7 @@ service("VersionService", {
     return { Name = v.name, Protocol = v.protocol, RealName = v.realName, RealProtocol = v.realProtocol,
       Spoofed = v.spoofed, PingOnly = v.pingOnly, Brand = v.brand }
   end,
-  -- GetRealVersion(): the real version name and protocol, e.g. "26.3", 775.
+  -- GetRealVersion(): the running game version name and its protocol number.
   GetRealVersion = function() local v = native.versionGet() return v.realName, v.realProtocol end,
   -- SetBrand("vanilla"): the client brand servers see (normally "fabric"). SetBrand(nil) puts back the real one.
   SetBrand = function(brand) native.versionBrand(brand ~= nil and tostring(brand) or nil) end,
@@ -3797,7 +5059,9 @@ service("StorageService", {
 
 
 -- ---------------------------------------------------------------------------
--- HttpService: download only. GET requests to http(s) URLs; nothing about you or the game is sent.
+-- HttpService: cookie-free GET, POST, PUT, PATCH, DELETE and HEAD over HTTP(S).
+-- The request body and response are each limited to 8 MiB. Invalid arguments and quotas raise Lua errors.
+-- Clear cancels outstanding requests. A server may already have received the request.
 local JSON_ESC = { ['"'] = '\\"', ['\\'] = '\\\\', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t', ['\b'] = '\\b', ['\f'] = '\\f' }
 local function jsonEncode(v, seen)
   local t = type(v)
@@ -3805,8 +5069,10 @@ local function jsonEncode(v, seen)
   if t == "boolean" then return tostring(v) end
   if t == "number" then
     if v ~= v or v == math.huge or v == -math.huge then return "null" end
-    if v == floor(v) and math.abs(v) < 1e15 then return string.format("%d", v) end
-    return string.format("%.14g", v)
+    -- Keep short decimals, but preserve coordinates and large integers across a JSON round trip.
+    if v == floor(v) and math.abs(v) < 1e15 then return string.format("%.0f", v) end
+    local text = string.format("%.14g", v)
+    return tonumber(text) == v and text or string.format("%.17g", v)
   end
   if t == "string" then
     return '"' .. v:gsub('[%c"\\]', function(c) return JSON_ESC[c] or string.format("\\u%04x", c:byte()) end) .. '"'
@@ -3936,22 +5202,129 @@ local function jsonDecode(s)
 end
 I.jsonEncode, I.jsonDecode = jsonEncode, jsonDecode
 
-local function httpRequest(url, method, body, headers)
-  check(type(url) == "string", "Http: expected a URL string")
-  if type(body) == "table" then body = jsonEncode(body) end
-  if body ~= nil then body = tostring(body) end
-  local id = native.httpStart(url, method, body, headers and next(headers) and jsonEncode(headers) or nil)
-  while true do
-    local ok, status, body, headers = native.httpPoll(id)
-    if ok ~= nil then
-      if not ok then return { Success = false, StatusCode = 0, StatusMessage = tostring(status), Body = "", Headers = {} } end
-      return { Success = status >= 200 and status < 300, StatusCode = status, StatusMessage = "HTTP " .. status, Body = body, Headers = headers }
+-- Copy a header table without cookie fields and optionally set the content type once, regardless of case.
+function I.httpHeaders(headers, contentType)
+  check(headers == nil or type(headers) == "table", "HttpService: expected a headers table")
+  local clean = {}
+  for key, value in pairs(headers or {}) do
+    check(type(key) == "string" and not key:find("[%s%c:]"), "HttpService: invalid header name")
+    local name = key:lower()
+    if name ~= "cookie" and name ~= "cookie2" and name ~= "set-cookie" and name ~= "set-cookie2"
+      and not (contentType and name == "content-type") then
+      clean[key] = value
     end
-    waitTicks(1)
   end
+  if contentType then clean["Content-Type"] = I.isEnumItem(contentType) and contentType.Value or tostring(contentType) end
+  return clean
+end
+
+do
+  local codes
+  -- response:ReadBytes(first?, count?): a raw Lua byte string from a binary response, one-based, up to 64 KiB.
+  local function readBytes(r, first, count)
+    first = first or 1
+    check(type(first) == "number" and first == floor(first) and first >= 1 and first <= r.ByteLength + 1,
+      "ReadBytes: first must be a one-based byte index")
+    count = count or math.min(65536, r.ByteLength - first + 1)
+    check(type(count) == "number" and count == floor(count) and count >= 0 and count <= 65536,
+      "ReadBytes: count must be 0..65536")
+    count = math.min(count, r.ByteLength - first + 1)
+    if count == 0 then return "" end
+    if not codes then
+      codes = { [61] = 0 }
+      local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+      for i = 1, 64 do codes[alphabet:byte(i)] = i - 1 end
+    end
+    local offset, skip = floor((first - 1) / 3) * 4 + 1, (first - 1) % 3
+    local out = {}
+    for i = offset, offset + floor((skip + count - 1) / 3) * 4, 4 do
+      local a, b, c, d = r.Body:byte(i, i + 3)
+      local n = ((codes[a] * 64 + codes[b]) * 64 + codes[c]) * 64 + codes[d]
+      out[#out + 1] = string.char(floor(n / 65536), floor(n / 256) % 256, n % 256)
+    end
+    return table.concat(out):sub(skip + 1, skip + count)
+  end
+
+  -- Begin a request and return its cancelable handle. Polling is shared by all waiters.
+  function I.beginHttp(url, method, body, headers, binary, contentType)
+    check(type(url) == "string", "Http: expected a URL string")
+    check(binary == nil or type(binary) == "boolean", "Http: Binary must be true or false")
+    if type(body) == "table" then body = jsonEncode(body) end
+    if body ~= nil then body = tostring(body) end
+    headers = I.httpHeaders(headers, contentType)
+    local id = native.httpStart(url, method, body, next(headers) and jsonEncode(headers) or nil, binary == true)
+    local handle = { Status = "Pending" }
+    local response
+    -- Cancel(): discard an outstanding request and return true once, or false if already finished.
+    function handle:Cancel()
+      if response or not native.httpCancel(id) then return false end
+      response = { Success = false, StatusCode = 0, StatusMessage = "Cancelled", Cancelled = true,
+        Body = "", Headers = {}, ByteLength = 0 }
+      self.Status = "Cancelled"
+      return true
+    end
+    -- Poll(): return the response when ready, or nil while pending. Safe to call again.
+    function handle:Poll()
+      if response then return response end
+      local ok, status, data, heads, length = native.httpPoll(id)
+      if ok == nil then return nil end
+      if not ok then
+        response = { Success = false, StatusCode = 0, StatusMessage = tostring(status), Body = "", Headers = {}, ByteLength = 0 }
+      else
+        response = { Success = status >= 200 and status < 300, StatusCode = status, StatusMessage = "HTTP " .. status,
+          Body = data, Headers = I.httpHeaders(heads), ByteLength = length, Encoding = binary and "base64" or "utf-8" }
+        if binary then response.ReadBytes = readBytes end
+      end
+      self.Status = response.Success and "Completed" or "Failed"
+      return response
+    end
+    -- Poll once. A native failure becomes a failed response instead of an error.
+    local function step()
+      local ok, err = pcall(handle.Poll, handle)
+      if not ok then
+        pcall(native.httpCancel, id)
+        response = { Success = false, StatusCode = 0, StatusMessage = tostring(err), Body = "", Headers = {}, ByteLength = 0 }
+        handle.Status = "Failed"
+      end
+      return response
+    end
+    -- Await(): yield until completion or cancellation and return the response.
+    function handle:Await()
+      while not step() do waitTicks(1) end
+      return response
+    end
+    -- Drain the native entry even when a waiting coroutine gets abandoned or cannot yield.
+    spawn(function()
+      while not step() do waitTicks(1) end
+    end)
+    return handle
+  end
+
+  -- Validate request options and return a pending handle.
+  function I.httpOptions(opts)
+    check(type(opts) == "table" and (opts.Url or opts.url), "Http: expected {Url = \"https://...\"}")
+    local binary = opts.Binary
+    if binary == nil then binary = opts.binary end
+    local body = opts.Body
+    if body == nil then body = opts.body end
+    return I.beginHttp(opts.Url or opts.url, opts.Method or opts.method, body, opts.Headers or opts.headers, binary)
+  end
+end
+
+-- Submit a text request and wait for its response.
+local function httpRequest(url, method, body, headers, contentType)
+  return I.beginHttp(url, method, body, headers, nil, contentType):Await()
 end
 local function httpFail(r) return r.StatusCode > 0 and ("HTTP " .. r.StatusCode) or r.StatusMessage end
 
+-- Return a response table for Get and Post even when the native request fails to start.
+function I.httpResponse(...)
+  local ok, response = pcall(httpRequest, ...)
+  if ok then return response end
+  return { Success = false, StatusCode = 0, StatusMessage = tostring(response), Body = "", Headers = {}, ByteLength = 0 }
+end
+
+-- HTTP(S) requests with no cookies. Request and response headers omit Cookie and Set-Cookie fields.
 service("HttpService", {
   -- HttpGet(url) -> body text. Errors when the request fails or the status is not 2xx. Waits for the answer.
   HttpGet = function(url)
@@ -3964,32 +5337,35 @@ service("HttpService", {
     if not r.Success then rawerror("GetAsync failed: " .. httpFail(r), 2) end
     return r.Body
   end,
-  -- Get(url) -> {Success, StatusCode, StatusMessage, Body, Headers}. Never errors.
-  Get = function(url) return httpRequest(url) end,
-  -- RequestAsync({Url, Method = "POST", Body = text or table (sent as JSON), Headers = {...}})
-  --   -> {Success, StatusCode, StatusMessage, Body, Headers}. Methods: GET, POST, PUT, PATCH, DELETE, HEAD.
-  RequestAsync = function(opts)
-    check(type(opts) == "table" and (opts.Url or opts.url), "RequestAsync: expected {Url = \"https://...\"}")
-    return httpRequest(opts.Url or opts.url, opts.Method or opts.method, opts.Body or opts.body, opts.Headers or opts.headers)
-  end,
+  -- Get(url) -> {Success, StatusCode, StatusMessage, Body, Headers, ByteLength}. Never errors.
+  Get = function(url) return I.httpResponse(url) end,
+  -- Request({Url, Method?, Body?, Headers?, Binary?}): return immediately with Status, Cancel(), Poll() and Await().
+  -- Cancel affects only this request. Invalid input raises a Lua error. Clear cancels all requests owned by the script.
+  -- Up to 16 pending per script. Each request has a 20 s total timeout, 64 KiB of request headers and 8 MiB per body.
+  -- Local URLs work when specified directly. Cross-origin redirects only forward bodyless GET or HEAD without custom headers.
+  -- Redirects to another local origin and HTTPS downgrades fail. HTTP tasks belong to the script across server changes.
+  Request = function(opts) return I.httpOptions(opts) end,
+  -- RequestAsync({Url, Method?, Body?, Headers?, Binary?}): wait for a response. Tables are sent as JSON.
+  -- GET (default), POST, PUT, PATCH, DELETE and HEAD. Binary = true returns a lossless base64 Body and ByteLength.
+  -- response:ReadBytes(first?, count?) returns a raw Lua string, one-based, up to 65536 bytes per call.
+  RequestAsync = function(opts) return I.httpOptions(opts):Await() end,
   -- PostAsync(url, data, contentType?, headers?) -> the answer body. data: text, or a table (sent as JSON).
   -- Errors when the request fails or the status is not 2xx.
   PostAsync = function(url, data, contentType, headers)
-    headers = headers or {}
-    if contentType then headers["Content-Type"] = I.isEnumItem(contentType) and contentType.Value or tostring(contentType) end
-    local r = httpRequest(url, "POST", data, headers)
+    local r = httpRequest(url, "POST", data, headers, contentType)
     if not r.Success then rawerror("PostAsync failed: " .. httpFail(r) .. (r.Body ~= "" and (": " .. r.Body:sub(1, 200)) or ""), 2) end
     return r.Body
   end,
-  -- Post(url, data, headers?) -> {Success, StatusCode, StatusMessage, Body, Headers}. Never errors.
-  Post = function(url, data, headers) return httpRequest(url, "POST", data, headers) end,
+  -- Post(url, data, headers?) -> {Success, StatusCode, StatusMessage, Body, Headers, ByteLength}. Never errors.
+  Post = function(url, data, headers) return I.httpResponse(url, "POST", data, headers) end,
   -- PostJson(url, table) -> the answer decoded from JSON (or nil when it is empty).
   PostJson = function(url, t)
     local r = httpRequest(url, "POST", jsonEncode(t), { ["Content-Type"] = "application/json" })
     if not r.Success then rawerror("PostJson failed: " .. httpFail(r) .. (r.Body ~= "" and (": " .. r.Body:sub(1, 200)) or ""), 2) end
     if r.Body == "" then return nil end
     local ok, v = pcall(jsonDecode, r.Body)
-    return ok and v or r.Body
+    if ok then return v end
+    return r.Body
   end,
   -- SendWebhook(url, message): sends a Discord webhook. message = text, or a table like
   -- {content = "hi", username = "Bot", embeds = {{title = "T", description = "D", color = 0x3DDC84}}}.
@@ -4008,8 +5384,9 @@ service("HttpService", {
   end,
   -- HttpGetAsync(url, callback(ok, bodyOrError)) runs in the background and returns at once.
   HttpGetAsync = function(url, callback)
+    check(callback == nil or type(callback) == "function", "HttpGetAsync: expected a callback function")
     spawn(function()
-      local r = httpRequest(url)
+      local r = I.httpResponse(url)
       if callback then callback(r.Success, r.Success and r.Body or httpFail(r)) end
     end)
   end,
@@ -4048,30 +5425,21 @@ local function currentEffects()
   for _, e in ipairs(native.effectList()) do out[#out + 1] = effectObj(e) end
   return out
 end
-local OnEffectAdded, OnEffectRemoved, OnEffectChanged
-local effectsWatching = false
-local function watchEffects()
-  if effectsWatching then return end
-  effectsWatching = true
-  spawn(function()
-    local last = {}
-    while true do
-      local now = {}
-      for _, e in ipairs(currentEffects()) do now[e.Id] = e end
-      for id, e in pairs(now) do
-        local o = last[id]
-        if not o then OnEffectAdded:Fire(e)
-        elseif o.Level ~= e.Level or e.Ticks > o.Ticks + 1 then OnEffectChanged:Fire(e, o) end
-      end
-      for id, o in pairs(last) do if not now[id] then OnEffectRemoved:Fire(o) end end
-      last = now
-      waitTicks(1)
+local OnEffectAdded, OnEffectRemoved, OnEffectChanged = Signal.new(), Signal.new(), Signal.new()
+I.poll({ OnEffectAdded, OnEffectRemoved, OnEffectChanged }, 1, function()
+  local last = {}
+  return function()
+    local now = {}
+    for _, e in ipairs(currentEffects()) do now[e.Id] = e end
+    for id, e in pairs(now) do
+      local o = last[id]
+      if not o then OnEffectAdded:Fire(e)
+      elseif o.Level ~= e.Level or e.Ticks > o.Ticks + 1 then OnEffectChanged:Fire(e, o) end
     end
-  end)
-end
-OnEffectAdded = Signal.new(watchEffects)
-OnEffectRemoved = Signal.new(watchEffects)
-OnEffectChanged = Signal.new(watchEffects)
+    for id, o in pairs(last) do if not now[id] then OnEffectRemoved:Fire(o) end end
+    last = now
+  end
+end, true)
 service("EffectService", {
   -- GetEffects() -> list of {Id, Name, Level, Amplifier, Duration (seconds, -1 = infinite), Ticks, Infinite,
   --   Ambient, Visible, Category ("beneficial" / "harmful" / "neutral"), Beneficial, Color}
@@ -4120,7 +5488,7 @@ local function applyBB(self, k, v)
 end
 BillboardMT.__newindex = applyBB
 BillboardMT.__index = function(self, k)
-  if BillboardMethods[k] then return BillboardMethods[k] end
+  if BillboardMethods[k] then return bound(self, BillboardMethods[k]) end
   return rawget(self, "_props")[k]
 end
 function BillboardMethods:SetTarget(target, a, b) bbTarget(rawget(self, "_id"), target, a, b) end
@@ -4130,8 +5498,11 @@ BillboardMethods.Destroy = BillboardMethods.Remove
 local function newBillboard(opts, target, a, b)
   local id = native.bbNew()
   local self = setmetatable({ _id = id, _props = {} }, BillboardMT)
-  bbTarget(id, target, a, b)
-  for k, v in pairs(type(opts) == "table" and opts or {}) do applyBB(self, k, v) end
+  local ok, err = pcall(function()
+    bbTarget(id, target, a, b)
+    for k, v in pairs(type(opts) == "table" and opts or {}) do applyBB(self, k, v) end
+  end)
+  if not ok then native.bbRemove(id); rawerror(err, 2) end
   return self
 end
 service("BillboardService", {
@@ -4142,11 +5513,9 @@ service("BillboardService", {
   -- AddBlock(x, y, z, opts) or AddBlock(block or Vector3, opts): label above the block; Box = outline of the block.
   AddBlock = function(x, y, z, opts)
     if type(x) == "table" then
-      local self = newBillboard(y, 0, 0, 0)
-      native.bbSet(rawget(self, "_id"), "Block", x.X, x.Y, x.Z)
-      return self
+      return newBillboard(y, xyz(x, nil, nil, "AddBlock"))
     end
-    return newBillboard(opts, x, y, z)
+    return newBillboard(opts, xyz(x, y, z, "AddBlock"))
   end,
   AddPoint = function(pos, opts) return newBillboard(opts, pos) end,
   Clear = function() native.bbClear() end,
@@ -4155,16 +5524,19 @@ service("BillboardService", {
 
 -- PlayerService: health stats in one call, plus a few shortcuts.
 Services.PlayerService.GetHealthStats = function()
+  if not native.inGame() then return nil end
   local i = native.playerInfo()
   return { Health = i.health, MaxHealth = i.maxHealth, Absorption = i.absorption, Hunger = i.food,
     Saturation = i.saturation, Armor = i.armor, XPLevel = i.xpLevel, XPProgress = i.xpProgress }
 end
-Services.PlayerService.GetAbsorption = function() return native.playerInfo().absorption end
-Services.PlayerService.GetFood = function() return native.playerInfo().food end
-Services.PlayerService.IsHungry = function(below)
-  if below == Services.PlayerService then below = nil end
+Services.PlayerService.GetAbsorption = function() return I.worldField(native.playerInfo, "absorption") end
+Services.PlayerService.GetFood = function() return I.worldField(native.playerInfo, "food") end
+Services.PlayerService.IsHungry = function(below, extra)
+  if not native.inGame() then return nil end
+  if below == Services.PlayerService then below = extra end
   return native.playerInfo().food < (tonumber(below) or 20)
 end
+-- GetEffects() returns the same effect list as EffectService.GetEffects(), empty outside a world.
 Services.PlayerService.GetEffects = function() return currentEffects() end
 
 -- (in a function: the main chunk is out of local variable slots)
@@ -4174,19 +5546,8 @@ Services.PlayerService.GetEffects = function() return currentEffects() end
 do
 local OnMenuOpen, OnConsoleOpen = Signal.new(), Signal.new()
 local OnConsoleLog = Signal.new()
--- Handlers of OnConsoleLog may print: their lines are not sent to OnConsoleLog again (no loop).
-local quietLog = I.quietLog
-function OnConsoleLog:Fire(...)
-  local i, list = 1, self.list
-  while i <= #list do
-    local h = list[i]
-    if not h.c.Connected then table.remove(list, i) else
-      local fn = h.fn
-      spawn(function(...) quietLog[coroutine.running()] = true; return fn(...) end, ...)
-      i = i + 1
-    end
-  end
-end
+-- Set the log origin before the first resume. Nested tasks and protected calls inherit it.
+OnConsoleLog.quiet = true
 connect("luancheropen", function(what)
   if what == "console" then OnConsoleOpen:Fire() else OnMenuOpen:Fire() end
 end)
@@ -4206,8 +5567,8 @@ function MLua.Run(code, ...)
   return f(...)
 end
 -- MLua.Load(code): compiles the code to a function without running it (nil, error on a syntax error).
-function MLua.Load(code)
-  if code == MLua then code = nil end
+function MLua.Load(code, extra)
+  if code == MLua then code = extra end
   check(type(code) == "string", "MLua.Load: give the code as a string")
   return loadstring(code, "=MLua.Load")
 end
@@ -4230,7 +5591,8 @@ Luancher.MLua = MLua
 Luancher.OnMenuOpen = OnMenuOpen
 -- OnConsoleOpen(): the F9 console opened.
 Luancher.OnConsoleOpen = OnConsoleOpen
--- OnConsoleLog(message, type, source): a console line; type is "print", "warn" or "error", source the script name.
+-- OnConsoleLog(message, type, source) receives a console line, its type ("print", "warn" or "error") and script name.
+-- Output and errors from the handler stay visible without triggering more log events, even after a wait.
 Luancher.OnConsoleLog = OnConsoleLog
 end
 
@@ -4246,8 +5608,8 @@ local Title = {}
 -- Title.Get(): the window title now, e.g. "Minecraft* 26.3 - Multiplayer (3rd-party Server)".
 function Title.Get() return native.windowTitle() end
 -- Title.Set(text): a new window title (until Title.Reset() or a restart).
-function Title.Set(text)
-  if text == Title then text = nil end
+function Title.Set(text, extra)
+  if text == Title then text = extra end
   check(text ~= nil, "Title.Set: give the new title, e.g. Title.Set('MLua minecraft')")
   native.setWindowTitle(tostring(text))
 end
@@ -4288,8 +5650,8 @@ function Window.IsFocused() return native.windowInfo().focused end
 -- IsFullscreen(): true in fullscreen (F11).
 function Window.IsFullscreen() return native.windowInfo().fullscreen end
 -- SetFullscreen(on?): no argument = on.
-function Window.SetFullscreen(on)
-  on = un(on, nil)
+function Window.SetFullscreen(on, extra)
+  on = un(on, extra)
   if on == nil then on = true end
   return native.windowSet("fullscreen", on and true or false)
 end
@@ -4311,8 +5673,8 @@ end
 Services.PlayerService.GetTargetEntity = function() return Services.EntityService.GetTarget() end
 Services.PlayerService.GetTargetBlock = function() return Services.Blocks.GetTargetBlock() end
 -- Click(button?): a real mouse click: "Left" (default; attack or start mining), "Right" (use / place), "Middle" (pick block).
-Services.PlayerService.Click = function(button)
-  if button == Services.PlayerService then button = nil end
+Services.PlayerService.Click = function(button, extra)
+  if button == Services.PlayerService then button = extra end
   button = button or "Left"
   if type(button) == "table" then button = button.Name end
   button = tostring(button):gsub("^%l", string.upper)
@@ -4329,17 +5691,19 @@ end
 Services.PlayerService.LeftClick = function() return native.playerClick("Left") end
 Services.PlayerService.RightClick = function() return native.playerClick("Right") end
 Services.PlayerService.MiddleClick = function() return native.playerClick("Middle") end
--- Attack(entity?): hits that entity, or the one under the crosshair. Returns true when something was hit.
-Services.PlayerService.Attack = function(entity)
-  if entity == Services.PlayerService then entity = nil end
+-- Attack(entity?) requests an attack. With an entity it returns no values. With no argument it returns
+-- whether the client found a crosshair target. Neither form confirms damage.
+Services.PlayerService.Attack = function(entity, extra)
+  if entity == Services.PlayerService then entity = extra end
   if entity ~= nil then return Services.EntityService.Attack(entity) end
-  return (native.attack())
+  return (I.actionCall("attack"))
 end
--- Interact(entity?): right click on that entity, or on what is under the crosshair (entity or block).
-Services.PlayerService.Interact = function(entity)
-  if entity == Services.PlayerService then entity = nil end
+-- Interact(entity?) returns the local consumed flag and, for an explicit entity, the result name too.
+-- Without an argument it targets the entity or block under the crosshair. It does not wait for the server.
+Services.PlayerService.Interact = function(entity, extra)
+  if entity == Services.PlayerService then entity = extra end
   if entity ~= nil then return Services.EntityService.EntityInteract(entity) end
-  return (native.interact())
+  return (I.actionCall("interact"))
 end
 -- UseItem(): uses the held item (eat, throw, shoot...), like a right click into the air.
 Services.PlayerService.UseItem = function() return (native.useItem()) end
@@ -4373,7 +5737,7 @@ Services.InventoryService.SlotClick = function(slot, clickType, extra)
   if type(ct) == "string" then ct = Enum.InventoryClickType[ct] end
   check(I.isEnumItem(ct) and ct.EnumType == "InventoryClickType", "SlotClick: use Enum.InventoryClickType, e.g. Enum.InventoryClickType.ShiftM1")
   local mode, button = ct.Value:match("^(.-):(%d+)$")
-  return native.containerClick(slot, tonumber(button), mode)
+  return native.containerClick(I.menuSlot(slot), tonumber(button), mode)
 end
 
 -- NBT: an item's data as text (SNBT, the format /give and /data use) or as a table.
@@ -4406,20 +5770,22 @@ local function toSnbt(v)
 end
 local IS = Services.ItemService
 local function slotOf(item, what)
-  if item == nil then return native.selectedSlot() end
-  if type(item) == "number" then return item end
-  if type(item) == "table" and item.Slot then return item.Slot end
-  rawerror(what .. ": give a slot number or an item from ItemService", 3)
+  return I.playerSlot(item or native.selectedSlot(), what)
 end
 -- GetNbt(item?, asTable?): the item's NBT (item = slot number or item object; nothing = the held item).
 -- GetNbt() -> '{count:1,id:"minecraft:diamond_sword",components:{...}}'; GetNbt(1, true) -> a table.
 Services.ItemService.GetNbt = function(item, asTable, extra)
+  if not native.inGame() then return nil end
   if item == IS then item, asTable = asTable, extra end
   if item == true then item, asTable = nil, true end
   return native.itemNbt(slotOf(item, "GetNbt"), asTable == true)
 end
 -- GetNbtTable(item?): the same as GetNbt(item, true).
-Services.ItemService.GetNbtTable = function(item) if item == IS then item = nil end return native.itemNbt(slotOf(item, "GetNbtTable"), true) end
+Services.ItemService.GetNbtTable = function(item, extra)
+  if not native.inGame() then return nil end
+  if item == IS then item = extra end
+  return native.itemNbt(slotOf(item, "GetNbtTable"), true)
+end
 -- SetNbt(item, nbt): replaces the item in that slot (text or table, like GetNbt gives). Creative mode only.
 -- Returns true, or false and why. Example: change the name with components = {["minecraft:custom_name"] = "Hi"}.
 Services.ItemService.SetNbt = function(item, nbt, extra)
@@ -4430,9 +5796,9 @@ Services.ItemService.SetNbt = function(item, nbt, extra)
   return native.itemSetNbt(slotOf(item, "SetNbt"), nbt)
 end
 -- ToSnbt(table): a table as SNBT text. IsValidNbt(text): true when it is a valid item (id, count), else false, error.
-Services.ItemService.ToSnbt = function(t) if t == IS then t = nil end return toSnbt(t) end
-Services.ItemService.IsValidNbt = function(text)
-  if text == IS then text = nil end
+Services.ItemService.ToSnbt = function(t, extra) if t == IS then t = extra end return toSnbt(t) end
+Services.ItemService.IsValidNbt = function(text, extra)
+  if text == IS then text = extra end
   if type(text) == "table" then text = toSnbt(text) end
   local ok, a, b = pcall(native.nbtCheck, tostring(text))
   if ok then return true, a, b end
@@ -4624,15 +5990,15 @@ I.extend(Services.InventoryService, {
   GetFreeSlots = function()
     local out = {}
     for _, it in ipairs(allItems()) do if it.Slot <= 36 and it.Empty then out[#out + 1] = it.Slot end end
-    return out
+    return list(out)
   end,
   GetFreeSlotCount = function() return #Services.InventoryService.GetFreeSlots() end,
   -- IsFull(): no empty slot in the hotbar and backpack.
-  IsFull = function() return #Services.InventoryService.GetFreeSlots() == 0 end,
+  IsFull = function() return native.inGame() and #Services.InventoryService.GetFreeSlots() == 0 end,
   -- GetHotbar(): items of slots 1-9 (empty slots are items with Empty = true).
-  GetHotbar = function() local all, out = allItems(), {} for i = 1, 9 do out[i] = all[i] end return out end,
+  GetHotbar = function() local all, out = allItems(), {} for i = 1, 9 do out[i] = all[i] end return list(out) end,
   -- GetBackpack(): items of slots 10-36.
-  GetBackpack = function() local all, out = allItems(), {} for i = 10, 36 do out[#out + 1] = all[i] end return out end,
+  GetBackpack = function() local all, out = allItems(), {} for i = 10, 36 do out[#out + 1] = all[i] end return list(out) end,
   -- GetArmor(): {Head, Chest, Legs, Feet}; a missing piece is nil.
   GetArmor = function()
     local all = allItems()
@@ -4641,7 +6007,7 @@ I.extend(Services.InventoryService, {
   end,
   GetOffhand = function() local it = allItems()[41] if it and not it.Empty then return it end end,
   -- FindAll(q): every stack that matches (same queries as ItemService.FindItem).
-  FindAll = function(q) local out = {} for _, it in ipairs(allItems()) do if matches(it, q) then out[#out + 1] = it end end return out end,
+  FindAll = function(q) local out = {} for _, it in ipairs(allItems()) do if matches(it, q) then out[#out + 1] = it end end return list(out) end,
   -- GetSummary(): {[Key] = {Id, Name, Count}} with every kind of item you carry and its total count.
   GetSummary = function()
     local out = {}
@@ -4664,39 +6030,57 @@ I.extend(Services.InventoryService, {
 -- item:IsDamageable(), item:IsLowDurability(percent?) (default 10 %).
 ItemMT.__index.IsDamageable = function(it) return (it.MaxDurability or 0) > 0 and not it.Unbreakable end
 ItemMT.__index.GetDurability = function(it)
-  if not ItemMT.__index.IsDamageable(it) then return nil end
+  if not it:IsDamageable() then return nil end
   local left = it.Durability or it.MaxDurability
   return left, it.MaxDurability, left * 100 / it.MaxDurability
 end
 ItemMT.__index.IsLowDurability = function(it, percent)
-  local _, _, p = ItemMT.__index.GetDurability(it)
+  local _, _, p = it:GetDurability()
   return p ~= nil and p <= (percent or 10)
 end
 -- ItemService.GetDurability(slot?): left, max, percent of the item in a slot (the held item when nil).
-Services.ItemService.GetDurability = function(slot)
-  local it = slot == nil and Services.ItemService.GetHeldItem() or Services.ItemService.GetItem(slot)
+Services.ItemService.GetDurability = function(slot, extra)
+  if slot == Services.ItemService then slot = extra end
+  local it
+  if slot == nil then it = ItemService.GetHeldItem() else it = ItemService.GetItem(slot) end
   if not it or it.Empty then return nil end
   return it:GetDurability()
 end
 -- InventoryService.GetDamagedItems(percent?): every item at or under percent durability (default 100 = any wear),
 -- the most worn first. Armor and the offhand count too.
-Services.InventoryService.GetDamagedItems = function(percent)
+Services.InventoryService.GetDamagedItems = function(percent, extra)
+  if percent == Services.InventoryService then percent = extra end
   local out = {}
   for _, it in ipairs(allItems()) do
     local left, max, p = it:GetDurability()
     if p and left < max and p <= (percent or 100) then out[#out + 1] = it end
   end
-  table.sort(out, function(a, b) return a.DurabilityPercent < b.DurabilityPercent end)
-  return out
+  table.sort(out, function(a, b) return a.Durability / a.MaxDurability < b.Durability / b.MaxDurability end)
+  return list(out)
 end
-ItemMT.__index.Drop = function(it, all) return Services.InventoryService.Drop(it.Slot, all) end
+-- Drop(all?) throws one item or the whole stack from its slot. Returns whether the click was sent.
+ItemMT.__index.Drop = function(it, all)
+  local slot = it.Slot
+  check(not it.MenuId or (native.inGame() and it._session == I.session and it.MenuId == native.containerInfo().id),
+    "Item.Drop: the menu changed")
+  if it.PlayerSlot == nil then
+    slot = InventoryService.GetContainerSlot(slot)
+    check(slot, "Item.Drop: this player slot is not shown in the open window")
+  end
+  return InventoryService.Drop(slot, all)
+end
 ItemMT.__index.Equip = function(it, hotbar) return Services.InventoryService.EquipItem(it, hotbar) end
-ItemMT.__index.MoveTo = function(it, slot, count) return Services.InventoryService.MoveItem(it.Slot, slot, count) end
+ItemMT.__index.MoveTo = function(it, slot, count) return Services.InventoryService.MoveItem(it, slot, count) end
 ItemMT.__index.CountAll = function(it) return Services.ItemService.CountItem(it) end
 ItemMT.__index.IsArmor = function(it) return it.EquipSlot ~= nil and it.EquipSlot ~= "MainHand" and it.EquipSlot ~= "OffHand" end
 ItemMT.__index.IsFood = function(it) return it.Food ~= nil end
 ItemMT.__index.IsTool = function(it) return it.ToolType ~= nil and it.ToolType ~= "none" end
 ItemMT.__index.IsWeapon = function(it) return it.Kind == "sword" or it.Kind == "bow" or it.Kind == "crossbow" or it.Kind == "trident" or it.Kind == "mace" or (it.AttackDamage or 0) > 1 end
+do
+  local methods = ItemMT.__index
+  ItemMT.__index = function(it, key) return bound(it, methods[key]) end
+end
+
 
 -- block:GetNeighbor(face) with face "up", "down", "north", "south", "east", "west" (or Enum.NormalId), block:GetNeighbors(),
 -- block:Above(), block:Below().
@@ -4734,4 +6118,1737 @@ function Entity:IsLookingAt(target, maxAngle)
   local dot = dir.X * look.X + dir.Y * look.Y + dir.Z * look.Z
   return math.deg(math.acos(math.max(-1, math.min(1, dot)))) <= (maxAngle or 15)
 end
+end)()
+
+-- ModelService objects are local to this script. The native owner also releases them on Clear.
+;(function()
+local Model, Attachment = {}, {}
+Model.__index = function(self, key) return bound(self, Model[key]) end
+Attachment.__index = function(self, key) return bound(self, Attachment[key]) end
+
+-- Validate a finite component against the native range and return it unchanged.
+local function component(v, name, lo, hi)
+  check(type(v) == "number" and v >= lo and v <= hi,
+    "ModelService: " .. name .. " must be a finite number from " .. lo .. " to " .. hi)
+  return v
+end
+
+-- Convert an options table to native fields. Missing fields keep the native defaults or previous values.
+local function options(opts)
+  check(type(opts) == "table", "ModelService: expected an options table")
+  local out = {}
+  for key, v in pairs(opts) do
+    if key == "Offset" or key == "Rotation" then
+      check(I.isVector3(v), "ModelService: " .. key .. " must be a Vector3")
+      local prefix = key == "Offset" and "o" or "r"
+      local limit = key == "Offset" and 1024 or 1e9
+      out[prefix .. "x"] = component(v.X, key .. ".X", -limit, limit)
+      out[prefix .. "y"] = component(v.Y, key .. ".Y", -limit, limit)
+      out[prefix .. "z"] = component(v.Z, key .. ".Z", -limit, limit)
+    elseif key == "Scale" then
+      out.scale = component(v, key, 0.000001, 1024)
+    elseif key == "Color" then
+      check(getmetatable(v) == Color3, "ModelService: Color must be a Color3")
+      out.r = component(v.R, "Color.R", 0, 1)
+      out.g = component(v.G, "Color.G", 0, 1)
+      out.b = component(v.B, "Color.B", 0, 1)
+    elseif key == "Transparency" then
+      out.a = 1 - component(v, key, 0, 1)
+    elseif key == "FitEquipment" or key == "HideWhenSleeping" or key == "HideInFirstPerson" then
+      check(type(v) == "boolean", "ModelService: " .. key .. " must be a boolean")
+      out[key:sub(1, 1):lower() .. key:sub(2)] = v
+    else
+      rawerror("ModelService: unknown option '" .. tostring(key) .. "'", 3)
+    end
+  end
+  return out
+end
+
+-- @field Model.Name (string): the name of the loaded model.
+-- @field Model.VertexCount (number): number of vertices in the mesh.
+-- @field Model.TriangleCount (number): number of triangles in the mesh.
+-- @field Model.Size (Vector3): width, height and depth before scaling or rotation.
+-- @field Model.BoundsMin (Vector3): minimum coordinates of the loaded triangles in model space.
+-- @field Model.BoundsMax (Vector3): maximum coordinates of the loaded triangles in model space.
+-- AttachTo(entity, part, opts?) returns a local Attachment. Use Services.Players.LocalPlayer or another entity
+-- and Enum.BodyPart.Head, Body, RightHand, LeftHand, RightLeg, LeftLeg or Back. Options are Offset (Vector3 in
+-- blocks), Rotation (Vector3 in degrees), Scale (0.000001 to 1024), Color (Color3), Transparency (0-1) and HideInFirstPerson (default true).
+-- FitEquipment adds room for worn gear. HideWhenSleeping hides the model during sleep. Both default to false.
+-- The living target must support render layers. The attachment follows its UUID across respawns and portals.
+-- Positive Y is up, positive Z is forward. Each Offset component must be between -1024 and 1024 blocks.
+function Model:AttachTo(entity, part, opts)
+  check(self._id, "Model.AttachTo: model has been unloaded")
+  check(native.inGame(), "Model.AttachTo: join a world first")
+  local id = type(entity) == "table" and entity.Id or entity
+  check(type(id) == "number" and id % 1 == 0 and id >= -2147483648 and id <= 2147483647, "Model.AttachTo: expected an entity, e.g. Services.Players.LocalPlayer")
+  if I.isEnumItem(part) and part.EnumType == "BodyPart" then part = part.Value end
+  check(type(part) == "string" and Enum.BodyPart:FromValue(part),
+    "Model.AttachTo: expected Enum.BodyPart.Head, Body, RightHand, LeftHand, RightLeg, LeftLeg or Back")
+  local values = options(opts == nil and {} or opts)
+  local handle = native.modelAttach(self._id, id, part, values)
+  local attachment = setmetatable({ _handle = handle, _model = self }, Attachment)
+  self._attachments[attachment] = true
+  return attachment
+end
+
+-- Return a native animation function for a live model, or report a missing capability on older builds.
+local function animation(model, key)
+  check(model._id, "Model: this model has been unloaded")
+  check(native[key], "Model: this mod build has no GLB animation support")
+  return native[key]
+end
+
+do
+  local endings = {}
+  connect("modelanimationend", function(id, clip)
+    local signal = endings[id]
+    if signal then signal:Fire(clip) end
+  end)
+
+  -- GetAnimationProgress() returns Name, Time and Duration in seconds, Progress (0 to 1),
+  -- Loop, Speed, Playing and Finished. Returns nil in the rest pose, including after StopAnimation().
+  function Model:GetAnimationProgress()
+    return animation(self, "modelAnimationProgress")(self._id)
+  end
+
+  -- GetAnimationEndedSignal() returns a Signal that fires with the clip name on natural completion.
+  -- Connect before PlayAnimation. Pausing and stopping do not fire it. Loops only end for zero-duration clips.
+  -- Wait returns no values on stop, death or world change. Unload disconnects the signal.
+  function Model:GetAnimationEndedSignal()
+    local listen = animation(self, "modelAnimationListen")
+    if self._ended then return self._ended end
+    local id, signal = self._id, Signal.new()
+    signal._animationVersion = 0
+    signal.onActive = function()
+      check(self._id, "Model: this model has been unloaded")
+      listen(id, true)
+      endings[id] = signal
+    end
+    signal.onIdle = function()
+      if endings[id] == signal then
+        endings[id] = nil
+        if self._id then listen(id, false) end
+      end
+    end
+    self._ended = signal
+    return signal
+  end
+end
+
+-- GetAnimations() returns a list of {Name, Duration} clips in seconds, empty for a static model.
+function Model:GetAnimations()
+  return list(animation(self, "modelAnimations")(self._id))
+end
+
+-- PlayAnimation(name, loop?, speed?) restarts a GLB clip on every attachment of this model. Returns nothing.
+-- Loop defaults to true. Speed defaults to 1, with 0 for pause and 16 for the maximum speed.
+function Model:PlayAnimation(name, loop, speed)
+  check(type(name) == "string" and name ~= "", "Model.PlayAnimation: expected a clip name from GetAnimations()")
+  check(loop == nil or type(loop) == "boolean", "Model.PlayAnimation: loop must be a boolean")
+  if speed ~= nil then component(speed, "animation speed", 0, 16) end
+  animation(self, "modelPlay")(self._id, name, loop, speed)
+end
+
+-- SetAnimationSpeed(speed) changes playback without restarting the current clip. Use 0 to pause or 1 to resume.
+-- Accepts 0 to 16. Returns nothing.
+function Model:SetAnimationSpeed(speed)
+  component(speed, "animation speed", 0, 16)
+  animation(self, "modelSpeed")(self._id, speed)
+end
+
+-- StopAnimation() restores the rest pose on every attachment of this model. Returns nothing.
+function Model:StopAnimation()
+  animation(self, "modelStop")(self._id)
+  if self._ended then self._ended._animationVersion = self._ended._animationVersion + 1 end
+end
+
+-- Set(opts) updates only the supplied AttachTo options. Returns nothing.
+function Attachment:Set(opts)
+  check(self._handle, "Attachment.Set: attachment has been removed")
+  native.modelUpdate(self._handle, options(opts))
+end
+
+-- Remove() detaches this instance. Safe to repeat. Returns nothing.
+function Attachment:Remove()
+  if not self._handle then return end
+  native.modelDetach(self._handle)
+  self._model._attachments[self] = nil
+  self._handle, self._model = nil, nil
+end
+
+-- Unload() removes all attachments and releases the model. Safe to repeat. Returns nothing.
+function Model:Unload()
+  if not self._id then return end
+  for attachment in pairs(self._attachments) do attachment:Remove() end
+  if self._ended then self._ended:DisconnectAll() end
+  native.modelUnload(self._id)
+  self._id = nil
+end
+
+-- Validate a workspace-relative OBJ or GLB path and return it with forward slashes.
+local function modelPath(path)
+  check(type(path) == "string" and path ~= "", "ModelService.Load: expected a path like models/hat.glb")
+  path = path:gsub("\\", "/")
+  check(not path:find("^/") and not path:find("[:%c]") and not ("/" .. path .. "/"):find("/../", 1, true),
+    "ModelService.Load: use a relative path inside scripts/workspace")
+  local lower = path:lower()
+  check(lower:match("%.obj$") or lower:match("%.glb$"), "ModelService.Load: expected an .obj or .glb file")
+  return path
+end
+
+-- Wrap a completed import. Native ownership keeps live attachments, not unused meshes, alive.
+local function wrapModel(data)
+  local low = Vector3.new(data.minX, data.minY, data.minZ)
+  local high = Vector3.new(data.maxX, data.maxY, data.maxZ)
+  return setmetatable({
+    Name = data.name, VertexCount = data.vertices, TriangleCount = data.triangles,
+    Size = high - low, BoundsMin = low, BoundsMax = high, _id = data.id, _attachments = {},
+  }, Model)
+end
+
+-- ModelService loads client-only 3D models from scripts/workspace. Clear releases imports and attachments.
+service("ModelService", {
+  -- Load(path) returns a Model from a relative .obj (optional .mtl and PNG) or .glb path, e.g. "models/hat.glb".
+  -- Invalid files raise a Lua error. Use pcall(Services.ModelService.Load, path) to display it in a UI.
+  Load = function(path)
+    local file = modelPath(path)
+    check(native.modelLoad, "ModelService.Load: this mod build has no native 3D model support")
+    return wrapModel(native.modelLoad(file))
+  end,
+  -- LoadAsync(path) returns a Model or raises the import error. File parsing runs in the background.
+  -- Call from a script, spawn or a signal callback. Yields while pending. Older builds fall back to Load.
+  -- Waits at most 1200 ticks. A load started in a world discards its result after death or world change.
+  -- Menu imports can finish after joining.
+  LoadAsync = function(path)
+    if not (native.modelLoadAsync and native.modelLoadPoll) then return Services.ModelService.Load(path) end
+    check(coroutine.running(), "ModelService.LoadAsync: use spawn outside a synchronous hook")
+    local file = modelPath(path)
+    local current = native.inGame() and I.actionGuard(false)
+    local job = native.modelLoadAsync(file)
+    local deadline, stale = ticks() + 1200, false
+    while true do
+      local data = native.modelLoadPoll(job)
+      if data then
+        if not stale then return wrapModel(data) end
+        native.modelUnload(data.id)
+        rawerror("ModelService.LoadAsync: player or world changed during import", 2)
+      end
+      -- Java expires unpolled jobs. Never keep a stalled worker alive by polling forever.
+      if ticks() >= deadline then rawerror("ModelService.LoadAsync: import timed out", 2) end
+      waitTicks(1)
+      if current and not stale then stale = not current() end
+    end
+  end,
+})
+end)()
+
+-- Native world queries read only client data. No query should load a missing chunk.
+;(function()
+-- Require a native capability on first use, keeping unrelated scripts usable on older builds.
+local function query(key)
+  check(native[key], "World queries require a newer mod build (missing " .. key .. ")")
+  return native[key]
+end
+
+-- Validate a finite coordinate and return it without rounding.
+local function coordinate(n, caller)
+  check(type(n) == "number" and n > -math.huge and n < math.huge, caller .. ": expected finite coordinates")
+  return n
+end
+
+-- Read XYZ from a vector or positioned object. Floor only block coordinates, including negatives.
+local function position(pos, caller, block)
+  local x, y, z = xyz(pos, nil, nil, caller)
+  coordinate(x, caller)
+  coordinate(y, caller)
+  coordinate(z, caller)
+  if block then return floor(x), floor(y), floor(z) end
+  return x, y, z
+end
+
+-- Return a validated, case-insensitive choice in its canonical form.
+local function choice(value, values, field)
+  if value == nil then return values[1] end
+  if type(value) == "string" then
+    for _, name in ipairs(values) do if name:lower() == value:lower() then return name end end
+  end
+  rawerror(field .. ": expected " .. table.concat(values, ", "), 3)
+end
+
+-- Return an options table or reject unknown fields before an interaction is sent.
+local function settings(opts, allowed, caller)
+  if opts == nil then return {} end
+  check(type(opts) == "table", caller .. ": expected an options table")
+  for k in pairs(opts) do check(allowed[k], caller .. ": unknown option " .. tostring(k)) end
+  return opts
+end
+
+-- Add world-space Vector3 corners to a list of boxes, preserving missing-terrain errors.
+local function boxes(result, reason)
+  if not result then return nil, reason end
+  for _, b in ipairs(result) do
+    b.Min = Vector3.new(b.MinX, b.MinY, b.MinZ)
+    b.Max = Vector3.new(b.MaxX, b.MaxY, b.MaxZ)
+  end
+  return list(result)
+end
+
+-- Return the six coordinates of a finite, non-empty box within the native size limit.
+local function bounds(lo, hi, caller)
+  local x, y, z = position(lo, caller .. " min")
+  local a, b, c = position(hi, caller .. " max")
+  check(a > x and b > y and c > z and a - x <= 8 and b - y <= 8 and c - z <= 8,
+    caller .. ": each side must be greater than zero and at most 8 blocks")
+  return x, y, z, a, b, c
+end
+
+I.extend(Services.WorldService, {
+  -- IsChunkLoaded(x, z) returns true if the column at these block coordinates is loaded, false outside a world.
+  IsChunkLoaded = function(x, z)
+    x, z = coordinate(x, "IsChunkLoaded"), coordinate(z, "IsChunkLoaded")
+    return native.inGame() and query("worldChunkLoaded")(floor(x), floor(z)) or false
+  end,
+  -- GetColumn(x, z) takes block coordinates. Returns ChunkX, ChunkZ and available SurfaceY, MotionY,
+  -- MotionNoLeavesY (highest matching block, inclusive), or nil if the column is not loaded.
+  GetColumn = function(x, z)
+    x, z = coordinate(x, "GetColumn"), coordinate(z, "GetColumn")
+    if not native.inGame() then return nil end
+    return query("worldColumn")(floor(x), floor(z))
+  end,
+  -- GetBounds() returns inclusive MinY and MaxY, SeaLevel, dimension properties and Border, or nil outside a world.
+  GetBounds = function()
+    if not native.inGame() then return nil end
+    return query("worldBounds")()
+  end,
+  -- GetBlockCollisions(min, max) returns overlapping block boxes with Vector3 Min and Max, or nil and a reason.
+  -- Each side may span up to 8 blocks. An empty list means no collision. Missing terrain returns nil, "unloaded".
+  GetBlockCollisions = function(min, max)
+    local x, y, z, a, b, c = bounds(min, max, "GetBlockCollisions")
+    if not native.inGame() then return nil, "no_world" end
+    return boxes(query("worldCollisions")(x, y, z, a, b, c))
+  end,
+  -- ClipAxis(min, max, axis, distance) returns signed travel allowed by blocks along X, Y or Z, or nil and a reason.
+  -- Use a box up to 8 blocks per side and a distance from -16 to 16. The player does not move.
+  ClipAxis = function(min, max, axis, distance)
+    local x, y, z, a, b, c = bounds(min, max, "ClipAxis")
+    check(axis ~= nil, "ClipAxis: expected X, Y or Z")
+    axis = choice(axis, { "X", "Y", "Z" }, "ClipAxis axis")
+    check(type(distance) == "number" and distance >= -16 and distance <= 16, "ClipAxis: expected a distance from -16 to 16")
+    if not native.inGame() then return nil, "no_world" end
+    return query("worldClipAxis")(x, y, z, a, b, c, axis, distance)
+  end,
+  -- Trace(origin, direction, options?) returns a hit with Kind (Block, Fluid, Entity or Unloaded), Position,
+  -- Distance and optional Face and BlockPosition, or nil and "miss" or "no_world". Direction length sets range (0, 256].
+  -- Shape = Outline/Collision/Visual, Fluid = None/Source/Any/Water, Entities = Pickable/None/Living/All. First is default.
+  Trace = function(origin, direction, options)
+    local x, y, z = position(origin, "Trace origin")
+    local dx, dy, dz = position(direction, "Trace direction")
+    local length2 = dx * dx + dy * dy + dz * dz
+    check(length2 > 0 and length2 <= 256 * 256, "Trace: direction length must be greater than zero and at most 256")
+    local opts = settings(options, { Shape = true, Fluid = true, Entities = true }, "Trace")
+    local shape = choice(opts.Shape, { "Outline", "Collision", "Visual" }, "Trace Shape")
+    local fluid = choice(opts.Fluid, { "None", "Source", "Any", "Water" }, "Trace Fluid")
+    local entities = choice(opts.Entities, { "Pickable", "None", "Living", "All" }, "Trace Entities")
+    if not native.inGame() then return nil, "no_world" end
+    local hit, reason = query("worldTrace")(x, y, z, dx, dy, dz, shape, fluid, entities)
+    if not hit then return nil, reason end
+    hit.Position = Vector3.new(hit.X, hit.Y, hit.Z)
+    if hit.BlockX then hit.BlockPosition = Vector3.new(hit.BlockX, hit.BlockY, hit.BlockZ) end
+    return hit
+  end,
+})
+
+local watches = {}
+connect("blockwatch", function(id, before, after)
+  local signal = watches[id]
+  if signal then signal:Fire(before, after) end
+end)
+
+I.extend(Services.Blocks, {
+  -- GetBoxes(pos, kind?) returns world-space boxes with Vector3 Min and Max, or nil if unloaded.
+  -- Choose Collision (default), Outline, Support, Visual, Interaction or Fluid. Empty lists mean no shape.
+  GetBoxes = function(pos, kind)
+    local x, y, z = position(pos, "GetBoxes", true)
+    kind = choice(kind, { "Collision", "Outline", "Support", "Visual", "Interaction", "Fluid" }, "GetBoxes kind")
+    if not native.inGame() then return nil end
+    return boxes(query("blockBoxes")(x, y, z, kind))
+  end,
+  -- GetFluid(pos) returns Id, Empty, Source, Amount, Height and optional Flow (Vector3), or nil if unloaded.
+  GetFluid = function(pos)
+    local x, y, z = position(pos, "GetFluid", true)
+    if not native.inGame() then return nil end
+    local fluid = query("blockFluid")(x, y, z)
+    if fluid and fluid.FlowX then fluid.Flow = Vector3.new(fluid.FlowX, fluid.FlowY, fluid.FlowZ) end
+    return fluid
+  end,
+  -- GetSignals(pos) returns Signal and Direct power by side (up, down, north, south, east, west), or nil if unloaded.
+  GetSignals = function(pos)
+    local x, y, z = position(pos, "GetSignals", true)
+    if not native.inGame() then return nil end
+    return query("blockSignals")(x, y, z)
+  end,
+  -- WatchBlock(pos, callback) returns a connection. Receives callback(before, after) on native state changes each tick.
+  -- Snapshots have Id and State, or are nil for unknown terrain. Tracks the current dimension. Up to 64 per script.
+  -- Use GetBlockChangedSignal for sign text and redstone power. Call connection:Disconnect() to release this watch.
+  WatchBlock = function(pos, callback)
+    check(type(callback) == "function", "WatchBlock: expected a callback")
+    local x, y, z = position(pos, "WatchBlock", true)
+    local unwatch = query("blockUnwatch")
+    local id = query("blockWatch")(x, y, z)
+    check(id, "WatchBlock: the native watch could not be created")
+    local signal = Signal.new()
+    watches[id] = signal
+    signal.onIdle = function()
+      watches[id] = nil
+      unwatch(id)
+    end
+    return signal:Connect(callback)
+  end,
+  -- InteractAt(pos, face, point, options?) uses a block at a local Vector3 point (0-1 per axis).
+  -- Face is up/down/north/south/east/west. Offhand and Swing are optional booleans. Returns consumed, result.
+  -- This sends a game interaction. The server decides the outcome.
+  InteractAt = function(pos, face, point, options)
+    local x, y, z = position(pos, "InteractAt", true)
+    local a, b, c = position(point, "InteractAt point")
+    check(a >= 0 and a <= 1 and b >= 0 and b <= 1 and c >= 0 and c <= 1, "InteractAt: hit coordinates must be from 0 to 1")
+    if I.isEnumItem(face) then face = face.Name end
+    check(face ~= nil, "InteractAt: expected a face")
+    face = choice(face, { "up", "down", "north", "south", "east", "west" }, "InteractAt face")
+    local opts = settings(options, { Offhand = true, Swing = true }, "InteractAt")
+    check(opts.Offhand == nil or type(opts.Offhand) == "boolean", "InteractAt: Offhand must be a boolean")
+    check(opts.Swing == nil or type(opts.Swing) == "boolean", "InteractAt: Swing must be a boolean")
+    if not native.inGame() then return false, "no_world" end
+    return query("blockInteractAt")(x, y, z, face, a, b, c, opts.Offhand, opts.Swing)
+  end,
+})
+
+-- Return an integer entity ID without treating zero as missing.
+local function entityId(entity, caller)
+  local id = type(entity) == "table" and entity.Id or entity
+  check(type(id) == "number" and id % 1 == 0 and id >= -2147483648 and id <= 2147483647,
+    caller .. ": expected an entity or its numeric ID")
+  return id
+end
+
+I.extend(Services.EntityService, {
+  -- GetEntityByUUID(uuid) returns a fresh Entity for this UUID in the current level, or nil if it is out of range.
+  GetEntityByUUID = function(uuid)
+    check(type(uuid) == "string" and uuid ~= "", "GetEntityByUUID: expected a UUID string")
+    if not native.inGame() then return nil end
+    return makeEntity(query("entityByUUID")(uuid))
+  end,
+  -- GetDetails(entity) takes an Entity or numeric ID and returns Id, UUID, Variants, pose, air, freezing, owners and equipment, or nil.
+  GetDetails = function(entity)
+    if not native.inGame() then return nil end
+    local id = entityId(entity, "GetDetails")
+    local data = query("entityDetails")(id)
+    if data then data.Id = id end
+    return data
+  end,
+  -- GetAttributes(entity) takes an Entity or ID. Returns synchronized attributes by ID with Base, Value and Modifiers,
+  -- or nil for missing or non-living entities.
+  GetAttributes = function(entity)
+    if not native.inGame() then return nil end
+    local id = entityId(entity, "GetAttributes")
+    return query("entityAttributes")(id)
+  end,
+})
+
+-- Compare the nested value tables produced by native snapshots, including removed keys and false values.
+local function same(a, b)
+  if a == b then return true end
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
+end
+
+-- Read only while subscribed. The first sample of a session is silent. Nil is a valid sample.
+local function observe(signal, interval, read, includeMenus)
+  I.poll({ signal }, interval, function()
+    local session, previous
+    return function()
+      if not includeMenus and not native.inGame() then session, previous = nil, nil return end
+      local current = read()
+      if session == I.session and not same(previous, current) then
+        signal:Fire(previous, type(current) == "table" and table.deepclone(current) or current)
+      end
+      previous, session = current, I.session
+    end
+  end, true)
+end
+
+-- Page through live client data without retaining iterators or forcing a full snapshot.
+local function page(key, caller, offset, limit, maxLimit, ...)
+  offset = offset == nil and 0 or offset
+  limit = limit == nil and math.min(256, maxLimit) or limit
+  check(type(offset) == "number" and offset % 1 == 0 and offset >= 0 and offset < 65536,
+    caller .. ": expected an offset from 0 to 65535")
+  check(type(limit) == "number" and limit % 1 == 0 and limit >= 1 and limit <= maxLimit,
+    caller .. ": expected a limit from 1 to " .. maxLimit)
+  -- Keep the page and continuation positions explicit for mPy tuple assignment.
+  if not native.inGame() then return nil, nil end
+  local rows, nextOffset, reason = query(key)(offset, limit, ...)
+  if rows == nil then return nil, nextOffset end
+  return list(rows), nextOffset, reason
+end
+
+I.extend(Services.InventoryService, {
+  -- GetMenuState(menuId?) returns MenuId, StateId, Carried and up to 512 one-based Slots, or nil outside a world.
+  -- Each slot has Slot, Active, CanTake, MaxCount and stack fields Empty, Id, Count, Damage, ComponentHash.
+  -- PlayerSlot is a boolean as in GetContainerItems(). PlayerSlotIndex is 1-41 when applicable.
+  -- CanPlaceCarried and CarriedLimit require a cursor stack.
+  -- A mismatched ID or a local ghost menu returns nil and "menu_changed" or "ghost".
+  GetMenuState = function(menuId)
+    check(menuId == nil or (type(menuId) == "number" and menuId % 1 == 0 and menuId >= 0 and menuId <= 2147483647),
+      "GetMenuState: expected a non-negative menu ID")
+    if not native.inGame() then return nil end
+    local state, reason = query("menuState")(menuId, false)
+    if not state then return nil, reason end
+    for _, row in ipairs(state.Slots) do
+      row.PlayerSlotIndex, row.PlayerSlot = row.PlayerSlot, row.PlayerSlot ~= nil
+    end
+    return state
+  end,
+})
+I.extend(Services.EntityService, {
+  -- GetEntityIndex(offset?, limit?) returns a page of loaded entities {Id, UUID, Type} and nextOffset, or nil outside a world.
+  -- Start at 0. Limit defaults to 256, maximum 1024. A nil nextOffset ends the live scan (third result "scan_limit" at 65536).
+  -- Entries may move between pages. Use UUID for identity and EntityChanged for arrivals and departures.
+  GetEntityIndex = function(offset, limit)
+    return page("entityIndex", "GetEntityIndex", offset, limit, 1024)
+  end,
+})
+I.extend(Services.WorldService, {
+  -- GetLoadedChunks(offset?, limit?) returns a page of {ChunkX, ChunkZ} and nextOffset without loading terrain, or nil outside a world.
+  -- Start at 0, stop at nil. Limit defaults to 256, maximum 1024. Use ChunkChanged for subsequent loads and unloads.
+  -- Scans only the client cache (up to 65536 positions).
+  GetLoadedChunks = function(offset, limit)
+    return page("loadedChunks", "GetLoadedChunks", offset, limit, 1024)
+  end,
+  -- GetChunkSections(chunkX, chunkZ) takes integer chunk coordinates from GetLoadedChunks, not block coordinates.
+  -- Returns up to 256 sections from bottom to top. Each has SectionY, inclusive MinY and MaxY, OnlyAir, HasFluid,
+  -- RandomBlockTicks, RandomFluidTicks and sorted Biomes IDs. Tick flags describe eligible content, not actual updates.
+  -- Returns nil with "no_world", "unloaded" or "section_limit". Never loads terrain.
+  GetChunkSections = function(chunkX, chunkZ)
+    for _, v in ipairs({chunkX or false, chunkZ or false}) do
+      check(type(v) == "number" and v % 1 == 0 and v >= -1875000 and v < 1875000,
+        "GetChunkSections: expected two integer chunk coordinates from -1875000 to 1874999")
+    end
+    if not native.inGame() then return nil, "no_world" end
+    local rows, reason = query("chunkSections")(chunkX, chunkZ)
+    if not rows then return nil, reason end
+    for _, row in ipairs(rows) do row.Biomes = list(row.Biomes) end
+    return list(rows), nil
+  end,
+  -- GetEntityCollisions(min, max, mover?) returns up to 128 entity boxes that can block the mover (default local player).
+  -- Each row has Id, UUID, Type and world-space Vector3 Min and Max. Each query side must span more than 0 and at most
+  -- 8 blocks. Pushable mobs need not block movement. Returns nil with "no_world", "unloaded", "unavailable" for a
+  -- missing mover or "collision_limit". No terrain is loaded.
+  GetEntityCollisions = function(min, max, mover)
+    local x, y, z, a, b, c = bounds(min, max, "GetEntityCollisions")
+    if mover ~= nil then mover = entityId(mover, "GetEntityCollisions") end
+    if not native.inGame() then return nil, "no_world" end
+    local hits, reason = query("entityCollisions")(x, y, z, a, b, c, mover)
+    return boxes(hits), reason
+  end,
+  -- GetSimulationDistance() returns the server simulation distance in chunks, or nil outside a world.
+  GetSimulationDistance = function()
+    if not native.inGame() then return nil end
+    return query("simulationDistance")()
+  end,
+})
+I.extend(Services.ItemService, {
+  -- GetUseState() returns Hand ("Main" or "Off"), RemainingTicks and CooldownGroup for the item in use.
+  -- When idle only RemainingTicks = 0 is present. Returns nil outside a world.
+  GetUseState = function()
+    if not native.inGame() then return nil end
+    return query("useState")()
+  end,
+})
+I.extend(Services.Players, {
+  -- GetOnlinePlayers(offset?, limit?) returns client-known profiles and nextOffset, including players outside entity range.
+  -- Entries have UUID, Name, Listed, Gamemode, Ping and Order. Start at 0, stop at nil. Limit defaults to 256, maximum 1024.
+  -- Returns nil outside a world. Third result "scan_limit" indicates a capped scan at 65536 entries.
+  GetOnlinePlayers = function(offset, limit)
+    return page("onlinePlayers", "GetOnlinePlayers", offset, limit, 1024)
+  end,
+})
+local menuState, useState, simulation, roster = Signal.new(), Signal.new(), Signal.new(), Signal.new()
+observe(menuState, 1, function() return query("menuState")(nil, true) end)
+observe(useState, 1, function() return query("useState")() end)
+observe(simulation, 20, Services.WorldService.GetSimulationDistance)
+observe(roster, 20, function() return query("rosterRevision")() end)
+-- OnMenuStateChanged(before, after) compares MenuId, StateId and Carried each tick without fetching Slots.
+Services.InventoryService.OnMenuStateChanged = menuState
+-- OnUseStateChanged(before, after) compares GetUseState() every tick including remaining time.
+Services.ItemService.OnUseStateChanged = useState
+-- OnSimulationDistanceChanged(before, after) compares the server simulation distance every 20 ticks.
+Services.WorldService.OnSimulationDistanceChanged = simulation
+-- OnRosterChanged(before, after) samples membership, listed status and gamemode every 20 ticks.
+-- Snapshots contain Count and Revision, with Truncated beyond 65536 profiles. Ping changes alone are ignored.
+Services.Players.OnRosterChanged = roster
+
+I.extend(Services.CraftingService, {
+  -- GetRecipeBook(offset?, limit?) returns a page of known recipe displays and nextOffset, or nil outside a world.
+  -- Start at 0, stop at nil. Limit defaults to 128, maximum 128. Rows include Id, Type, Category, Highlighted,
+  -- optional Group and the first available Result item ID, Name and Count. Display IDs belong to the current session.
+  -- Third result "scan_limit" marks a capped scan at 65536 entries.
+  GetRecipeBook = function(offset, limit)
+    return page("recipeBook", "GetRecipeBook", offset, limit, 128)
+  end,
+  -- GetRecipeDetails(id) returns a known display with optional Station, Width, Height, Duration (ticks), Experience
+  -- and Ingredients (one list of item ID alternatives per input, not a grid). Missing Ingredients means unavailable.
+  -- Truncated marks more than 32 inputs or 64 alternatives. Returns nil outside a world or nil, "unknown_recipe".
+  GetRecipeDetails = function(id)
+    check(type(id) == "number" and id % 1 == 0 and id >= 0 and id <= 2147483647,
+      "GetRecipeDetails: expected a non-negative display Id from GetRecipeBook")
+    if not native.inGame() then return nil end
+    return query("recipeDetails")(id)
+  end,
+  -- GetRecipeBookState() returns Count, Revision and Settings keyed by book type (Open, Filtering), or nil outside a world.
+  GetRecipeBookState = function()
+    if not native.inGame() then return nil end
+    return I.actionSnapshot(query("recipeBookState")())
+  end,
+})
+local bookChanged = Signal.new()
+observe(bookChanged, 10, function() return query("recipeBookState")() end)
+-- OnRecipeBookChanged(before, after) compares book rebuilds and settings every 10 ticks. Highlight changes alone are ignored.
+Services.CraftingService.OnRecipeBookChanged = bookChanged
+
+local function advancementId(id)
+  check(type(id) == "string" and (id:match("^[a-z0-9._%-]+:[a-z0-9._/%-]+$") or id:match("^[a-z0-9._/%-]+$")),
+    "PlayerService: expected an advancement ID such as minecraft:story/root")
+end
+I.extend(Services.PlayerService, {
+  -- GetAdvancements(offset?, limit?) returns a page of client-known advancements and nextOffset, or nil outside a world.
+  -- Rows contain Id, Done, Progress (0-1) and optional Parent, Title and Hidden. Start at 0, stop at nil. Limit 1-128 (default 128).
+  -- Third result "scan_limit" marks a capped scan at 65536 entries.
+  GetAdvancements = function(offset, limit)
+    return page("advancements", "GetAdvancements", offset, limit, 128)
+  end,
+  -- GetAdvancement(id) adds Description when available, Requirements (all groups, any name per group) and Criteria
+  -- keyed by name with Done and optional ObtainedAt (Unix milliseconds). Truncated marks the 128-entry or 256-character name cap.
+  -- Returns nil outside a world or nil, "unknown_advancement" if the server has not shared this ID.
+  GetAdvancement = function(id)
+    advancementId(id)
+    if not native.inGame() then return nil end
+    return query("advancement")(id, false)
+  end,
+  -- GetAdvancementChangedSignal(id) returns a signal firing (before, after) every 20 ticks on changes to this advancement.
+  -- Snapshots contain Id, Done, Progress and a criterion Revision, or nil for a missing advancement.
+  GetAdvancementChangedSignal = function(id)
+    advancementId(id)
+    local signal = Signal.new()
+    observe(signal, 20, function() return query("advancement")(id, true) end)
+    return signal
+  end,
+})
+
+I.extend(Services.ItemService, {
+  -- GetMapData(slot?) reads a player slot (1-41, default main hand). Returns Id, Scale, Locked, Revision, Colors,
+  -- Palette and Decorations. For x,y from 0 to 127 use Palette[Colors[1 + x + y*128] + 1] for unsigned ARGB.
+  -- Up to 256 decorations have Type, Sprite, signed X and Y in half pixels from center, Rotation (0-15), optional Name.
+  -- Truncated marks extra decorations. Returns nil outside a world or nil with "not_map" or "unavailable".
+  GetMapData = function(slot)
+    if slot ~= nil then slot = I.playerSlot(slot, "GetMapData") end
+    if not native.inGame() then return nil end
+    return query("mapData")(slot, false)
+  end,
+  -- GetMapChangedSignal(slot?) watches a player slot (default main hand) every 10 ticks, only while connected.
+  -- Fires (before, after) with Id, Scale, Locked and Revision for pixels and decorations, or nil for unavailable maps.
+  GetMapChangedSignal = function(slot)
+    if slot ~= nil then slot = I.playerSlot(slot, "GetMapChangedSignal") end
+    local signal = Signal.new()
+    observe(signal, 10, function() return query("mapData")(slot, true) end)
+    return signal
+  end,
+})
+I.extend(Services.ChatService, {
+  -- GetCommandChildren(path?, offset?, limit?) returns child nodes and nextOffset, or nil, "unknown_path".
+  -- Start at "" and append node Names separated by spaces, including argument names instead of values.
+  -- Each node has Name, Kind (Literal or Argument), Executable, Children, optional Redirect ("" for root),
+  -- Examples and optional ArgumentType for arguments. Paths allow 32 nodes. Pages hold 1-128 nodes. Outside a world returns nil.
+  GetCommandChildren = function(path, offset, limit)
+    if path == nil then path = "" end
+    check(type(path) == "string" and #path <= 4096 and not path:find("%c"),
+      "GetCommandChildren: expected a command path without control characters")
+    return page("commandChildren", "GetCommandChildren", offset, limit, 128, (path:gsub("^/", "", 1)))
+  end,
+  -- RequestCommandSuggestions(command, timeoutTicks?) completes a /command without running it. The server may see the input.
+  -- Waits up to 100 ticks (1-100, at most 5 seconds) for Count and Items as in GetCommandSuggestions(), without a selection.
+  -- Returns nil and no_world, chat_open, busy, world_changed, cancelled or timeout when unavailable.
+  RequestCommandSuggestions = function(command, timeoutTicks)
+    check(type(command) == "string" and command:sub(1,1) == "/" and #command <= 1024 and not command:find("%c"),
+      "RequestCommandSuggestions: expected a single /command up to 256 characters")
+    if timeoutTicks == nil then timeoutTicks = 100 end
+    check(type(timeoutTicks) == "number" and timeoutTicks % 1 == 0 and timeoutTicks >= 1 and timeoutTicks <= 100,
+      "RequestCommandSuggestions: expected 1-100 ticks")
+    if not native.inGame() then return nil, "no_world" end
+    local session = I.session
+    local result, reason, ticket = query("commandRequest")(command)
+    for i = 1, timeoutTicks do
+      if reason ~= "pending" then break end
+      waitTicks(1)
+      if session ~= I.session or not native.inGame() then
+        query("commandPoll")(ticket, true)
+        return nil, "world_changed"
+      end
+      result, reason = query("commandPoll")(ticket, false)
+    end
+    if reason == "pending" then
+      query("commandPoll")(ticket, true)
+      return nil, "timeout"
+    end
+    return result, reason
+  end,
+  -- GetCommandSuggestions() reads the visible chat popup without sending requests. Returns nil when hidden or outside a world.
+  -- Count, Selected, FirstVisible and First describe the full list (one-based). Items starts at First and holds up to 128
+  -- suggestions with Text (up to 1024 characters), optional Tooltip (512), Start and End (zero-based UTF-16, end exclusive).
+  -- FirstVisible tracks scrolling. First can differ so Items[Selected - First + 1] includes the selection even
+  -- when it is off screen. Truncated marks extra entries.
+  GetCommandSuggestions = function()
+    if not native.inGame() then return nil end
+    return query("commandSuggestions")(false)
+  end,
+})
+local suggestionsChanged = Signal.new()
+observe(suggestionsChanged, 2, function() return query("commandSuggestions")(true) end)
+-- OnCommandSuggestionsChanged(before, after) compares Count, Selected, FirstVisible and popup Revision every two ticks.
+-- A hidden popup is nil. Read GetCommandSuggestions() for the actual entries.
+Services.ChatService.OnCommandSuggestionsChanged = suggestionsChanged
+
+-- Reject disconnected or stale snapshots before dispatch. Java also checks both object identities on the client thread.
+local function submit(source, key, ...)
+  if not native.inGame() then return false, "no_world" end
+  if rawget(source, "_session") ~= I.session then return false, "world_changed" end
+  local level, menu = rawget(source, "_levelToken"), rawget(source, "_menuToken")
+  if not level or not menu then return false, "missing_context" end
+  return query(key)(level, menu, ...)
+end
+
+I.extend(Services.InventoryService, {
+  -- SetCrafterSlot(station, slot, enabled) enables or disables an empty slot (1-9) in a Crafter from GetStation().
+  -- Returns true for one packet or false with a reason such as menu_changed, world_changed, occupied or unchanged.
+  SetCrafterSlot = function(station, slot, enabled)
+    check(type(station) == "table" and station.Type == "Crafter" and type(station.Disabled) == "table",
+      "SetCrafterSlot: expected a Crafter snapshot from GetStation()")
+    check(type(slot) == "number" and slot % 1 == 0 and slot >= 1 and slot <= 9,
+      "SetCrafterSlot: expected a slot from 1 to 9")
+    check(type(enabled) == "boolean", "SetCrafterSlot: expected enabled to be true or false")
+    return submit(station, "crafterSlot", station.MenuId, slot, enabled, station.Disabled[slot])
+  end,
+  -- GetBundle(slot) reads a one-based menu slot. Returns a bundle with Slot, MenuId, StateId, PlayerSlot (boolean),
+  -- optional PlayerSlotIndex, Items (up to 64 stacks), SelectableCount and Selected (1-based, 0 for none).
+  -- Returns nil outside a world, or nil with not_bundle, invalid_slot or ghost. Truncated marks additional items.
+  GetBundle = function(slot)
+    check(type(slot) == "number" and slot % 1 == 0 and slot >= 1 and slot <= 512,
+      "GetBundle: expected a menu slot from 1 to 512")
+    if not native.inGame() then return nil end
+    local bundle, reason = query("bundleInfo")(slot)
+    if not bundle then return nil, reason end
+    return I.actionSnapshot(bundle)
+  end,
+  -- SelectBundleItem(bundle, index) selects an entry from GetBundle(), 1 to SelectableCount, or 0 to clear.
+  -- Returns true for one packet or false with a reason such as item_changed, state_changed, menu_changed or unchanged.
+  SelectBundleItem = function(bundle, index)
+    check(type(bundle) == "table" and type(bundle.SelectableCount) == "number" and type(bundle.Slot) == "number",
+      "SelectBundleItem: expected a snapshot from GetBundle()")
+    check(type(index) == "number" and index % 1 == 0 and index >= 0 and index <= bundle.SelectableCount,
+      "SelectBundleItem: expected an index from 1 to SelectableCount, or 0 to clear")
+    return submit(bundle, "selectBundle", bundle.MenuId, bundle.StateId, bundle.Slot, index,
+      bundle.ComponentHash, bundle.Selected)
+  end,
+})
+I.extend(Services.CraftingService, {
+  -- SetRecipeBookSettings(state, kind, open, filtering) uses a GetRecipeBookState() snapshot and two booleans.
+  -- Kind is CRAFTING, FURNACE, BLAST_FURNACE or SMOKER. Filtering means only craftable recipes.
+  -- Returns true for one packet or false with a reason such as menu_changed, world_changed, state_changed or unchanged.
+  SetRecipeBookSettings = function(state, kind, open, filtering)
+    check(type(state) == "table" and type(state.Settings) == "table",
+      "SetRecipeBookSettings: expected a snapshot from GetRecipeBookState()")
+    check(type(kind) == "string", "SetRecipeBookSettings: expected a book type such as CRAFTING")
+    kind = kind:upper()
+    local previous = state.Settings[kind]
+    check(previous and (kind == "CRAFTING" or kind == "FURNACE" or kind == "BLAST_FURNACE" or kind == "SMOKER"),
+      "SetRecipeBookSettings: unknown book type")
+    check(type(open) == "boolean" and type(filtering) == "boolean",
+      "SetRecipeBookSettings: expected open and filtering to be booleans")
+    return submit(state, "recipeSettings", kind, open, filtering, previous.Open, previous.Filtering)
+  end,
+  -- GetRecipeGrid(id) returns a crafting display with Id, Shaped and Slots in display order. Shaped grids include
+  -- Width and Height. Slots have Slot, Empty, Choices (item IDs), and one-based Row and Column for shaped grids.
+  -- Up to 32 slots and 64 choices each. Truncated marks extra choices. Returns nil outside a world, or nil with
+  -- unknown_recipe, not_crafting or grid_limit. Use the display Id from GetRecipeBook().
+  GetRecipeGrid = function(id)
+    check(type(id) == "number" and id % 1 == 0 and id >= 0 and id <= 2147483647,
+      "GetRecipeGrid: expected a non-negative display Id from GetRecipeBook")
+    if not native.inGame() then return nil end
+    return query("recipeGrid")(id)
+  end,
+})
+I.extend(Services.Blocks, {
+  -- PickBlock(block, includeData?) requests the current target's item in Creative. Pass GetTargetBlock() or OnTarget's Block.
+  -- includeData defaults to false. Returns true for one packet or false with a reason such as target_changed or not_creative.
+  PickBlock = function(block, includeData)
+    check(getmetatable(block) == Block and rawget(block, "_levelToken"),
+      "PickBlock: expected the block from GetTargetBlock() or OnTarget")
+    check(includeData == nil or type(includeData) == "boolean", "PickBlock: expected a boolean includeData")
+    return submit(block, "pickBlock", block.X, block.Y, block.Z, block.Id, includeData == true)
+  end,
+})
+I.extend(Services.EntityService, {
+  -- PickEntity(entity, includeData?) requests the current target's item in Creative. Pass GetTarget() or OnTarget's Entity.
+  -- includeData defaults to false. Returns true for one packet or false with a reason such as target_changed or not_creative.
+  PickEntity = function(entity, includeData)
+    check(getmetatable(entity) == Entity and rawget(entity, "_levelToken"),
+      "PickEntity: expected the entity from GetTarget() or OnTarget")
+    check(includeData == nil or type(includeData) == "boolean", "PickEntity: expected a boolean includeData")
+    return submit(entity, "pickEntity", entity.Id, entity.UUID, includeData == true)
+  end,
+  -- GetLastDamageSource(entity, maxAgeTicks?) returns the client's last known source within 0-1200 ticks (default 40).
+  -- Includes Source="Client", EntityId and optional DamageType, CauseId (attacker), DirectId (e.g. arrow) and Position.
+  -- Local damage may be predicted. Returns nil outside a world, for missing entities or if no recent source is known.
+  GetLastDamageSource = function(entity, maxAgeTicks)
+    if maxAgeTicks == nil then maxAgeTicks = 40 end
+    check(type(maxAgeTicks) == "number" and maxAgeTicks % 1 == 0 and maxAgeTicks >= 0 and maxAgeTicks <= 1200,
+      "GetLastDamageSource: expected maxAgeTicks from 0 to 1200")
+    if not native.inGame() then return nil end
+    return vecify(query("lastDamageSource")(entityId(entity, "GetLastDamageSource"), maxAgeTicks))
+  end,
+  -- GetAttributeIndex(offset?, limit?) returns Id, UUID, Type and Attributes keyed by ID with Base and Value.
+  -- Scans 1-32 loaded entities (default 32) from offset 0 and returns visible living rows, nextOffset and optional scan_limit.
+  -- Truncated marks more than 64 attributes or 1024 registry candidates. Use GetAttributes for modifiers.
+  -- Client values may include local changes. Returns nil outside a world. Empty pages may still have a nextOffset.
+  GetAttributeIndex = function(offset, limit)
+    return page("attributeIndex", "GetAttributeIndex", offset, limit, 32)
+  end,
+  -- GetAttributeModifierIndex(offset?, limit?) returns visible living entities with Id, UUID, Type and Modifiers.
+  -- Each modifier has Attribute, Id, Amount and Operation. Only client-known, synchronized attributes are included.
+  -- Scans 1-32 loaded entities (default 32) from offset 0. Follow nextOffset even on empty pages until nil.
+  -- Truncated marks incomplete rows (64 modifiers or 1024 attributes). Third result "scan_limit" at 65536.
+  -- Returns nil outside a world. Use GetAttributeIndex for the corresponding base and computed values.
+  GetAttributeModifierIndex = function(offset, limit)
+    local rows, cursor, reason = page("modifierIndex", "GetAttributeModifierIndex", offset, limit, 32)
+    if rows then for _, row in ipairs(rows) do row.Modifiers = list(row.Modifiers) end end
+    return rows, cursor, reason
+  end,
+  -- GetEffectIndex(offset?, limit?) returns Id, UUID, Type and Effects as in EffectService.GetEffects().
+  -- Scans 1-32 loaded entities (default 32) from offset 0 and returns visible living rows, nextOffset and optional scan_limit.
+  -- Only client-known effects are included. Truncated marks more than 64 per entity. Returns nil outside a world.
+  GetEffectIndex = function(offset, limit)
+    local rows, cursor, reason = page("effectIndex", "GetEffectIndex", offset, limit, 32)
+    if rows then
+      for _, row in ipairs(rows) do
+        for i, effect in ipairs(row.Effects) do row.Effects[i] = effectObj(effect) end
+        row.Effects = list(row.Effects)
+      end
+    end
+    return rows, cursor, reason
+  end,
+  -- GetEquipmentIndex(offset?, limit?) returns a page of loaded living entities visible to the player and nextOffset.
+  -- Scans 1-128 entities (default 128), excluding invisible entities without testing walls. Empty pages may have a nextOffset.
+  -- Each row has Id, UUID, Type and Equipment keyed like GetState(). Start at 0, stop at nil. Returns nil outside a world.
+  GetEquipmentIndex = function(offset, limit)
+    return page("equipmentIndex", "GetEquipmentIndex", offset, limit, 128)
+  end,
+})
+I.extend(Services.ItemService, {
+  -- GetActiveCooldowns(offset?, limit?) returns active CooldownGroup, DurationTicks, RemainingTicks and Fraction (0-1)
+  -- for each group, including those absent from inventory, and nextOffset. Limit 1-256 (default 256).
+  -- Start at 0, stop at nil. Third result scan_limit marks 65536 scanned entries. Returns nil outside a world.
+  GetActiveCooldowns = function(offset, limit)
+    return page("activeCooldowns", "GetActiveCooldowns", offset, limit, 256)
+  end,
+})
+I.extend(Services.WorldService, {
+  -- GetHeights(x, z, width, depth) reads a rectangle from its minimum block coordinates. Each side is 1-32 blocks.
+  -- Returns a list ordered by Z then X. Each row has X, Z, Loaded and available SurfaceY, MotionY, MotionNoLeavesY
+  -- as in GetColumn(). Missing terrain has Loaded=false. Never loads terrain. Returns nil outside a world.
+  GetHeights = function(x, z, width, depth)
+    x, z = floor(coordinate(x, "GetHeights")), floor(coordinate(z, "GetHeights"))
+    check(type(width) == "number" and width % 1 == 0 and width >= 1 and width <= 32
+      and type(depth) == "number" and depth % 1 == 0 and depth >= 1 and depth <= 32,
+      "GetHeights: expected integer width and depth from 1 to 32")
+    check(x >= -30000000 and z >= -30000000 and x + width <= 30000000 and z + depth <= 30000000,
+      "GetHeights: rectangle outside block coordinate limits")
+    if not native.inGame() then return nil end
+    return list(query("areaHeights")(x, z, width, depth))
+  end,
+  -- GetRespawnPoint() returns the client world's default spawn with Dimension, Position, X, Y, Z, Yaw and Pitch.
+  -- A personal bed or anchor and the actual next spawn location can differ. Returns nil when unavailable.
+  GetRespawnPoint = function()
+    if not native.inGame() then return nil end
+    local point = query("respawnPoint")()
+    if point then point.Position = Vector3.new(point.X, point.Y, point.Z) end
+    return point
+  end,
+  -- GetTickState() returns TickRate, Frozen, RunsNormally and StepsRemaining, or nil outside a world.
+  -- RunsNormally is the client's current simulation decision. It can be true during a step while Frozen is true.
+  GetTickState = function()
+    if not native.inGame() then return nil end
+    return query("tickState")()
+  end,
+  -- GetTickRate() returns the server's configured ticks per second, or nil outside a world. This is not a measured TPS.
+  GetTickRate = function()
+    if not native.inGame() then return nil end
+    return query("tickRate")()
+  end,
+})
+-- OnRespawnPointChanged(before, after) compares the client world's default spawn every ten ticks.
+Services.WorldService.OnRespawnPointChanged = Signal.new()
+observe(Services.WorldService.OnRespawnPointChanged, 10, Services.WorldService.GetRespawnPoint)
+-- OnTickStateChanged(before, after) compares GetTickState each client tick, including individual steps.
+Services.WorldService.OnTickStateChanged = Signal.new()
+observe(Services.WorldService.OnTickStateChanged, 1, function() return query("tickState")() end)
+local tickRateChanged = Signal.new()
+observe(tickRateChanged, 10, Services.WorldService.GetTickRate)
+-- OnTickRateChanged(before, after) compares the configured tick rate every ten ticks while subscribed.
+Services.WorldService.OnTickRateChanged = tickRateChanged
+
+-- Read only the small fields needed by these signals. Never invoke user code inside the synchronous packet hook.
+-- A separate bounded queue per signal avoids sharing a capture filter or enabling packet recording.
+local function incoming(signal, handlers, limit, batch)
+  local hooks, clock, pending
+  I.signalGroup({signal}, function()
+    hooks = {}
+    local function receive(packet, read)
+      if not native.inGame() then return end
+      if not pending or pending.session ~= I.session then pending = {session=I.session, items={}} end
+      if #pending.items >= limit then pending.truncated = true return end
+      read(packet, pending, limit)
+    end
+    for class, handler in pairs(handlers) do
+      local hook = Services.HookService.HookPacket(class, function(packet) receive(packet, handler) end, "in")
+      I.serviceHooks[hook.Id] = true
+      hooks[#hooks+1] = hook
+    end
+    clock = connect("tick", function()
+      local data = pending
+      pending = nil
+      if not data or data.session ~= I.session or #data.items == 0 or not native.inGame() then return end
+      if batch then
+        signal:Fire({Source="Incoming", Positions=list(data.items), Truncated=data.truncated == true, Tick=ticks()})
+      else
+        local current = clock
+        for _, row in ipairs(data.items) do
+          if clock ~= current then break end
+          row.Source, row.Truncated = "Incoming", data.truncated == true
+          signal:Fire(row)
+        end
+      end
+    end)
+  end, function()
+    if clock then clock.disconnect() end
+    for _, hook in ipairs(hooks) do hook:Unhook() end
+    clock, hooks, pending = nil, nil, nil
+  end)
+end
+
+-- OnHurtPacket(event) reports incoming damage notices at the next client tick. EntityId is the victim.
+-- DamageType, optional CauseId (attacker), DirectId (e.g. arrow) and Position come from the packet.
+-- Source="Incoming" describes a server notice before any later hook edits. It does not confirm health loss.
+-- Truncated marks more than 256 notices in a tick. Uses HookService while subscribed.
+Services.EntityService.OnHurtPacket = Signal.new()
+incoming(Services.EntityService.OnHurtPacket, {
+  ClientboundDamageEventPacket = function(packet, data)
+    local cause, direct = packet:Get("sourceCauseId"), packet:Get("sourceDirectId")
+    data.items[#data.items+1] = {EntityId=packet:Get("entityId"), DamageType=packet:Get("sourceType"),
+      CauseId=cause ~= -1 and cause or nil, DirectId=direct ~= -1 and direct or nil, Position=packet:Get("sourcePosition")}
+  end,
+}, 256)
+
+-- OnItemPickup(event) reports incoming pickup notices at the next tick with ItemEntityId, CollectorId and Count.
+-- Source="Incoming" describes the pickup packet, including XP orbs. Read inventory separately to verify a slot change.
+-- Truncated marks more than 256 notices in a tick. Uses HookService while subscribed.
+Services.EntityService.OnItemPickup = Signal.new()
+incoming(Services.EntityService.OnItemPickup, {
+  ClientboundTakeItemEntityPacket = function(packet, data)
+    data.items[#data.items+1] = {ItemEntityId=packet:Get("itemId"), CollectorId=packet:Get("playerId"), Count=packet:Get("amount")}
+  end,
+}, 256)
+
+-- OnBlockUpdates(batch) reports single and section block update positions together on the next client Tick.
+-- Positions holds up to 512 Vector3 values in packet order, including repeats. Truncated marks overflow.
+-- Source="Incoming" excludes client predictions and full chunk loads. A later hook can change or cancel an update.
+-- Uses HookService while subscribed. Read the current block separately to see what the client applied.
+Services.Blocks.OnBlockUpdates = Signal.new()
+incoming(Services.Blocks.OnBlockUpdates, {
+  ClientboundBlockUpdatePacket = function(packet, data)
+    data.items[#data.items+1] = packet:Get("pos")
+  end,
+  ClientboundSectionBlocksUpdatePacket = function(packet, data, limit)
+    local origin = packet:Get("sectionPos")
+    if type(origin) ~= "table" or not origin.x or not origin.y or not origin.z then return end
+    local x, y, z = origin.x*16, origin.y*16, origin.z*16
+    for _, packed in ipairs(packet:Get("positions")) do
+      if #data.items >= limit or type(packed) ~= "number" then data.truncated = true break end
+      -- SectionPos packs local X, Z and Y into three four-bit fields.
+      data.items[#data.items+1] = Vector3.new(x + floor(packed/256)%16, y + packed%16, z + floor(packed/16)%16)
+    end
+  end,
+}, 512, true)
+
+-- Keep one baseline per script and signal, releasing it on the last Disconnect or Once.
+local function watchChanges(signal, key, interval, each)
+  local function release()
+    query(key)(true)
+  end
+  I.poll({signal}, interval, function()
+    local session
+    return function()
+      local online = native.inGame()
+      if session ~= nil and (session ~= I.session or not online) then
+        release()
+        session = nil
+      end
+      if not online then return end
+      session = I.session
+      local changes = query(key)(false)
+      if not changes then return end
+      if each then
+        for _, entry in ipairs(changes) do signal:Fire(entry) end
+      else
+        signal:Fire(changes)
+      end
+    end
+  end, true, release)
+end
+-- OnMessageDeleted(message) fires when a signed chat line becomes a deletion marker (checked every two ticks).
+-- Id is the Base64 signature, Text is the original line (up to 1024 characters), AddedTick is its HUD tick.
+-- Only the newest 1000 lines are tracked. Clearing or trimming chat does not count as deletion.
+Services.ChatService.OnMessageDeleted = Signal.new()
+watchChanges(Services.ChatService.OnMessageDeleted, "chatDeletions", 2, true)
+-- OnAdvancementsChanged(changes) reports Added, Updated (progress replaced) and Removed advancement IDs every 10 ticks.
+-- Truncated marks more than 256 changes or a scan beyond 65536 rows. Use GetAdvancement(id) for criteria.
+Services.PlayerService.OnAdvancementsChanged = Signal.new()
+watchChanges(Services.PlayerService.OnAdvancementsChanged, "advancementChanges", 10)
+-- OnRecipesChanged(changes) reports Added, Updated and Removed display IDs after book rebuilds, checked every 10 ticks.
+-- Truncated marks more than 256 changes or a scan beyond 65536 rows. For settings use OnRecipeBookChanged.
+Services.CraftingService.OnRecipesChanged = Signal.new()
+watchChanges(Services.CraftingService.OnRecipesChanged, "recipeChanges", 10)
+
+-- Check identifiers before passing them to a registry lookup.
+local function catalogId(id)
+  check(type(id) == "string" and #id <= 1024 and (id:match("^[a-z0-9._%-]+:[a-z0-9._/%-]+$") or id:match("^[a-z0-9._/%-]+$")),
+    "Registry: expected an ID such as minecraft:item")
+  return id
+end
+I.extend(Services.WorldService, {
+  -- GetRegistries(offset?, limit?) returns client registry IDs and nextOffset, or nil outside a world.
+  -- Offset starts at zero. Pages hold 1-256 IDs and the third result is "scan_limit" at 65536 rows.
+  GetRegistries = function(offset, limit)
+    return page("registries", "GetRegistries", offset, limit, 256)
+  end,
+  -- GetRegistryEntries(registry, offset?, limit?) returns up to 256 entry IDs and nextOffset.
+  -- Returns nil outside a world or nil, "unknown_registry". The third result is "scan_limit" at 65536 rows.
+  GetRegistryEntries = function(registry, offset, limit)
+    return page("registryEntries", "GetRegistryEntries", offset, limit, 256, catalogId(registry))
+  end,
+  -- GetRegistryTags(registry, offset?, limit?) returns up to 256 tag IDs without # and nextOffset.
+  -- Returns nil outside a world or nil, "unknown_registry". The third result is "scan_limit" at 65536 rows.
+  GetRegistryTags = function(registry, offset, limit)
+    return page("registryTagNames", "GetRegistryTags", offset, limit, 256, catalogId(registry))
+  end,
+  -- GetRegistryTagMembers(registry, tag, offset?, limit?) returns up to 256 entry IDs and nextOffset. A leading # is optional.
+  -- Returns nil outside a world or nil and unknown_registry or unknown_tag. The third result is "scan_limit" at 65536 rows.
+  GetRegistryTagMembers = function(registry, tag, offset, limit)
+    if type(tag) == "string" then tag = tag:gsub("^#", "", 1) end
+    return page("registryTagPage", "GetRegistryTagMembers", offset, limit, 256, catalogId(registry), catalogId(tag))
+  end,
+})
+I.extend(Services.GameService, {
+  -- GetDisconnectReason() returns the visible disconnect screen's reason (up to 4096 characters), otherwise nil.
+  -- To observe disconnects as they happen, connect to ServerService.ConnectionChanged and read info.Reason.
+  GetDisconnectReason = function()
+    return query("disconnectReason")()
+  end,
+})
+
+-- Use a stable UUID across despawns. The current entity ID can be reused by an unrelated entity.
+local function targetUUID(target)
+  if target == Services.Players.LocalPlayer then
+    check(native.inGame(), "EntityService: join a world before reading LocalPlayer")
+    target = native.playerInfo().uuid
+  elseif type(target) == "table" then
+    target = target.UUID
+  end
+  check(type(target) == "string" and #target == 36 and target:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x+$"),
+    "EntityService: expected an Entity or a UUID in 8-4-4-4-12 format")
+  return target
+end
+
+I.extend(Services.EntityService, {
+  -- GetVariants(entity) accepts an Entity or numeric ID and returns variant components by ID, or nil if unloaded.
+  -- The available keys depend on the type of entity. Each value is a registry ID or a variant name.
+  GetVariants = function(entity)
+    local details = Services.EntityService.GetDetails(entity)
+    return details and details.Variants
+  end,
+  -- GetState(entityOrUUID) returns Id, UUID, Pose, Alive, Vehicle and Passengers (UUIDs), or nil if unloaded.
+  -- Living entities also include Health, Absorption, Effects (levels) and Equipment (Id, Count, Damage, ComponentHash).
+  GetState = function(entityOrUUID)
+    if not native.inGame() then return nil end
+    return query("entityState")(targetUUID(entityOrUUID))
+  end,
+  -- GetStateChangedSignal(entityOrUUID, intervalTicks?) returns a Signal for changes to GetState, every 5 ticks by default.
+  -- Connect(function(before, after) ... end). Either snapshot may be nil when the entity enters or leaves range.
+  -- LocalPlayer can be observed from the main menu. Its UUID is resolved again in each new session.
+  GetStateChangedSignal = function(entityOrUUID, intervalTicks)
+    local uuid, session
+    if entityOrUUID ~= Services.Players.LocalPlayer then uuid = targetUUID(entityOrUUID) end
+    local interval = intervalTicks == nil and 5 or intervalTicks
+    check(type(interval) == "number" and interval % 1 == 0 and interval >= 1,
+      "GetStateChangedSignal: expected a positive integer interval")
+    local read = query("entityState")
+    local signal = Signal.new()
+    observe(signal, interval, function()
+      if entityOrUUID == Services.Players.LocalPlayer and session ~= I.session then
+        uuid, session = targetUUID(entityOrUUID), I.session
+      end
+      return read(uuid)
+    end)
+    return signal
+  end,
+})
+
+-- Return sorted registry IDs, preserving native no_world, unknown_id and unknown_tag results.
+local function registry(key, kind, value)
+  check(kind ~= nil, "Registry kind: expected Block, Item, Fluid or Entity")
+  kind = choice(kind, { "Block", "Item", "Fluid", "Entity" }, "Registry kind")
+  if kind == "Entity" and type(value) == "table" and not I.isEnumItem(value) and value.Type then value = value.Type end
+  local id = idOf(value, key)
+  check(type(id) == "string" and id ~= "", "Registry: expected a non-empty ID")
+  if not native.inGame() then return nil, "no_world" end
+  local values, reason = query(key)(kind, id)
+  if not values then return nil, reason end
+  return list(values)
+end
+
+I.extend(Services.WorldService, {
+  -- GetTags(kind, id) returns sorted tag IDs for a Block, Item, Fluid or Entity ID, object or Enum.
+  -- Returns nil and "unknown_id" or "no_world" when unavailable. Example: GetTags("Item", "minecraft:oak_log").
+  GetTags = function(kind, id) return registry("registryTags", kind, id) end,
+  -- GetTagMembers(kind, tag) returns sorted Block, Item, Fluid or Entity IDs, or nil and "unknown_tag" or "no_world".
+  -- The leading # is optional. Example: GetTagMembers("Block", "#minecraft:logs").
+  GetTagMembers = function(kind, tag) return registry("registryMembers", kind, tag) end,
+})
+
+do
+  local watches, clock = {}
+  -- Sample each live player slot once per tick. Each signal keeps its own baseline and listener lifetime.
+  local function pollCooldowns()
+    local snapshot = table.clone(watches)
+    if not native.inGame() then
+      for _, watch in ipairs(snapshot) do watch.session, watch.value = nil, nil end
+      return
+    end
+    local samples = {}
+    for _, watch in ipairs(snapshot) do
+      -- A previous callback can disconnect or replace a later subscription in this snapshot.
+      if watch.signal then
+        local index = watch.index
+        if samples[index] == nil then samples[index] = native.itemCooldown(index) end
+        local value = samples[index]
+        if watch.session == I.session and watch.value ~= value then
+          watch.signal:Fire(watch.value, value)
+        end
+        watch.value, watch.session = value, I.session
+      end
+    end
+  end
+
+  -- Register an independent cooldown signal for index and unsubscribe the clock when the last signal goes idle.
+  function I.watchCooldown(signal, index)
+    local watch
+    signal.onActive = function()
+      local value
+      if native.inGame() then value = native.itemCooldown(index) end
+      watch = {signal=signal, index=index, value=value, session=value ~= nil and I.session or nil}
+      watches[#watches+1] = watch
+      if not clock then clock = connect("tick", pollCooldowns, 1, ticks()+1) end
+    end
+    signal.onIdle = function()
+      if not watch then return end
+      table.remove(watches, table.find(watches, watch))
+      watch.signal = nil
+      watch = nil
+      if #watches == 0 then clock.disconnect() clock = nil end
+    end
+  end
+end
+
+I.extend(Services.ItemService, {
+  -- GetComponents(slot) returns effective component values by ID and a list of unavailable IDs.
+  -- Accepts a player Item or slot 1-41. Returns nil for an empty slot or outside a world.
+  GetComponents = function(slot)
+    local i = I.playerSlot(slot, "GetComponents")
+    if not native.inGame() then return nil end
+    local data, unavailable = query("itemComponents")(i)
+    if not data then return nil end
+    return data, list(unavailable)
+  end,
+  -- CompareSlots(a, b) returns three booleans: same item type, same type and components, same stack including count.
+  -- Use player Items or slots 1-41. Returns nil outside a world.
+  CompareSlots = function(a, b)
+    local first, second = I.playerSlot(a, "CompareSlots"), I.playerSlot(b, "CompareSlots")
+    if not native.inGame() then return nil end
+    return query("itemCompare")(first, second)
+  end,
+  -- GetCooldownChangedSignal(slot) returns a Signal for one player slot (1-41). Receives before, after fractions (0-1)
+  -- each tick the value changes, including when a different stack replaces the item.
+  GetCooldownChangedSignal = function(slot)
+    local index = I.playerSlot(slot, "GetCooldownChangedSignal")
+    local signal = Signal.new()
+    I.watchCooldown(signal, index)
+    return signal
+  end,
+})
+
+-- Reject stale station data before any packet, including a menu ID reused after a reconnect.
+local function currentMenu(station, kind)
+  check(type(station) == "table" and type(station.MenuId) == "number" and type(station.Type) == "string",
+    "InventoryService: expected a snapshot from GetStation()")
+  check(station.Type == kind, "InventoryService: expected an open " .. kind)
+  if not native.inGame() or station._session ~= I.session then return false end
+  local menu = native.containerInfo()
+  return not menu.ghost and menu.id == station.MenuId
+end
+
+I.extend(Services.InventoryService, {
+  -- GetStation() returns a snapshot with Type, MenuId and visible station data, or nil when no supported menu is open.
+  -- Furnace: Progress, FuelRemaining, Lit. BrewingStand: Ticks, TotalTicks, Fuel. Smithing: RecipeError. Anvil: Cost.
+  -- Stonecutter and Loom: Choices, Selected (0 for none). Beacon: Levels, Payment, Primary, Secondary.
+  -- CartographyTable has Map, Additional and Result stacks. Crafter has Powered, Grid, Disabled (slots 1-9) and Result.
+  -- Lectern: Page, PageCount, Text, Title, Author. Input and Result stacks are included where available.
+  GetStation = function()
+    -- A lectern has a real menu but its book screen need not be an AbstractContainerScreen.
+    if not native.inGame() or native.containerInfo().ghost then return nil end
+    local data = query("stationInfo")()
+    if not data and native.stationExtra then data = native.stationExtra() end
+    if data and data.Type == "Crafter" then return I.actionSnapshot(data) end
+    if data then data._session = I.session end
+    return data
+  end,
+  -- ChooseStationOption(station, index) selects a one-based entry in a Loom or Stonecutter snapshot from GetStation().
+  -- Returns true when sent or false and a reason if the menu changed or the selection failed.
+  ChooseStationOption = function(station, index)
+    check(type(station) == "table" and (station.Type == "Stonecutter" or station.Type == "Loom"),
+      "ChooseStationOption: expected a Stonecutter or Loom from GetStation()")
+    if not currentMenu(station, station.Type) then return false, "menu_changed" end
+    check(type(station.Choices) == "table" and type(index) == "number" and index % 1 == 0 and index >= 1 and index <= #station.Choices,
+      "ChooseStationOption: expected a visible choice starting at 1")
+    local current = query("stationInfo")()
+    if not current or current.Type ~= station.Type or current.MenuId ~= station.MenuId
+      or not same(current.Choices[index], station.Choices[index]) then return false, "choice_changed" end
+    return query("stationChoose")(station.MenuId, station.Type, index)
+  end,
+  -- RenameAnvilItem(station, name) submits a plain name to the Anvil from GetStation(). Returns true or false and a reason.
+  RenameAnvilItem = function(station, name)
+    check(type(name) == "string", "RenameAnvilItem: expected a plain text name")
+    if not currentMenu(station, "Anvil") then return false, "menu_changed" end
+    return query("stationRename")(station.MenuId, name)
+  end,
+  -- SetBeaconEffects(station, primary, secondary?) submits effect IDs or Enums using the open Beacon's payment.
+  -- Pass a snapshot from GetStation(). Returns true when sent, or false and a reason.
+  SetBeaconEffects = function(station, primary, secondary)
+    if not currentMenu(station, "Beacon") then return false, "menu_changed" end
+    local first = idOf(primary, "SetBeaconEffects primary")
+    if secondary ~= nil then secondary = idOf(secondary, "SetBeaconEffects secondary") end
+    return query("stationBeacon")(station.MenuId, first, secondary)
+  end,
+  -- SetLecternPage(station, page) requests a one-based page of the Lectern from GetStation(). Returns true or false and a reason.
+  SetLecternPage = function(station, page)
+    if not currentMenu(station, "Lectern") then return false, "menu_changed" end
+    check(type(station.PageCount) == "number" and type(page) == "number" and page % 1 == 0 and page >= 1 and page <= station.PageCount,
+      "SetLecternPage: expected a visible page starting at 1")
+    return query("lecternPage")(station.MenuId, page)
+  end,
+})
+
+I.extend(Services.Blocks, {
+  -- GetBlockEntity(pos) returns Type and visible sign, banner, lectern, head or bell data at a block.
+  -- Sign Front and Back include Lines, Color and Glowing. Returns nil and "none", "unloaded" or "no_world" if absent.
+  GetBlockEntity = function(pos)
+    local x, y, z = position(pos, "GetBlockEntity", true)
+    if not native.inGame() then return nil, "no_world" end
+    return query("blockEntityAt")(x, y, z)
+  end,
+  -- GetBlockEntityChangedSignal(pos) returns a Signal for GetBlockEntity snapshots at a fixed block.
+  -- Receives before and after every two ticks when data changes, including nil on unload or removal.
+  GetBlockEntityChangedSignal = function(pos)
+    local x, y, z = position(pos, "GetBlockEntityChangedSignal", true)
+    local signal, read = Signal.new(), query("blockEntityAt")
+    observe(signal, 2, function() return read(x, y, z) end)
+    return signal
+  end,
+  -- GetSignEditor() returns Position, Side, four Lines and MaxWidth for the active sign editor, or nil.
+  GetSignEditor = function()
+    if not native.inGame() then return nil end
+    local editor = query("signEditor")()
+    if editor then
+      editor.Position = Vector3.new(editor.X, editor.Y, editor.Z)
+      editor._session = I.session
+    end
+    return editor
+  end,
+  -- SubmitSign(editor, lines?) submits four plain strings to the matching open editor and closes it.
+  -- Defaults to editor.Lines from GetSignEditor(). Returns true when sent or false and a reason.
+  SubmitSign = function(editor, lines)
+    check(type(editor) == "table" and (editor.Side == "Front" or editor.Side == "Back"),
+      "SubmitSign: expected a snapshot from GetSignEditor()")
+    if not native.inGame() or editor._session ~= I.session then return false, "editor_changed" end
+    if lines == nil then lines = editor.Lines end
+    check(type(lines) == "table" and #lines == 4, "SubmitSign: expected four sign lines")
+    for i = 1, 4 do
+      check(type(lines[i]) == "string" and not lines[i]:find("%c"), "SubmitSign: expected plain text on line " .. i)
+    end
+    local x, y, z = position(editor, "SubmitSign", true)
+    return query("signSubmit")(x, y, z, editor.Side, lines[1], lines[2], lines[3], lines[4])
+  end,
+})
+
+local menuChanged, stationChanged, editorChanged, borderChanged = Signal.new(), Signal.new(), Signal.new(), Signal.new()
+observe(menuChanged, 1, function()
+  local menu = I.containerSnapshot()
+  if not menu.IsPlayerInventory or native.invIsOpen() or menu.Ghost then return menu end
+end)
+observe(stationChanged, 4, InventoryService.GetStation)
+observe(editorChanged, 2, Services.Blocks.GetSignEditor)
+observe(borderChanged, 5, function()
+  local bounds = Services.WorldService.GetBounds()
+  return bounds and bounds.Border
+end)
+-- OnContainerChanged(before, after) compares open menu snapshots every tick. Closed menus are nil.
+Services.InventoryService.OnContainerChanged = menuChanged
+-- OnStationChanged(before, after) compares GetStation() every four ticks, including opening and closing (nil).
+Services.InventoryService.OnStationChanged = stationChanged
+-- OnSignEditorChanged(before, after) compares GetSignEditor() every two ticks, including opening and closing (nil).
+Services.Blocks.OnSignEditorChanged = editorChanged
+-- OnBorderChanged(before, after) compares GetBounds().Border every five ticks, including movement and resizing.
+Services.WorldService.OnBorderChanged = borderChanged
+
+I.extend(Services.WorldService, {
+  -- GetPrecipitationChangedSignal(pos) returns a Signal for Rain, Thunder and Precipitation changes at a fixed block.
+  -- Receives before and after snapshots every five ticks when changed. An unloaded block gives nil.
+  GetPrecipitationChangedSignal = function(pos)
+    local x, y, z = position(pos, "GetPrecipitationChangedSignal", true)
+    local signal, read = Signal.new(), query("weatherAt")
+    observe(signal, 5, function()
+      local w = read(x, y, z)
+      if w then return { Rain = w.Rain, Thunder = w.Thunder, Precipitation = w.Precipitation } end
+    end)
+    return signal
+  end,
+  -- GetWeatherAt(pos) returns local Precipitation, BiomePrecipitation, BaseTemperature, Rain and Thunder,
+  -- Grass/Foliage/Water RGB integers, Sky/Fog/WaterFog RGB tables, SunAngle, MoonAngle, Clock, OverworldClock
+  -- and GameTime. Returns nil outside the world or for an unloaded block.
+  GetWeatherAt = function(pos)
+    local x, y, z = position(pos, "GetWeatherAt", true)
+    if not native.inGame() then return nil end
+    return query("weatherAt")(x, y, z)
+  end,
+})
+
+I.extend(Services.CameraService, {
+  -- GetMatrices() returns Position and column-major Rotation and ViewProjection arrays, or nil without a camera.
+  GetMatrices = function()
+    if not native.inGame() then return nil end
+    local data = query("cameraMatrices")()
+    if data then data.Position = Vector3.new(data.X, data.Y, data.Z) end
+    return data
+  end,
+  -- ScreenRay(uiX, uiY) returns world origin and unit direction as two Vector3 values, or nil without a ray.
+  ScreenRay = function(uiX, uiY)
+    coordinate(uiX, "ScreenRay")
+    coordinate(uiY, "ScreenRay")
+    if not native.inGame() then return nil end
+    local x, y, z, dx, dy, dz = query("screenRay")(uiX, uiY)
+    if x then return Vector3.new(x, y, z), Vector3.new(dx, dy, dz) end
+    return nil
+  end,
+})
+
+I.extend(Services.RunService, {
+  -- GetDroppedEventCount() returns the number of events lost to this execution's full event queue.
+  GetDroppedEventCount = function() return query("eventsDropped")() end,
+})
+
+I.extend(Services.NotificationService, {
+  -- Narrate(text) queues up to 512 characters with the system narrator. Returns false if disabled or blank.
+  Narrate = function(text)
+    check(type(text) == "string", "Narrate: expected a string")
+    return query("narrateUi")(text)
+  end,
+})
+
+-- @field LocalEffect.Handle (number): this sound or particle's ID. Stays available after Remove for OnEnded comparisons.
+local LocalEffect = {}
+LocalEffect.__index = function(self, key) return bound(self, LocalEffect[key]) end
+-- Remove() stops this local sound or particle. Returns false if it has already ended or been removed.
+function LocalEffect:Remove()
+  if not self._handle then return false end
+  local removed = query("effectRemove")(self._handle)
+  self._handle = nil
+  return removed
+end
+-- Convert an owned native handle to a LocalEffect or pass through the creation error.
+local function localEffect(handle, reason)
+  if not handle then return nil, reason end
+  return setmetatable({ _handle = handle, Handle = handle }, LocalEffect)
+end
+
+I.extend(Services.RunService, {
+  -- GetScriptProfile() returns Name, Execution, Status, Enabled, MemoryKiB, EventsDropped and Callbacks even in menus.
+  -- With profiling enabled (Shift+F5), callback rows have Callback, Resumes, TotalMs, MeanMs and MaxMs.
+  -- Timings include nested calls and exclude waits and debugger pauses. Memory covers this Lua state.
+  GetScriptProfile = function()
+    return query("scriptProfile")()
+  end,
+})
+
+local function soundOptions(volume, pitch, loop, caller)
+  check(volume == nil or (type(volume) == "number" and volume >= 0 and volume <= 4), caller .. ": expected volume from 0 to 4")
+  check(pitch == nil or (type(pitch) == "number" and pitch >= 0.5 and pitch <= 2), caller .. ": expected pitch from 0.5 to 2")
+  check(loop == nil or type(loop) == "boolean", caller .. ": expected a boolean loop flag")
+  return volume or 1, pitch or 1, loop or false
+end
+
+I.extend(Services.SoundService, {
+  -- PlayAt(sound, pos, volume?=1, pitch?=1, loop?=false) returns a local positional LocalEffect or nil and a reason.
+  -- Volume is 0 to 4, pitch is 0.5 to 2. Call effect:Remove() to stop playback early. Clear stops owned effects.
+  PlayAt = function(sound, pos, volume, pitch, loop)
+    local id = idOf(sound, "sound")
+    local x, y, z = position(pos, "PlayAt")
+    volume, pitch, loop = soundOptions(volume, pitch, loop, "PlayAt")
+    if not native.inGame() then return nil, "no_world" end
+    return localEffect(query("playSoundAt")(id, x, y, z, volume, pitch, loop))
+  end,
+  -- PlayOn(sound, entity, volume?=1, pitch?=1, loop?=false) follows an Entity, LocalPlayer or numeric entity ID.
+  -- Volume is 0 to 4, pitch is 0.5 to 2. Returns a LocalEffect or nil with no_world, no_entity, unknown_sound or not_started.
+  PlayOn = function(sound, entity, volume, pitch, loop)
+    if not native.inGame() then return nil, "no_world" end
+    local id = entityId(entity, "PlayOn")
+    volume, pitch, loop = soundOptions(volume, pitch, loop, "PlayOn")
+    return localEffect(query("playSoundOn")(idOf(sound, "sound"), id, volume, pitch, loop))
+  end,
+})
+local ended = Signal.new()
+connect("localsoundend", function(handle, reason) ended:Fire(handle, reason) end)
+-- OnEnded(handle, reason) fires for this execution's PlayAt and PlayOn sounds. Compare handle to effect.Handle.
+-- Reason is finished, removed, entity_removed or world_changed.
+Services.SoundService.OnEnded = ended
+
+local function particleColor(value, key)
+  if value == nil then return nil end
+  if type(value) == "table" then
+    for _, channel in ipairs({"R", "G", "B"}) do
+      local v = value[channel]
+      check(type(v) == "number" and v >= 0 and v <= 1, "SpawnParticle: expected " .. key .. " to be a Color3")
+    end
+    return color3int(value)
+  end
+  check(type(value) == "number" and value % 1 == 0 and value >= 0 and value <= 0xFFFFFF,
+    "SpawnParticle: expected " .. key .. " to be a Color3 or RGB integer")
+  return value
+end
+
+I.extend(Services.RenderService, {
+  -- SpawnParticle(id, pos, velocity?, opts?) returns a local particle as a LocalEffect or nil and a reason.
+  -- Velocity defaults to zero with each axis in [-16, 16]. Options include Color and TargetColor (Color3 or RGB),
+  -- Scale (0.01-4) and Block (ID, Block or Enum). Use TargetColor for dust_color_transition and Block for block particles.
+  -- Use effect:Remove() or Clear to remove it early.
+  SpawnParticle = function(id, pos, velocity, opts)
+    id = idOf(id, "particle")
+    local x, y, z = position(pos, "SpawnParticle")
+    local dx, dy, dz = 0, 0, 0
+    if velocity ~= nil then
+      dx, dy, dz = position(velocity, "SpawnParticle")
+      check(max(math.abs(dx), math.abs(dy), math.abs(dz)) <= 16, "SpawnParticle: expected velocity from -16 to 16 per axis")
+    end
+    if not native.inGame() then return nil, "no_world" end
+    if opts == nil then return localEffect(query("simpleParticle")(id, x, y, z, dx, dy, dz)) end
+    check(type(opts) == "table", "SpawnParticle: expected an options table")
+    for key in pairs(opts) do
+      check(key == "Color" or key == "TargetColor" or key == "Scale" or key == "Block",
+        "SpawnParticle: unknown option " .. tostring(key))
+    end
+    local scale = opts.Scale
+    check(scale == nil or (type(scale) == "number" and scale >= 0.01 and scale <= 4),
+      "SpawnParticle: expected Scale from 0.01 to 4")
+    local block
+    if opts.Block ~= nil then block = idOf(opts.Block, "block") end
+    return localEffect(query("simpleParticle")(id, x, y, z, dx, dy, dz,
+      particleColor(opts.Color, "Color"), scale, block, particleColor(opts.TargetColor, "TargetColor")))
+  end,
+  -- GetDisplayInfo() returns Width, Height, UiWidth, UiHeight, GuiScale, Language, Resources and Packs, even in menus.
+  GetDisplayInfo = function() return query("displayInfo")() end,
+  -- GetTextLayout(text, width?) wraps up to 4096 characters using the game font. Returns Width, Height,
+  -- LineHeight and parallel arrays Lines and Widths. The optional width is in UI pixels.
+  GetTextLayout = function(text, width)
+    check(type(text) == "string", "GetTextLayout: expected a string")
+    check(width == nil or (type(width) == "number" and width >= 1 and width <= 1048576),
+      "GetTextLayout: expected a width from 1 to 1048576")
+    return query("textLayout")(text, width)
+  end,
+})
+local teams, objectives = Signal.new(), Signal.new()
+observe(teams, 5, Services.ScoreboardService.GetTeams)
+observe(objectives, 5, Services.ScoreboardService.GetObjectives)
+-- OnTeamsChanged(before, after) compares visible scoreboard teams and their members every five ticks.
+Services.ScoreboardService.OnTeamsChanged = teams
+-- OnObjectivesChanged(before, after) compares scoreboard objectives and their display slots every five ticks.
+Services.ScoreboardService.OnObjectivesChanged = objectives
+I.extend(Services.ScoreboardService, {
+  -- GetScoresChangedSignal(objective) returns a Signal for the named objective's GetScores() array.
+  -- Receives the previous and current entries on changes, sampled every five ticks.
+  GetScoresChangedSignal = function(objective)
+    check(type(objective) == "string" and objective ~= "", "GetScoresChangedSignal: expected an objective name")
+    local signal = Signal.new()
+    observe(signal, 5, function() return Services.ScoreboardService.GetScores(objective) end)
+    return signal
+  end,
+})
+local displayChanged = Signal.new()
+observe(displayChanged, 10, Services.RenderService.GetDisplayInfo, true)
+-- OnDisplayChanged(before, after) compares display, language and resource data every ten ticks, even in menus.
+Services.RenderService.OnDisplayChanged = displayChanged
+
+-- Link a signal's first and last listeners to the native stream, including Once, Wait and DisconnectAll.
+local function stream(event, signal, toggle)
+  local listening = false
+  signal.onActive = function()
+    if toggle then query(toggle)(true) else query("worldListen")(event, true) end
+    listening = true
+  end
+  signal.onIdle = function()
+    if listening then
+      listening = false
+      if toggle then native[toggle](false) else native.worldListen(event, false) end
+    end
+  end
+  connect(event, function(...) signal:Fire(...) end)
+end
+local sounds, particles, frames = Signal.new(), Signal.new(), Signal.new()
+stream("localsound", sounds, "soundListen")
+stream("localparticles", particles, "particleListen")
+stream("hudframes", frames, "hudFrames")
+-- OnFrame(deltaSeconds) fires on each completed client frame, including menus. Keep callbacks short.
+-- RenderStepped remains a Heartbeat alias and fires once per tick.
+Services.RunService.OnFrame = Signal.new()
+stream("renderframe", Services.RunService.OnFrame, "renderFrames")
+-- ResourcesReloaded(generation) fires after each successful resource load with its increasing generation number.
+Services.RunService.ResourcesReloaded = Signal.new()
+stream("resourcesreloaded", Services.RunService.ResourcesReloaded, "resourceReloads")
+-- OnSound(data) receives Id, Category, Volume, Pitch, Relative, Loop, X, Y, Z and Distance for local playback.
+Services.SoundService.OnSound = sounds
+-- OnParticles(batch, skipped) receives up to 128 local spawns (Id, X, Y, Z, DX, DY, DZ) per tick and the overflow count.
+Services.RenderService.OnParticles = particles
+-- HudFrames(count, partialTick) reports HUD draws since the last tick and the most recent partial tick, once per active tick.
+Services.RunService.HudFrames = frames
+local level, chunk, entity, blockEntity = Signal.new(), Signal.new(), Signal.new(), Signal.new()
+stream("worldLevel", level)
+stream("worldChunk", chunk)
+stream("worldEntity", entity)
+stream("worldBlockEntity", blockEntity)
+-- LevelChanged(event) receives Dimension on entering a new client level, even in the same dimension.
+Services.WorldService.LevelChanged = level
+-- ChunkChanged(event) receives Dimension, ChunkX, ChunkZ (chunk coordinates) and Loaded on chunk load or unload.
+Services.WorldService.ChunkChanged = chunk
+-- EntityChanged(event) receives Dimension, Id, UUID, Type, X, Y, Z and Loaded. Unloading does not imply death.
+Services.EntityService.EntityChanged = entity
+-- BlockEntityChanged(event) receives Dimension, Type, X, Y, Z and Loaded for block entities such as signs.
+Services.Blocks.BlockEntityChanged = blockEntity
+end)()
+
+-- Observe only the synchronous native call. Packets sent by other scripts while we wait are unrelated.
+;(function()
+  local current = setmetatable({}, {__mode="k"})
+  local function running() return coroutine.running() or current end
+  local function pack(...) return {n=select("#", ...), ...} end
+  local function sequence(packet)
+    local ok, value = pcall(Services.PacketService.GetField, packet, "sequence")
+    if ok and type(value) == "number" and value > 0 then return value end
+  end
+  local sequenced = {ServerboundPlayerActionPacket=true, ServerboundUseItemOnPacket=true, ServerboundUseItemPacket=true}
+  local function observePackets(result, cursor, generation)
+    local page = Services.PacketService.GetPage(cursor, 128)
+    if page.Reset or page.Missed > 0 or page.HasMore then result.Incomplete = true end
+    for _, packet in ipairs(page.Packets) do
+      if packet.Direction == "Outgoing" and result.classes[packet.Class] then
+        if packet.Blocked then
+          result.Blocked = result.Blocked + 1
+          result.BlockReason = packet.Reason
+          if packet.Reason == "Deferred" then result.Incomplete = true end
+        else
+          result.Sent = result.Sent + 1
+          result.PacketId, result.Generation = packet.Id, generation
+          result.Sequence = not packet.Modified and sequenced[packet.Class] and sequence(packet) or nil
+          if packet.Modified then result.Modified = true end
+        end
+      end
+    end
+  end
+
+  -- Call the original native function and preserve its return count. Capture is always controlled by the caller.
+  function I.actionCall(key, ...)
+    local result = current[running()]
+    if not result then return native[key](...) end
+    local stats = Services.PacketService.GetCaptureInfo()
+    local values = pack(pcall(native[key], ...))
+    if not stats.Recording then
+      result.Incomplete = true
+    elseif not pcall(observePackets, result, stats.Cursor, stats.Generation) then
+      result.Incomplete = true
+    end
+    if not values[1] then rawerror(values[2], 2) end
+    return unpack(values, 2, values.n)
+  end
+
+  -- Attach a local reason to an opt-in attempt without adding a return value to legacy calls.
+  function I.actionReason(reason)
+    local result = current[running()]
+    if result then result.Reason = reason end
+  end
+
+  -- Return a guard for a multi-tick action. The same numeric menu ID can belong to a new screen.
+  function I.actionGuard(menu)
+    local session, respawn = I.session, I.respawn
+    local level, initial
+    if native.actionContext then level, initial = native.actionContext() end
+    return function()
+      if session ~= I.session or respawn ~= I.respawn or not native.inGame() then I.actionReason("world_changed") return false end
+      if native.actionContext then
+        local now, active = native.actionContext()
+        if now ~= level then I.actionReason("world_changed") return false end
+        if menu and initial ~= active then I.actionReason("menu_changed") return false end
+      end
+      -- Only the original world is safe for cancelling an unfinished block break.
+      if native.playerHealth and (native.playerHealth() or 0) <= 0 then I.actionReason("player_dead") return false, true end
+      return true
+    end
+  end
+
+  local clicks = {ServerboundContainerClickPacket=true}
+  local mining = {ServerboundPlayerActionPacket=true}
+  local classes = {
+    Attack = {ServerboundAttackPacket=true},
+    Interact = {ServerboundInteractPacket=true, ServerboundUseItemOnPacket=true},
+    ItemInteract = {ServerboundInteractPacket=true, ServerboundUseItemOnPacket=true, ServerboundUseItemPacket=true},
+    BlockInteract = {ServerboundUseItemOnPacket=true},
+    Break = mining, PacketMine = mining, MoveItem = clicks, SlotCraft = clicks,
+    Trade = {ServerboundSelectTradePacket=true, ServerboundContainerClickPacket=true},
+    FastCraft = {ServerboundPlaceRecipePacket=true, ServerboundContainerClickPacket=true},
+  }
+  -- Test the closest point of the target box, not its center. Reach is only a local preflight check.
+  local function outOfReach(box, attribute)
+    if not box then return false end
+    local me = native.playerInfo()
+    local reach = me.Attributes and me.Attributes[attribute]
+    if not reach or not me.eyeY then return false end
+    local lo, hi = box.Min, box.Max
+    local x = max(lo.X-me.x, 0, me.x-hi.X)
+    local y = max(lo.Y-me.eyeY, 0, me.eyeY-hi.Y)
+    local z = max(lo.Z-me.z, 0, me.z-hi.Z)
+    return x*x+y*y+z*z > reach*reach
+  end
+  local function attempt(result, subject, ...)
+    result.thread = running()
+    current[result.thread] = result
+    local name = result.Action
+    if not native.inGame() then result.Reason="no_world" return end
+    if type(subject) == "table" and rawget(subject, "_session") and subject._session ~= I.session then
+      result.Reason="world_changed" return
+    end
+    if name == "Attack" or name == "Interact" then
+      if subject ~= nil then
+        local id = type(subject) == "table" and subject.Id or subject
+        check(type(id) == "number" and id % 1 == 0 and id >= -2147483648 and id <= 2147483647,
+          name .. ": expected an entity or its numeric ID")
+        local target = native.entityGet(id)
+        if not target or (type(subject)=="table" and subject.UUID and subject.UUID ~= target.uuid) then
+          result.Reason="missing_entity" return
+        end
+        if outOfReach(target.BoundingBox, "EntityReach") then result.Reason="out_of_reach" return end
+      end
+      return Services.PlayerService[name](subject)
+    elseif name == "ItemInteract" then
+      return ItemService.Interact(subject, ...)
+    elseif name == "MoveItem" then
+      local from, to = I.playerSlot(subject, name), I.playerSlot((...), name)
+      if from == to then result.Reason="same_slot" return 0 end
+      local item = ItemService.GetItem(from)
+      if not item or item.Empty then result.Reason="missing_item" return 0 end
+      return InventoryService.MoveItem(from, ...)
+    elseif name == "Trade" then
+      return VillagerService.Trade(subject, ...)
+    elseif name == "FastCraft" or name == "SlotCraft" then
+      return CraftingService[name](subject, ...)
+    end
+    check(getmetatable(subject)==Block, name .. ": expected a Block")
+    local lo = subject.Position
+    if outOfReach({Min=lo,Max=lo+Vector3.new(1,1,1)}, "BlockReach") then result.Reason="out_of_reach" return end
+    if name == "BlockInteract" then return subject:Interact() end
+    if name == "Break" then return subject:Break(...) end
+    return subject:PacketMine(...)
+  end
+
+I.extend(Services.ActionService, {
+  -- Try(action, ...) runs one action with its usual arguments. Names are Attack or Interact (optional entity),
+  -- ItemInteract (item?, hand?), BlockInteract, Break or PacketMine (Block first), MoveItem, Trade, FastCraft and SlotCraft.
+  -- Returns Status, Reason, Error, Results (original values with n), Sent and Blocked counts. Use PacketService.StartCapture()
+  -- before Try for packet evidence. NotSent means no action packet, Sent means at least one passed outgoing hooks,
+  -- Unknown means evidence was incomplete. A sent request can still fail. Try never changes capture settings.
+  Try = function(action, ...)
+    check(classes[action], "ActionService.Try: unknown action " .. tostring(action))
+    local result = {Action=action, classes=classes[action], Sent=0, Blocked=0, session=I.session}
+    local function execute(...) result.Results = pack(attempt(result, ...)) end
+    local ok, err = pcall(execute, ...)
+    if result.thread then current[result.thread] = nil end
+    result.thread, result.classes = nil, nil
+    if not ok then result.Error = tostring(err) end
+    local values = result.Results
+    if result.Sent > 0 then result.Status = "Sent"
+    elseif result.Incomplete then result.Status = "Unknown"
+    else result.Status = "NotSent" end
+    if not result.Reason then
+      if result.Error then result.Reason = "error"
+      elseif result.Blocked > 0 then result.Reason = result.BlockReason == "Deferred" and "deferred" or "blocked"
+      elseif (action == "Attack" or action == "Interact") and values[1] == false
+        and not values[2] and result.Sent == 0 then result.Status, result.Reason = "NotSent", "no_target"
+      elseif action == "ItemInteract" and values[1] == false then result.Reason = "missing_item"
+      elseif action == "ItemInteract" and values[1] == "busy" then result.Status, result.Reason = "NotSent", "busy"
+      elseif action == "Trade" and values[2] then result.Reason = values[2]
+      elseif result.Incomplete then result.Reason = "capture_unavailable"
+      elseif result.Status == "NotSent" then result.Reason = "no_packet"
+      elseif result.Modified then result.Reason = "modified"
+      else result.Reason = "unconfirmed" end
+    end
+    return result
+  end,
+  -- GetActionStatus(result) checks a Try result without waiting. Returns status and reason. Keep capture running.
+  -- Confirmed means a server acknowledgement matched the exact positive sequence of the last unmodified request.
+  -- Only the latest 64 unmodified, unblocked replies still in capture are checked. A missing ack leaves Sent.
+  -- This confirms processing, never damage, a block change, a trade or an inventory count. Unsequenced actions stay Sent.
+  GetActionStatus = function(result)
+    check(type(result)=="table" and classes[result.Action] and result.Status, "GetActionStatus: expected a Try result")
+    if result.Status ~= "Sent" or not result.Sequence or result.Incomplete or result.Modified then
+      return result.Status, result.Reason
+    end
+    if result.session ~= I.session or not native.inGame() then return "Sent", "world_changed" end
+    local info = Services.PacketService.GetCaptureInfo()
+    if info.Generation ~= result.Generation then return "Sent", "capture_reset" end
+    local replies = Services.PacketService.GetPackets({since=result.PacketId, name="ClientboundBlockChangedAckPacket",
+      direction="in", limit=64, blocked=false, modified=false})
+    for _, packet in ipairs(replies) do
+      if packet.Class=="ClientboundBlockChangedAckPacket" and sequence(packet)==result.Sequence then
+        result.Status = "Confirmed"
+        if result.Reason == "unconfirmed" then result.Reason = "sequence_ack" end
+        break
+      end
+    end
+    return result.Status, result.Reason
+  end,
+})
 end)()

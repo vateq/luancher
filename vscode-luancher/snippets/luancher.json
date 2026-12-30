@@ -41,7 +41,7 @@
   },
   "Loop": {
     "prefix": "lloop",
-    "description": "A loop that runs every tick until the script stops",
+    "description": "A loop that yields between updates until Clear",
     "body": [
       "while true do",
       "\t$0",
@@ -89,14 +89,29 @@
       "end"
     ]
   },
-  "Discord webhook": {
-    "prefix": "lwebhook",
-    "description": "HttpService.SendWebhook",
+  "Inspect outgoing packets": {
+    "prefix": "lcapture",
+    "description": "Read a bounded sample without resending packets",
     "body": [
-      "Services.HttpService.SendWebhook(\"${1:https://discord.com/api/webhooks/ID/TOKEN}\", {",
-      "\tcontent = \"${2:Hello from Luancher}\",",
-      "\tembeds = { { title = \"${3:Title}\", description = \"${4:Text}\", color = 0x3DDC84 } },",
-      "})"
+      "local packets = Services.PacketService",
+      "local since = packets.StartCapture()",
+      "wait(${1:2})",
+      "packets.StopCapture()",
+      "for _, row in ipairs(packets.GetPackets({ since = since, direction = \"out\", blocked = false, limit = 5 })) do",
+      "\tprint(row.Name, row.Id, row.Modified, row.Bundled)",
+      "end"
+    ]
+  },
+  "Attach a local model": {
+    "prefix": "lhat",
+    "description": "Put a model from scripts/workspace on your head",
+    "body": [
+      "local ok, model = pcall(Services.ModelService.Load, \"${1:hat.glb}\")",
+      "if not ok then warn(tostring(model)) return end",
+      "local attachment = model:AttachTo(Services.Players.LocalPlayer, Enum.BodyPart.Head, {",
+      "\tOffset = Vector3.new(0, ${2:0.25}, 0), Scale = 1, HideInFirstPerson = true",
+      "})",
+      "$0"
     ]
   },
   "Run code from a string": {
@@ -142,7 +157,7 @@
     ]
   },
   "GUI window": {
-    "prefix": "lwindow",
+    "prefix": "lpanel",
     "description": "A draggable window with a title and a button",
     "body": [
       "local Create = Services.InstanceService.Create",
@@ -163,14 +178,16 @@
       "button.Text = \"${4:Click me}\"",
       "button.MouseButton1Click:Connect(function()",
       "\t$0",
-      "end)"
+      "end)",
+      "Services.CursorService.Unlock()"
     ]
   },
   "Image": {
     "prefix": "limage",
     "description": "An ImageLabel: a picture in your GUI (luancher:logo, a PNG in the scripts folder or a URL)",
     "body": [
-      "local img = Services.InstanceService.Create(\"ImageLabel\", ${1:gui})",
+      "local ${1:gui} = Services.InstanceService.Create(\"LocalGui\")",
+      "local img = Services.InstanceService.Create(\"ImageLabel\", $1)",
       "img.Size = UDim2.fromOffset(${2:64}, ${2:64})",
       "img.Image = \"${3:luancher:logo}\"",
       "img.ScaleType = \"${4|Stretch,Fit,Crop|}\""
@@ -180,7 +197,7 @@
     "prefix": "lnearest",
     "description": "The nearest player or mob within a radius",
     "body": [
-      "local target = Services.EntityService.GetNearest(${1:6}, function(e) return e.${2|IsPlayer,Alive|} end)",
+      "local target = Services.EntityService.GetNearest(${1:6}, \"${2|living,players|}\")",
       "if target then",
       "\t$0",
       "end"
@@ -240,6 +257,19 @@
       "spawn(function()",
       "\t$0",
       "end)"
+    ]
+  },
+  "Discord webhook": {
+    "prefix": "lwebhook",
+    "description": "HttpService.SendWebhook",
+    "body": [
+      "local url = \"${1:}\"",
+      "if url == \"\" then print(\"Set a private webhook URL first\") return end",
+      "local ok, err = Services.HttpService.SendWebhook(url, {",
+      "\tcontent = \"${2:Hello from Luancher}\",",
+      "\tembeds = { { title = \"${3:Title}\", description = \"${4:Text}\", color = 0x3DDC84 } },",
+      "})",
+      "if not ok then warn(tostring(err)) end"
     ]
   }
 }

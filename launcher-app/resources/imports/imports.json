@@ -15,7 +15,7 @@
     "tagline": "Baritone-like walking, following and mining",
     "description": "Walks to coordinates or the nearest block, follows players and mobs, and finds and mines blocks with the right tool. Turns the camera smoothly only when the direction really changes. Adds the chat commands /goto, /follow, /mine and /stop through the pathing_commands.lua example.",
     "icon": "route",
-    "example": "local Pathing = require(\"pathing\")\nPathing.Goto(Vector3.new(100, 64, -20))\nPathing.Mine(\"minecraft:iron_ore\", 8)\nPathing.RegisterCommands()  -- /goto, /follow, /mine, /stop"
+    "example": "local Path = require(\"pathing\")\nPath.SetOptions({ sprint = false })\nPath.RegisterCommands()\nprint(\"Use /goto x y z to walk\")\nprint(\"Use /stop to cancel\")"
   },
   {
     "id": "humancam",
@@ -24,7 +24,7 @@
     "tagline": "Camera moves that look like a person, not a robot",
     "description": "Reaction time, eased and slightly curved moves with a small overshoot, aiming at a random spot of the target instead of its exact center, glances and casual looking around. Built on CameraService's human mode.",
     "icon": "eye",
-    "example": "local HumanCam = require(\"humancam\")\nHumanCam.SetProfile(\"calm\")\nHumanCam.LookAt(Services.Blocks.GetTargetBlock())\nHumanCam.Glance(Vector3.new(0, 70, 0), 0.6)\nHumanCam.Follow(Services.EntityService.GetTarget())"
+    "example": "local Camera = require(\"humancam\")\nCamera.SetProfile(\"calm\")\nif not Services.RunService.IsInGame() then return end\nlocal target = Services.Blocks.GetTargetBlock()\nif target then Camera.LookAt(target) end"
   },
   {
     "id": "esplib",
@@ -33,7 +33,7 @@
     "tagline": "Lag-free boxes, tracers and name tags for entities and blocks",
     "description": "ESP built from RenderService 3D drawings: boxes and tracers are drawn every frame with interpolated entity positions, so they follow moving mobs without lag. Name tags and health bars use BillboardService. Filter and color functions decide what is shown. ESP.Blocks marks blocks (beacons, spawners, ores) up to 128 blocks away.",
     "icon": "eye",
-    "example": "local ESP = require(\"esplib\")\nlocal esp = ESP.new({ Tracers = true, MaxDistance = 64,\n  Filter = function(e) return e.TypeName == \"Monster\" end }):Start()\n-- later: esp:Set(\"Tracers\", false)  esp:Stop()\nlocal beacons = ESP.Blocks({ Blocks = { Enum.Blocks.Beacon }, Tracers = true }):Start()"
+    "example": "local ESP = require(\"esplib\")\nlocal function monsters(e) return e.TypeName == \"Monster\" end\nlocal view = ESP.new({ Filter = monsters, MaxDistance = 32 })\nview:Start()\nprint(\"Nearby monsters\", view:Count())"
   },
   {
     "id": "timers",
@@ -42,7 +42,7 @@
     "icon": "bolt",
     "tagline": "Every, After, Repeat, Cooldown and Debounce in one line",
     "description": "Runs code every few seconds, once later, a number of times, or at most once in a while, without writing your own tick counters. Timers can be cancelled, skip time outside a world, and never fire a burst of calls after a lag spike.",
-    "example": "local Timers = require(\"timers\")\nlocal t = Timers.Every(5, function() print(\"5 s\") end)  -- t:Cancel()\nTimers.After(2, function() print(\"later\") end)\nlocal hit = Timers.Cooldown(0.5, function(e) e:Attack() end)"
+    "example": "local Timers = require(\"timers\")\nlocal function count(n) print(\"Tick\", n) end\nTimers.Repeat(3, 1, count)\nTimers.After(4, function() print(\"Done\") end)\nprint(\"One tick per second\")"
   },
   {
     "id": "hudstats",
@@ -51,7 +51,7 @@
     "icon": "cpu",
     "tagline": "FPS, CPS, ping, coordinates and more on the HUD",
     "description": "Shows FPS, clicks per second, ping, coordinates, nether coordinates, facing, biome, speed, time and more as a list on the HUD. Add your own lines with one function.",
-    "example": "local Hud = require(\"hudstats\")\nHud.Show({ \"fps\", \"cps\", \"ping\", \"coords\", \"nether\" })\nHud.AddItem(\"hp\", function() return \"HP \" .. math.floor(Services.PlayerService.GetHealth()) end)"
+    "example": "local Hud = require(\"hudstats\")\nlocal function hp() return \"HP \" .. Services.PlayerService.GetHealth() end\nHud.AddItem(\"health\", hp)\nHud.Show({ \"fps\", \"coords\", \"health\" }, { Every = 10 })\nprint(\"HUD updates twice a second\")"
   },
   {
     "id": "waypoints",
@@ -60,7 +60,7 @@
     "icon": "route",
     "tagline": "Waypoints through walls, a death point and a HUD compass",
     "description": "Labels with the distance and a beam for every waypoint, an automatic \"death\" waypoint where you die, an arrow on the HUD that points to a waypoint, and the chat command /wp (add, del, list, show, hide, to). Saved per server and dimension.",
-    "example": "local WP = require(\"waypoints\")\nWP.TrackDeaths()\nWP.RegisterCommands()   -- /wp add base, /wp to base\nWP.ShowAll()"
+    "example": "local Points = require(\"waypoints\")\nPoints.RegisterCommands()\nPoints.ShowAll({ Beam = false })\nprint(\"Use /wp add base to save a location\")\nprint(\"Use /wp list to see your waypoints\")"
   },
   {
     "id": "inventory",
@@ -69,7 +69,7 @@
     "icon": "box",
     "tagline": "Auto refill, durability warnings and chest sorting",
     "description": "Refills hotbar stacks from your backpack, warns before a tool or armor piece breaks, and sorts the open chest or your inventory with one key.",
-    "example": "local Inv = require(\"inventory\")\nInv.AutoRefill()\nInv.DurabilityWarning({ Percent = 10 })\nInv.SortKey(Enum.KeyCode.R)  -- R sorts the open chest"
+    "example": "local Inv = require(\"inventory\")\nlocal limit = 10\nInv.DurabilityWarning({ Percent = limit })\nInv.SortKey(Enum.KeyCode.R)\nprint(\"Press R to sort the open chest or backpack\")"
   },
   {
     "id": "quickkeys",
@@ -78,7 +78,7 @@
     "icon": "bolt",
     "tagline": "Toggle sneak, auto sprint, zoom and on/off keys",
     "description": "Toggle sneak and sprint, auto sprint, hold-to-zoom, a fullbright key, and Toggle(key, fn) for any feature you switch on and off.",
-    "example": "local Keys = require(\"quickkeys\")\nKeys.ToggleSneak(Enum.KeyCode.LeftControl)\nKeys.AutoSprint()\nKeys.Zoom(Enum.KeyCode.C, 4)\nKeys.Toggle(Enum.KeyCode.G, function(on) Services.PlayerService.SetFly(on) end, \"Fly\")"
+    "example": "local Keys = require(\"quickkeys\")\nlocal function toggle(on) print(\"Toggle\", on) end\nKeys.Toggle(Enum.KeyCode.G, toggle)\nKeys.Zoom(Enum.KeyCode.C, 3)\nprint(\"G toggles a message, hold C to zoom\")"
   },
   {
     "id": "speedrun",
@@ -87,7 +87,7 @@
     "icon": "play",
     "tagline": "A HUD timer with splits and your best time",
     "description": "Starts at your first step, shows the time and splits on the HUD, splits by itself at the Nether, a blaze rod, the stronghold, the End and the dragon, and saves your best time.",
-    "example": "local Run = require(\"speedrun\")\nRun.Start()\nRun.AutoSplits()"
+    "example": "local Run = require(\"speedrun\")\nRun.Start({ Now = true })\nRun.Split(\"Start\")\nprint(\"Elapsed\", Run.Format(Run.GetTime()))\nprint(\"Use Clear to remove the timer\")"
   },
   {
     "id": "profiler",
@@ -96,7 +96,7 @@
     "icon": "cpu",
     "tagline": "Find the slow part of your script",
     "description": "Times functions and blocks of code: calls, total, average and worst time, printed as a table or shown on the HUD.",
-    "example": "local Profiler = require(\"profiler\")\nlocal scan = Profiler.Wrap(\"scan\", function() return Services.Blocks.FindBlocks(\"diamond_ore\", 32) end)\nscan()\nProfiler.Report()"
+    "example": "local Profiler = require(\"profiler\")\nlocal values = { 7, 3, 9, 2 }\nProfiler.Measure(\"sort\", table.sort, values)\nprint(\"Sorted\", values)\nProfiler.Report()"
   },
   {
     "id": "build",
@@ -105,7 +105,7 @@
     "icon": "box",
     "tagline": "Build structures from the blocks in your inventory",
     "description": "Places a structure block by block: the lowest layer first, nearest first, picking each block from the inventory and walking closer with Pathing when needed. Shapes (Box, Walls, Floor, Line, Cylinder, Sphere), Rotate, Shift and Merge; Copy a region of the world, Save and Load it, check Materials and Missing items, Preview with outlines. /build chat commands through RegisterCommands.",
-    "example": "local Build = require(\"build\")\nlocal hut = Build.Box(Vector3.new(0, 0, 0), Vector3.new(4, 3, 4), \"cobblestone\", { Hollow = true })\nprint(Build.Missing(hut))\nBuild.Run(Services.PlayerService.GetBlockPosition() + Vector3.new(2, 0, 0), hut)"
+    "example": "local Build = require(\"build\")\nlocal start = Vector3.new(0, 0, 0)\nlocal hut = Build.Box(start, Vector3.new(4, 3, 4), \"minecraft:glass\", { Hollow = true })\nprint(\"Blocks\", #hut)\nprint(\"Materials\", Build.Materials(hut))"
   },
   {
     "id": "macro",
@@ -114,7 +114,7 @@
     "icon": "play",
     "tagline": "Record keys, clicks and looking around, then play it back",
     "description": "Records the keys and mouse buttons you press, where you look and the hotbar slot, tick by tick. Plays it back with simulated buttons (Minecraft bindings react like to real ones), once, a number of times or in a loop, faster or slower, with exact or relative turning. Macros are saved between runs. Macro.Bind gives you a record key and a play key in one line.",
-    "example": "local Macro = require(\"macro\")\nMacro.Bind(Enum.KeyCode.F6, Enum.KeyCode.F7, \"farm\", { Loop = true })\n-- F6: record / stop, F7: play / stop"
+    "example": "local Macro = require(\"macro\")\nlocal names = Macro.List()\nprint(\"Saved recordings\", #names)\nfor _, name in ipairs(names) do print(name) end\nprint(\"Recording\", Macro.IsRecording())"
   },
   {
     "id": "stats",
@@ -123,6 +123,24 @@
     "icon": "cpu",
     "tagline": "Session and all-time stats: mined, placed, kills, distance",
     "description": "Counts play time, distance, blocks mined and placed, hits, kills, deaths, damage taken, jumps and items gained, for this session and for all time (saved). Shows them in your own sidebar, fires OnChange, and takes your own counters with Stats.Add.",
-    "example": "local Stats = require(\"stats\")\nStats.ShowSidebar()\nStats.OnChange:Connect(function(name, value) if name == \"Kills\" then print(\"Kills:\", value) end end)"
+    "example": "local Stats = require(\"stats\")\nStats.Start()\nStats.OnChange:Connect(function(name, value)\n  if name == \"Jumps\" then print(\"Jumps\", value) end\nend)"
+  },
+  {
+    "id": "panels",
+    "name": "Panels",
+    "file": "panels.lua",
+    "icon": "box",
+    "tagline": "Create draggable tabbed windows and searchable lists with a fixed number of rows.",
+    "description": "Create a window, add tabs and search a list by typing part of a name. Reuse the same rows when changing pages. Use win:Every(10, refresh) to update values twice a second and win:CloseButton() to let the user close the window and release its connections and cursor binding.",
+    "example": "local Panels = require(\"panels\")\nlocal win = Panels.Window(\"Palette   /   K for cursor\")\nlocal tab = win:Tab(\"Colors\")\nwin:Search(tab, { \"Blue\", \"Green\", \"Red\" }, print)\nwin:BindCursor(Enum.KeyCode.K)"
+  },
+  {
+    "id": "charts",
+    "name": "Charts",
+    "file": "charts.lua",
+    "icon": "cpu",
+    "tagline": "Plot a rolling history of non-negative samples in a fixed number of bars.",
+    "description": "Use Charts.Bars inside a frame or GUI. Push one number per sample. Bars share a rolling scale or use a fixed maximum. Reset clears the history.",
+    "example": "local Charts = require(\"charts\")\nlocal gui = Services.InstanceService.Create(\"LocalGui\")\nlocal chart = Charts.Bars(gui, 8, 8, 240, 64, 16)\nfor i = 1, 16 do chart:Push(i * i) end\nprint(\"Showing the first sixteen squares\")"
   }
 ]

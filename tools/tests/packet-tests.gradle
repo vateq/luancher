@@ -1,0 +1,75 @@
+// From the worktree root on Windows:
+// powershell -NoProfile -ExecutionPolicy Bypass -File ..\build.ps1 -I ../tools/tests/packet-tests.gradle packetTest
+// Opt-in tasks use Loom's existing classpath. Nothing is added to the released jar.
+gradle.projectsEvaluated {
+    def mod = gradle.rootProject
+    def tests = mod.file('../tools/tests/packets')
+    def main = mod.sourceSets.main
+    def output = mod.layout.buildDirectory.dir('packet-tests')
+    // Read one pinned tree into the ignored build directory. Never switch branches or change user files.
+    def archive = output.get().file('0.6.0.zip').asFile
+    def legacySpy = output.get().file('legacy/ReleasePacketSpy.java').asFile
+    def release = mod.tasks.register('packetReleaseFixtures', Exec) {
+        workingDir mod.projectDir.parentFile
+        def spyPath = 'lua-mod/src/main/java/dev/luancher/mod/PacketSpy.java'
+        doFirst { archive.parentFile.mkdirs() }
+        commandLine 'git', 'archive', '--format=zip', "--output=${archive.absolutePath}", '2137c5b',
+            'lua-mod/src/main/resources/assets/luancher/lua/', 'launcher-app/resources/imports/',
+            'launcher-app/resources/scripts/', spyPath
+        doLast {
+            new java.util.zip.ZipFile(archive).withCloseable { zip ->
+                // Keep both implementations on the same classpath. Change only the class name.
+                def source = zip.getInputStream(zip.getEntry(spyPath)).getText('UTF-8')
+                legacySpy.parentFile.mkdirs()
+                legacySpy.setText(source.replace('PacketSpy', 'ReleasePacketSpy'), 'UTF-8')
+            }
+        }
+    }
+    def compile = mod.tasks.register('compilePacketChecks', JavaCompile) {
+        dependsOn release
+        source legacySpy
+        dependsOn mod.tasks.named('classes')
+        source mod.fileTree(tests) { include '*.java' }
+        source mod.fileTree(mod.file('../tools/tests/compat')) { include '*.java' }
+        classpath = main.compileClasspath + main.output
+        destinationDirectory = output.map { it.dir('classes') }
+        options.encoding = 'UTF-8'
+        options.release.set(25)
+    }
+    def requests = output.get().file('bridge-requests.txt').asFile
+    def clients = mod.tasks.register('packetBridgeClients', Exec) {
+        workingDir mod.projectDir.parentFile
+        doFirst { requests.parentFile.mkdirs() }
+        commandLine 'node', new File(tests, 'bridge-clients.cjs').absolutePath, requests.absolutePath
+    }
+    def configureOffline = { JavaExec task ->
+        task.with {
+            dependsOn compile
+            workingDir mod.projectDir.parentFile
+            // The full client runtime would require Fabric's dev launcher. Only Lua needs a native jar.
+            def lua = mod.fileTree(new File(gradle.gradleUserHomeDir, 'caches/modules-2/files-2.1/party.iroiro.luajava/lua51-platform')) {
+                include "${mod.property('luajava_version')}/**/*-natives-desktop.jar"
+            }
+            classpath = mod.files(compile.flatMap { it.destinationDirectory }) + main.output + lua + main.compileClasspath
+            // Do not load Minecraft's rolling file logger. LuaLog assertions inspect the script log directly.
+            systemProperty 'log4j2.configurationFile', new File(tests, 'log4j2-test.xml').toURI().toString()
+            def tmp = output.get().dir('tmp').asFile
+            doFirst { tmp.mkdirs() }
+            systemProperty 'java.io.tmpdir', tmp.absolutePath
+            systemProperty 'user.home', tmp.absolutePath
+            jvmArgs '--enable-native-access=ALL-UNNAMED', '-XX:ActiveProcessorCount=2'
+            maxHeapSize = '144m'
+        }
+    }
+    def compatibility = mod.tasks.register('packetCompatibility', JavaExec) {
+        configureOffline(delegate)
+        systemProperty 'luancher.release', archive.absolutePath
+        mainClass.set('dev.luancher.mod.Compatibility')
+    }
+    mod.tasks.register('packetTest', JavaExec) {
+        configureOffline(delegate)
+        dependsOn clients, compatibility
+        systemProperty 'luancher.test.requests', requests.absolutePath
+        mainClass.set('dev.luancher.mod.PacketChecks')
+    }
+}

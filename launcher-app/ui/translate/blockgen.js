@@ -177,6 +177,7 @@
     + 'unm,concat,len,eq,lt,le,index,newindex,call,assert,collectgarbage,dofile,error,_G,getmetatable,inpairs,load,loadfile,next,pairs,pcall,'
     + 'print,rawequal,rawget,rawlen,rawset,select,setmetatable,tonumber,tostring,type,_VERSION,xpcall,require,package,string,table,math,bit32,'
     + 'io,file,os,debug';
+  T.luaReservedWords = LUA_RESERVED.split(',');
   const ORDER = { ATOMIC: 0, HIGH: 1, EXPONENTIATION: 2, UNARY: 3, MULTIPLICATIVE: 4, ADDITIVE: 5, CONCATENATION: 6, RELATIONAL: 7, AND: 8, OR: 9, NONE: 99 };
   class LuaGen extends CodeGenerator {
     constructor(forBlock) {
@@ -408,7 +409,9 @@
     const B = T.BLOCKS;
     let { code, names } = T.blocksToCode(state);
     if (!code) code = '-- (no blocks yet: drag an event from "Events", then put blocks inside it)';
-    return B.header(name) + B.localsLine(code, names) + code + '\n\n' + B.MARK + '\n' + JSON.stringify(state) + '\n' + B.END + '\n';
+    // A text field can contain the long comment terminator. JSON.parse restores the escaped bracket.
+    const json = JSON.stringify(state).replace(/\](?===\])/g, '\\u005d');
+    return B.header(name) + B.localsLine(code, names) + code + '\n\n' + B.MARK + '\n' + json + '\n' + B.END + '\n';
   };
 
   T.blockgen = { Names, CodeGenerator, LuaGen, JWorkspace, ORDER };

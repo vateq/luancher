@@ -83,7 +83,11 @@ function createLogParser(emit) {
       event = { logger: start[1].split('.').pop(), time: Number(start[2]), level: start[3], thread: start[4], message: [], throwable: [] };
       return;
     }
-    if (!event) { if (line.trim()) emit({ level: 'INFO', text: line }); return; }
+    if (!event) {
+      const level = /\[[^\]]*\/(INFO|ERROR|FATAL|WARN|DEBUG)\]/.exec(line)?.[1] || 'INFO';
+      if (line.trim()) emit({ level, text: line });
+      return;
+    }
     if (line.includes('</log4j:Event>')) {
       const t = new Date(event.time).toTimeString().slice(0, 8);
       const text = `${t} [${event.thread}/${event.level}] ${event.logger}: ${event.message.join('\n')}`;
@@ -101,18 +105,38 @@ function createLogParser(emit) {
   };
 }
 
+// Mask individual credential values. A log message describing a token error
+// or mentioning a cookie must still be readable, including text after a value.
+function redact(text, secret) {
+  const safe = secret ? text.replaceAll(secret, '<token>') : text;
+  return safe
+    .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{8,}/g, '<redacted>')
+    .replace(/(\bBearer[ \t]+)[\w~+/-](?:[\w~+./-]{14,}[\w~+/-])={0,2}/gi, '$1<redacted>')
+    .replace(/(\b(?:(?:access|refresh|id)[_-]?token|token|authorization|x-api-key|api[_-]?key|key|password|(?:client[_-]?)?secret|cookie|sid|session(?:[_-]?id)?)["']?[ \t]*[:=][ \t]*["']?)([\w~+/-][\w~+./-]{14,}[\w~+/-]={0,2})/gi,
+      (match, label, value) => {
+        const sample = value.slice(0, 128);
+        const hex = /^[a-f\d]{24,}$/i.test(sample) && /[a-f]/i.test(sample);
+        const mixedCase = /[a-z]/.test(sample) && /[A-Z]{2}|[a-z][A-Z][a-z][A-Z]/.test(sample);
+        const mixed = mixedCase || (/[a-z]/i.test(sample) && /\d/.test(sample));
+        return hex || (mixed && new Set(sample).size >= 7) ? label + '<redacted>' : match;
+      });
+}
+
 /** Starts the game and streams its output to `onLine`. Returns the child process. */
 function start(plan, instance, account, { onLine, onExit }) {
   const cmd = buildCommand(plan, instance, account);
   fs.mkdirSync(paths.logs, { recursive: true });
   const logFile = path.join(paths.logs, `${(arguments[3] && arguments[3].logName) || instance.id}-latest.log`);
   const log = fs.createWriteStream(logFile);
+  log.on('error', () => onLine({ level: 'WARN', text: '[Luancher] Cannot write game log. Check free disk space and permissions.' }));
   // The access token never goes into the log file.
   const secret = account && account.accessToken;
-  const shown = cmd.args.map(a => (secret && a === secret ? '<token>' : a.length > 300 ? a.slice(0, 300) + '…' : a));
-  log.write(`> ${cmd.java} ${shown.join(' ')}\n\n`);
+  // JVM options may contain arbitrary user-provided credentials.
+  log.write('> ' + redact(cmd.java, secret) + '\n\n');
 
-  const child = spawn(cmd.java, cmd.args, { cwd: cmd.cwd, windowsHide: false });
+  let child;
+  try { child = spawn(cmd.java, cmd.args, { cwd: cmd.cwd, windowsHide: false }); }
+  catch { log.end(); throw new Error('Java could not start. Check Custom Java and JVM arguments.'); }
   const pipe = (stream, parse) => {
     let buf = '';
     stream.setEncoding('utf8');
@@ -122,13 +146,19 @@ function start(plan, instance, account, { onLine, onExit }) {
       buf = lines.pop();
       for (const line of lines) parse(line);
     });
+    stream.on('end', () => { if (buf) parse(buf); });
   };
-  const emit = entry => { log.write(entry.text + '\n'); onLine(entry); };
+  const emit = entry => {
+    entry.text = redact(entry.text, secret);
+    if (!log.destroyed) log.write(entry.text + '\n');
+    onLine(entry);
+  };
   pipe(child.stdout, createLogParser(emit));
   pipe(child.stderr, line => emit({ level: 'ERROR', text: line }));
-  child.on('error', err => onLine({ level: 'ERROR', text: `[Luancher] Could not start Java: ${err.message}` }));
-  child.on('exit', code => { log.end(); onExit(code, logFile); });
+  child.once('error', () => emit({ level: 'ERROR', text: '[Luancher] Java could not start. Check Custom Java and JVM arguments.' }));
+  // A failed spawn may never emit exit. close also waits for the last stderr chunks.
+  child.once('close', code => { log.end(); onExit(code, logFile); });
   return child;
 }
 
-module.exports = { start, buildCommand, offlineUuid };
+module.exports = { start, buildCommand, offlineUuid, redact };

@@ -15,9 +15,11 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static dev.luancher.mod.LuaApi.NONE;
@@ -36,8 +38,9 @@ public final class Events {
     private record Listener(LuaScript owner, String kind) {}
     private static final List<Listener> LISTENERS = new CopyOnWriteArrayList<>();
     /** Cancelled events that can still be replayed: id -> action. The newest 256 are kept. */
-    private static final Map<Long, Runnable> REPLAY = new LinkedHashMap<>(64, 0.75f, false) {
-        @Override protected boolean removeEldestEntry(Map.Entry<Long, Runnable> e) { return size() > 256; }
+    private record Replay(Runnable action, Set<Integer> recipients) {}
+    private static final Map<Long, Replay> REPLAY = new LinkedHashMap<>(64, 0.75f, false) {
+        @Override protected boolean removeEldestEntry(Map.Entry<Long, Replay> e) { return size() > 256; }
     };
     private static long nextId;
     /** > 0 while a replayed action runs: it is not an event again. */
@@ -45,21 +48,52 @@ public final class Events {
 
     static boolean owns(LuaScript s) { for (Listener l : LISTENERS) if (l.owner == s) return true; return false; }
 
-    static void releaseOwnedBy(LuaScript s) { LISTENERS.removeIf(l -> s == null || l.owner == s); }
+    // Netty can inspect immutable type information, but never the player or the Lua state.
+    static boolean interested(Packet<?> p) {
+        if (LISTENERS.isEmpty()) return false;
+        if (p instanceof ServerboundPlayerActionPacket action)
+            return action.getAction() == ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND && wants("swap_hands");
+        if (p instanceof ClientboundSetEntityMotionPacket) return wants("velocity");
+        if (p instanceof ClientboundExplodePacket) return wants("explosion");
+        if (p instanceof ClientboundPlayerPositionPacket) return wants("teleport");
+        if (p instanceof ClientboundPlayerCombatKillPacket) return wants("death");
+        if (p instanceof ClientboundPlayerChatPacket || p instanceof ClientboundSystemChatPacket s && !s.overlay())
+            return wants("chat_message");
+        return false;
+    }
+
+    static void releaseOwnedBy(LuaScript s) {
+        LISTENERS.removeIf(l -> s == null || l.owner == s);
+        // A handler can disconnect and still have a live coroutine holding the event.
+        if (s == null) resetState();
+        else REPLAY.values().removeIf(r -> r.recipients.remove(s.execution) && r.recipients.isEmpty());
+    }
+
+    static void resetState() {
+        REPLAY.clear();
+        lastHealth = -1;
+        breakPos = null;
+        leftHeldCancelled = breakCancelled = closeCancelled = closeHandled = inClose = false;
+        wasSneaking = wasSprinting = false;
+    }
 
     static void register(Map<String, LuaApi.Native> n) {
-        // eventListen(kind): the script's EventService gets this kind of event ("*" = every kind).
+        // eventListen(kind, enabled?): the script's EventService gets this kind of event ("*" = every kind).
         n.put("eventListen", (sc, l) -> {
             String kind = str(l, 1);
+            if (!l.isNoneOrNil(2) && !l.toBoolean(2)) {
+                LISTENERS.removeIf(x -> x.owner == sc && x.kind.equals(kind));
+                return NONE;
+            }
             for (Listener x : LISTENERS) if (x.owner == sc && x.kind.equals(kind)) return NONE;
             LISTENERS.add(new Listener(sc, kind));
             return NONE;
         });
         // eventReplay(id): runs the action of a cancelled event now. True when it was still kept.
         n.put("eventReplay", (sc, l) -> {
-            Runnable r = REPLAY.remove((long) l.toNumber(1));
+            Replay r = REPLAY.remove((long) l.toNumber(1));
             if (r == null) return of(false);
-            replay(r);
+            replay(r.action);
             return of(true);
         });
         n.put("eventKept", (sc, l) -> of(REPLAY.containsKey((long) l.toNumber(1))));
@@ -90,14 +124,18 @@ public final class Events {
         if (!mc.isSameThread()) return false;
         long id = ++nextId;
         boolean cancelled = false;
-        java.util.Set<LuaScript> asked = new java.util.HashSet<>();
+        Set<LuaScript> asked = new HashSet<>();
         for (Listener l : LISTENERS) {
             if (!(l.kind.equals(kind) || l.kind.equals("*")) || !asked.add(l.owner)) continue;
             if (!l.owner.isRunning()) { LISTENERS.remove(l); continue; }
             Object r = l.owner.callSync("event", kind, (double) id, cancelable, cancelled, data);
             if (r instanceof Boolean b && cancelable) cancelled = b;
         }
-        if (cancelled && replay != null) REPLAY.put(id, replay);
+        if (cancelled && replay != null) {
+            Set<Integer> recipients = new HashSet<>();
+            for (LuaScript script : asked) if (script.isRunning()) recipients.add(script.execution);
+            if (!recipients.isEmpty()) REPLAY.put(id, new Replay(replay, recipients));
+        }
         return cancelled;
     }
 
@@ -127,7 +165,7 @@ public final class Events {
 
     /** True = do not break. Holding the button on the same block gives one event, not one per tick. */
     public static boolean onBreak(BlockPos pos, net.minecraft.core.Direction face) {
-        if (!active()) return false;
+        if (!active() || !wants("break")) { breakPos = null; return false; }
         Minecraft mc = Minecraft.getInstance();
         long now = mc.level == null ? 0 : mc.level.getGameTime();
         if (pos.equals(breakPos) && now - breakTick <= 2) { breakTick = now; return breakCancelled; }
@@ -253,23 +291,7 @@ public final class Events {
     }
 
     /** Health from the last set_health packet (entity data can change the player's health before it arrives). */
-    private static volatile float lastHealth = -1;
-    private static final Map<Packet<?>, Float> PREV_HEALTH = new java.util.IdentityHashMap<>();
-
-    /** Network thread, every incoming packet: remembers the health before each set_health. */
-    static void seen(Packet<?> p) {
-        if (!(p instanceof ClientboundSetHealthPacket h)) return;
-        float prev = lastHealth;
-        lastHealth = h.getHealth();
-        if (prev >= 0 && active()) synchronized (PREV_HEALTH) { if (PREV_HEALTH.size() > 64) PREV_HEALTH.clear(); PREV_HEALTH.put(p, prev); }
-    }
-
-    /** Incoming packets that have events: worth taking off the network thread. */
-    static boolean wantsIncoming(Packet<?> p) {
-        if (!active()) return false;
-        String kind = incomingKind(p);
-        return kind != null && wants(kind);
-    }
+    private static float lastHealth = -1;
 
     private static String incomingKind(Packet<?> p) {
         Minecraft mc = Minecraft.getInstance();
@@ -285,6 +307,8 @@ public final class Events {
 
     /** Incoming packet on the game thread, before the game handles it: true = drop it. */
     static boolean incomingPacket(Packet<?> p) {
+        float previous = lastHealth;
+        if (p instanceof ClientboundSetHealthPacket health) lastHealth = health.getHealth();
         if (!active()) return false;
         String kind = incomingKind(p);
         if (kind == null || !wants(kind)) return false;
@@ -294,9 +318,7 @@ public final class Events {
         switch (kind) {
             case "damage" -> {
                 ClientboundSetHealthPacket h = (ClientboundSetHealthPacket) p;
-                Float prev;
-                synchronized (PREV_HEALTH) { prev = PREV_HEALTH.remove(p); }
-                float old = prev != null ? prev : mc.player == null ? h.getHealth() : mc.player.getHealth();
+                float old = previous >= 0 ? previous : mc.player == null ? h.getHealth() : mc.player.getHealth();
                 if (h.getHealth() >= old) return false;        // only when health goes down
                 d = data("amount", (double) (old - h.getHealth()), "health", (double) h.getHealth(), "old", (double) old);
             }

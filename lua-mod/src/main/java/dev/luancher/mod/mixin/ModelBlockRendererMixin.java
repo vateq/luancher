@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.XRay;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
@@ -16,6 +17,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class ModelBlockRendererMixin {
     @Inject(method = "shouldRenderFace", at = @At("HEAD"), cancellable = true)
     private void luancher$seeThrough(BlockAndTintGetter level, BlockState state, Direction dir, BlockPos neighbor, CallbackInfoReturnable<Boolean> cir) {
-        if (XRay.seeThrough(level, neighbor)) cir.setReturnValue(true);
+        if (ClientFeature.XRAY.disabled()) return;
+        try {
+            if (XRay.seeThrough(level, neighbor)) cir.setReturnValue(true);
+        } catch (Throwable failure) { ClientFeature.XRAY.fail(failure); }
     }
 }

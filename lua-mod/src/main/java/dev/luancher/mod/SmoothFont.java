@@ -72,12 +72,13 @@ final class SmoothFont {
         double unitToPx = (EM / REF) * sx;
 
         m.pushMatrix();
-        m.identity();
-        m.scale((float) (1 / gui), (float) (1 / gui));
-        int shadowOff = Math.max(1, (int) Math.round(sy * 0.6));
-        if (shadow) run(g, f, s, ox + shadowOff, baseY + shadowOff, unitToPx, sizeQ, shade(color), true);
-        run(g, f, s, ox, baseY, unitToPx, sizeQ, color, false);
-        m.popMatrix();
+        try {
+            m.identity();
+            m.scale((float) (1 / gui), (float) (1 / gui));
+            int shadowOff = Math.max(1, (int) Math.round(sy * 0.6));
+            if (shadow) run(g, f, s, ox + shadowOff, baseY + shadowOff, unitToPx, sizeQ, shade(color), true);
+            run(g, f, s, ox, baseY, unitToPx, sizeQ, color, false);
+        } finally { m.popMatrix(); }
         return true;
     }
 
@@ -142,9 +143,9 @@ final class SmoothFont {
         synchronized Font base() {
             if (base == null) {
                 java.util.Set<String> have = new java.util.HashSet<>();
-                try {
+                ClientFeature.FONT_DISCOVERY.run(() -> {
                     for (String n : java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames()) have.add(n);
-                } catch (Throwable ignored) {}
+                });
                 String pick = names[names.length - 1];
                 for (String n : names) if (have.contains(n)) { pick = n; break; }
                 base = new Font(pick, Font.PLAIN, 1);

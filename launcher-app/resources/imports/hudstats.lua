@@ -1,30 +1,39 @@
--- hudstats.lua (library): FPS, CPS, ping, coordinates, direction and more on the HUD in one line of code.
---
+-- Show a configurable list of live values on the HUD.
+-- Example
 --   local Hud = require("hudstats")
---   Hud.Show()                                            -- FPS, CPS, ping, XYZ, direction, biome
---   Hud.Show({ "fps", "cps", "ping", "coords" }, { X = 4, Y = 30, Color = Color3.fromRGB(61, 220, 132) })
---   Hud.Hide()
---   print(Hud.GetCPS())                                   -- left clicks in the last second
---
--- Items: fps, cps, ping, coords, nether (overworld <-> nether coordinates), direction, biome, speed, time, day,
--- players, light, tps-free clock (time). Add your own: Hud.AddItem("hp", function() return "HP " .. math.floor(Services.PlayerService.GetHealth()) end)
+--   local function hp() return "HP " .. Services.PlayerService.GetHealth() end
+--   Hud.AddItem("health", hp)
+--   Hud.Show({ "fps", "coords", "health" }, { Every = 10 })
+--   print("HUD updates twice a second")
+
+-- Items include fps, cps, ping, coords, nether, direction, biome, speed, time, day, players and light.
 local Hud = {}
 
 local ps, hud, run = Services.PlayerService, Services.HudService, Services.RunService
 local ITEMS = {}
 local ORDER = { "fps", "cps", "ping", "coords", "direction", "biome" }
 
-local clicks = {}
-Services.EventService.OnClick:Connect(function(_, e)
+local clicks, clickConnection = {}, nil
+local function prune(now)
+  while clicks[1] and now - clicks[1] > 1 do table.remove(clicks, 1) end
+end
+local function recordClick(_, e)
   if e and e.Button ~= "Left" then return end
-  clicks[#clicks + 1] = os.clock()
-end)
-function Hud.GetCPS()
   local now = os.clock()
-  local keep = {}
-  for _, t in ipairs(clicks) do if now - t <= 1 then keep[#keep + 1] = t end end
-  clicks = keep
-  return #keep
+  prune(now)
+  clicks[#clicks + 1] = now
+end
+local function trackClicks()
+  if not clickConnection or not clickConnection.Connected then
+    clickConnection = Services.EventService.OnClick:Connect(recordClick)
+  end
+end
+-- Keep standalone GetCPS compatible with scripts that start measuring at require time.
+trackClicks()
+function Hud.GetCPS()
+  trackClicks()
+  prune(os.clock())
+  return #clicks
 end
 
 local DIRS = { "S", "SW", "W", "NW", "N", "NE", "E", "SE" }
@@ -64,38 +73,70 @@ ITEMS.day = function() return "Day " .. tostring(game.World.Day or "?") end
 ITEMS.players = function() return "Players " .. tostring(game.World.PlayerCount or "?") end
 ITEMS.light = function() return "Light " .. tostring(game.World.Light or "?") end
 
-function Hud.AddItem(name, fn) ITEMS[name] = fn end
+function Hud.AddItem(name, fn)
+  assert(type(name) == "string" and name ~= "", "Hud.AddItem: expected a name")
+  assert(type(fn) == "function" or fn == nil, "Hud.AddItem: expected a function or nil")
+  ITEMS[name] = fn
+end
 
 local conn, shown = nil, {}
 
-function Hud.Hide()
-  if conn then conn:Disconnect() conn = nil end
+local function clearLines()
   for id in pairs(shown) do hud.Remove(id) end
   shown = {}
+  lastPos, speed = nil, 0
+end
+
+-- Hide() removes the HUD and releases the click listener. GetCPS() starts listening again.
+function Hud.Hide()
+  if conn then conn:Disconnect() conn = nil end
+  if clickConnection then clickConnection:Disconnect() clickConnection = nil end
+  clearLines()
 end
 
 -- Show(items?, opts?): opts.X, opts.Y (top left of the list), opts.Color, opts.Spacing (pixels, default 10),
 -- opts.Every (ticks between updates, default 5).
 function Hud.Show(items, opts)
+  assert(items == nil or type(items) == "table" and #items <= 32, "Hud.Show: expected a list of up to 32 item names")
+  for _, name in ipairs(items or ORDER) do
+    assert(type(name) == "string" and name ~= "", "Hud.Show: expected item names")
+  end
+  assert(opts == nil or type(opts) == "table", "Hud.Show: expected an options table")
+  for _, key in ipairs({"Every","X","Y","Spacing"}) do
+    if opts and opts[key] ~= nil then
+      assert(type(opts[key]) == "number" and math.abs(opts[key]) < math.huge, "Hud.Show: expected finite " .. key)
+    end
+  end
   Hud.Hide()
   items = items or ORDER
   opts = opts or {}
   local x, y0, step = opts.X or 4, opts.Y or 16, opts.Spacing or 10
   local color = opts.Color or Color3.fromRGB(230, 235, 242)
-  local every, n = opts.Every or 5, 0
+  local every, n = math.max(1, math.floor(opts.Every or 5)), 0
+  if table.find(items, "cps") then trackClicks() end
+  local measureSpeed = table.find(items, "speed") ~= nil
   conn = run.Heartbeat:Connect(function()
-    if not run.IsInGame() then return end
-    local p = ps.GetPosition()
-    if lastPos then speed = speed * 0.7 + ((p - lastPos).Magnitude * 20) * 0.3 end
-    lastPos = p
+    if not run.IsInGame() then
+      if next(shown) or lastPos then clearLines() end
+      n = 0
+      return
+    end
+    if measureSpeed then
+      local p = ps.GetPosition()
+      if lastPos then speed = speed * 0.7 + ((p - lastPos).Magnitude * 20) * 0.3 end
+      lastPos = p
+    end
     n = n + 1
     if n % every ~= 1 and every > 1 then return end
     for i, name in ipairs(items) do
       local fn = ITEMS[name]
       local id = "hudstats_" .. name
       local ok, text = pcall(fn or function() return name .. "?" end)
-      hud.SetText(id, ok and text or (name .. ": " .. tostring(text)), x, y0 + (i - 1) * step, color)
-      shown[id] = true
+      local line = ok and tostring(text) or (name .. ": " .. tostring(text))
+      if shown[id] ~= line then
+        hud.SetText(id, line, x, y0 + (i - 1) * step, color)
+        shown[id] = line
+      end
     end
   end)
 end

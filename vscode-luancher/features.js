@@ -1,17 +1,17 @@
 'use strict';
 // Editor features for Luancher scripts: language detection (mLua / mPy), CodeLens, colour picker for Color3,
-// go to require(...) and local functions, the outline, run on save and new scripts from templates.
+// go to require(...) and local functions, the outline and new scripts from templates.
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 
 const cfg = key => vscode.workspace.getConfiguration('luancher').get(key);
 const LUA_IDS = ['lua', 'mlua', 'mblock'];
-const SCRIPT_RE = /\.(blocks\.lua|mblock|block|mlua|lua|mpy|py)$/i;
+const { SCRIPT_RE, templates, learningTemplates } = require('./templates');
 
 // ------------------------------------------------------------------ language detection
 const LIBS = ['pathing', 'build', 'macro', 'stats', 'tools', 'esplib', 'humancam', 'inventory', 'waypoints', 'timers',
-  'hudstats', 'quickkeys', 'speedrun', 'profiler'];
+  'hudstats', 'quickkeys', 'speedrun', 'profiler', 'panels', 'charts'];
 const MLUA_HINT = new RegExp('\\b(Services|Enum)\\s*\\.\\s*[A-Z]\\w*|\\b(UDim2|Color3|Vector3)\\s*\\.\\s*(new|from\\w+)\\b'
   + '|\\brequire\\s*\\(?\\s*["\'](' + LIBS.join('|') + ')["\']');
 
@@ -34,11 +34,11 @@ function detect(doc, instanceOfFile) {
 
 async function switchLanguage() {
   const ed = vscode.window.activeTextEditor;
-  if (!ed) return;
+  if (!ed) return vscode.window.showInformationMessage('Luancher needs an open Lua or Python file to switch its language.');
   const doc = ed.document;
   const pairs = { lua: 'mlua', mlua: 'lua', python: 'mpy', mpy: 'python' };
   const to = pairs[doc.languageId];
-  if (!to) return;
+  if (!to) return vscode.window.showInformationMessage('Open a Lua, mLua, Python or mPy document to switch its language.');
   manual.add(doc.uri.toString());
   await vscode.languages.setTextDocumentLanguage(doc, to);
   vscode.window.setStatusBarMessage('Luancher: ' + path.basename(doc.fileName) + ' is now ' + ({ mlua: 'mLua', lua: 'plain Lua', mpy: 'mPy', python: 'plain Python' })[to], 3000);
@@ -52,12 +52,12 @@ class Lenses {
     if (!cfg('codeLens')) return [];
     const top = new vscode.Range(0, 0, 0, 0);
     const lenses = [
-      new vscode.CodeLens(top, { title: '$(play) Run in game', command: 'luancher.runFile', tooltip: 'Save and run this script (F5)' }),
+      new vscode.CodeLens(top, { title: '$(play) Execute', command: 'luancher.runFile', tooltip: 'Save and run this script (F5)' }),
     ];
     if (LUA_IDS.includes(doc.languageId) && doc.languageId !== 'mblock') {
       lenses.push(new vscode.CodeLens(top, { title: '$(debug-alt) Debug', command: 'luancher.debugFile', tooltip: 'Run with breakpoints (Ctrl+F5)' }));
     }
-    lenses.push(new vscode.CodeLens(top, { title: '$(discard) Reset', command: 'luancher.resetGame', tooltip: 'End all running code, undo its game changes' }));
+    lenses.push(new vscode.CodeLens(top, { title: '$(discard) Clear', command: 'luancher.resetGame', tooltip: 'Stop this script and undo its game changes' }));
     if (doc.languageId === 'mblock') lenses.push(new vscode.CodeLens(top, { title: '$(extensions) Open blocks', command: 'luancher.openBlocks', arguments: [doc.uri] }));
     return lenses;
   }
@@ -124,7 +124,7 @@ function libraryFile(fromFile, mod, instanceOfFile) {
   }
   dirs.push(path.dirname(fromFile), path.join(path.dirname(fromFile), 'libraries'));
   const rel = mod.replace(/\./g, '/');
-  for (const d of dirs) for (const ext of ['.lua', '.mlua', '/init.lua']) {
+  for (const d of dirs) for (const ext of ['.lua', '.mlua', '/init.lua', '/init.mlua']) {
     const f = path.join(d, rel + ext);
     if (fs.existsSync(f)) return f;
   }
@@ -192,8 +192,9 @@ const symbolProvider = {
       }
       if ((m = line.match(/CreateCommand\s*\(\s*(?:name\s*=\s*)?["']([\w-]+)["']/))) add('/' + m[1], vscode.SymbolKind.Event, 'chat command');
       if ((m = line.match(/CreateBind\s*\(.*?bind\s*=\s*Enum\.(?:KeyCode|UserInputType)\.(\w+)/))) add('Bind ' + m[1], vscode.SymbolKind.Key, 'key bind');
-      if ((m = line.match(/(?:EventService|PlayerService|E)\.(On\w+)\s*[.:]\s*Connect/))) add(m[1], vscode.SymbolKind.Event, 'event');
-      if ((m = line.match(/RunService\.(Heartbeat|Stepped|RenderStepped)\s*[.:]\s*Connect/))) add('Every tick', vscode.SymbolKind.Event, m[1]);
+      if ((m = line.match(/\b\w+\.(\w+)\s*[.:]\s*(Connect|Once)\s*\(/))) {
+        add(m[1], vscode.SymbolKind.Event, m[2] === 'Once' ? 'once' : 'event');
+      }
       if ((m = line.match(/Create\s*\(\s*["'](LocalGui|Frame|TextButton|ImageLabel|ImageButton|ScrollingFrame)["']/)) && (m = line.match(/local\s+(\w+)\s*=\s*.*Create\s*\(\s*["'](\w+)["']/))) add(m[1], vscode.SymbolKind.Field, m[2]);
     }
     return out;
@@ -201,25 +202,22 @@ const symbolProvider = {
 };
 
 // ------------------------------------------------------------------ new script from a template
-const TEMPLATES = [
-  { label: '$(file) Empty script', lang: 'lua', body: n => `-- ${n}\n\n` },
-  { label: '$(sync) Every tick', lang: 'lua', detail: 'RunService.Heartbeat', body: n => `-- ${n}\nlocal ps = Services.PlayerService\n\nServices.RunService.Heartbeat:Connect(function()\n  if not ps.InGame() then return end\n  -- runs every tick\nend)\n` },
-  { label: '$(keyboard) Toggle with a key', lang: 'lua', detail: 'BindService + notification', body: n => `-- ${n}\nlocal enabled = false\n\nServices.BindService.CreateBind({ bind = Enum.KeyCode.R, name = "Feature", bindstart = function()\n  enabled = not enabled\n  Services.NotificationService.Notify({ title = "Feature", text = enabled and "On" or "Off" })\nend })\n\nServices.RunService.Heartbeat:Connect(function()\n  if not enabled then return end\n  -- what the feature does\nend)\n` },
-  { label: '$(comment) Chat command', lang: 'lua', detail: 'ChatService.CreateCommand', body: n => `-- ${n}\nlocal chat = Services.ChatService\n\nchat.CreateCommand("hello", function(args)\n  chat.Show("Hello, " .. (args[1] or "world") .. "!")\nend, "Says hello")\n` },
-  { label: '$(window) GUI window', lang: 'lua', detail: 'A draggable window with a button and an image', body: n => `-- ${n}\nlocal Create = Services.InstanceService.Create\n\nlocal gui = Create("LocalGui")\nlocal frame = Create("Frame", gui)\nframe.Size = UDim2.fromOffset(180, 110)\nframe.Position = UDim2.new(0, 20, 0, 40)\nframe.Draggable = true\nCreate("Corner", frame).CornerRadius = UDim.new(0, 8)\nCreate("ListLayout", frame).Padding = UDim.new(0, 4)\n\nlocal logo = Create("ImageLabel", frame)\nlogo.Size = UDim2.fromOffset(32, 32)\nlogo.Image = "luancher:logo"\n\nlocal button = Create("TextButton", frame)\nbutton.Size = UDim2.new(1, 0, 0, 20)\nbutton.Text = "Click me"\nlocal clicks = 0\nbutton.MouseButton1Click:Connect(function()\n  clicks = clicks + 1\n  button.Text = "Clicked " .. clicks .. "x"\nend)\n` },
-  { label: '$(zap) Events', lang: 'lua', detail: 'EventService: see and cancel actions', body: n => `-- ${n}\nlocal E = Services.EventService\n\nE.OnAttack:Connect(function(entity, event)\n  print("hit", entity.Name)\n  -- E.CancelEvent(event) stops the hit\nend)\n\nE.OnBreak:Connect(function(block, event)\n  print("breaking", block)\nend)\n` },
-  { label: '$(graph) Session stats', lang: 'lua', detail: 'the stats library in the sidebar', body: n => `-- ${n}\nlocal Stats = require("stats")\nStats.ShowSidebar()\n` },
-  { label: '$(record) Macro', lang: 'lua', detail: 'F6 records, F7 plays (macro library)', body: n => `-- ${n}\nlocal Macro = require("macro")\nMacro.Bind(Enum.KeyCode.F6, Enum.KeyCode.F7, "my_macro")\n` },
-  { label: '$(tools) Builder', lang: 'lua', detail: '/build chat commands (build library)', body: n => `-- ${n}\nlocal Build = require("build")\nBuild.RegisterCommands()   -- /build box 5 3 5 cobblestone hollow, /build copy ..., /build paste name\n` },
-  { label: '$(library) Library module', lang: 'lua', folder: 'libraries', detail: 'require("name") gives this table', body: n => `-- ${n}: use it with  local M = require("${n.replace(SCRIPT_RE, '')}")\nlocal M = {}\n\nfunction M.hello(who)\n  print("Hello, " .. tostring(who))\nend\n\nreturn M\n` },
-  { label: '$(symbol-misc) Python script (mPy)', lang: 'py', detail: 'needs the PyCode addon', body: n => `# ${n}\nps = Services.PlayerService\n\ndef on_tick(dt, n):\n    if not ps.InGame():\n        return\n\nServices.RunService.Heartbeat.Connect(on_tick)\n` },
-  { label: '$(extensions) Block script (mBlock)', lang: 'block', detail: 'opens in the block editor; needs the ScratchCode addon', body: () => '' },
-];
+async function openExample(entries, lessons) {
+  const options = learningTemplates(entries, lessons);
+  if (!options.length) return vscode.window.showWarningMessage('Luancher documentation is missing. Reinstall the extension.');
+  const pick = await vscode.window.showQuickPick(options, {
+    placeHolder: lessons ? 'Choose a Lua lesson' : 'Choose a Lua recipe',
+    matchOnDetail: true, matchOnDescription: true,
+  });
+  if (!pick) return;
+  const doc = await vscode.workspace.openTextDocument({ language: 'mlua', content: pick.body() });
+  return vscode.window.showTextDocument(doc, { preview: false });
+}
 
 async function newScript(ctx) {
-  const tpl = await vscode.window.showQuickPick(TEMPLATES.map(t => ({ ...t, description: t.detail || '' })), { placeHolder: 'What kind of script?' });
+  const tpl = await vscode.window.showQuickPick(templates(ctx.lessons, ctx.recipes), { placeHolder: 'What kind of script?', matchOnDetail: true });
   if (!tpl) return;
-  let dir = ctx.scriptsDir();
+  let dir = await ctx.scriptsDir();
   if (!dir) return;
   if (tpl.folder) dir = path.join(dir, tpl.folder);
   const defExt = tpl.lang === 'py' ? '.mpy' : tpl.lang === 'block' ? '.mblock' : '.mlua';
@@ -229,18 +227,23 @@ async function newScript(ctx) {
     valueSelection: [0, 'my_script'.length],
     validateInput: v => {
       const n = v.trim();
-      if (!n) return 'Type a name';
-      if (/[<>:"\\|?*]/.test(n) || n.includes('..')) return 'Not a valid file name';
+      if (!n) return 'Enter a script name, for example height' + defExt;
+      if (n.split('/').some(part => !part || part === '.' || /[. ]$/.test(part))) return 'Use a file name or a relative folder/name inside scripts.';
+      if (/[<>:"\\|?*]/.test(n) || n.includes('..')) return 'Use a relative name inside scripts. Remove reserved characters and parent directory references.';
       const file = path.join(dir, SCRIPT_RE.test(n) ? n : n + defExt);
-      if (fs.existsSync(file)) return { message: path.basename(file) + ' already exists: Enter opens it', severity: vscode.InputBoxValidationSeverity ? vscode.InputBoxValidationSeverity.Warning : undefined };
+      if (fs.existsSync(file)) return { message: path.basename(file) + ' already exists. Press Enter to open it without replacing the file.', severity: vscode.InputBoxValidationSeverity ? vscode.InputBoxValidationSeverity.Warning : undefined };
       return null;
     },
   });
   if (!name) return;
   const n = name.trim();
   const file = path.join(dir, SCRIPT_RE.test(n) ? n : n + defExt);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (!fs.existsSync(file)) fs.writeFileSync(file, tpl.body(path.basename(file)), 'utf8');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (!fs.existsSync(file)) fs.writeFileSync(file, tpl.body(path.basename(file)), { encoding: 'utf8', flag: 'wx' });
+  } catch (error) {
+    return vscode.window.showErrorMessage('Could not create ' + path.basename(file) + ' in ' + dir + '. Check the name and folder permissions. ' + error.message);
+  }
   if (/\.(mblock|block|blocks\.lua)$/i.test(file)) await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), 'luancher.blocks');
   else await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
   ctx.refreshTree();
@@ -267,7 +270,6 @@ function register(context, ctx) {
   }
 
   vscode.workspace.textDocuments.forEach(d => detect(d, ctx.instanceOfFile));
-  let saveRun = null;
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument(d => detect(d, ctx.instanceOfFile)),
     vscode.languages.registerCodeLensProvider(scriptSel, lenses),
@@ -275,17 +277,16 @@ function register(context, ctx) {
     vscode.languages.registerDefinitionProvider(selector, definitionProvider(ctx.instanceOfFile)),
     vscode.languages.registerDocumentSymbolProvider(selector, symbolProvider),
     vscode.commands.registerCommand('luancher.setLanguage', switchLanguage),
+    vscode.commands.registerCommand('luancher.openLesson', () => openExample(ctx.lessons, true)),
+    vscode.commands.registerCommand('luancher.openRecipe', () => openExample(ctx.recipes, false)),
     vscode.commands.registerCommand('luancher.newScript', () => newScript(ctx)),
     vscode.commands.registerCommand('luancher.toggleRunOnSave', async () => {
       const on = !cfg('runOnSave');
       await vscode.workspace.getConfiguration('luancher').update('runOnSave', on, vscode.ConfigurationTarget.Global);
-      vscode.window.setStatusBarMessage('Luancher: run on save ' + (on ? 'on' : 'off'), 3000);
+      vscode.window.setStatusBarMessage(on ? 'Luancher will execute saved scripts in a connected instance. Toggle Run on Save again to disable it.' : 'Run on save is off. Press F5 to execute the open script.', 3000);
     }),
-    vscode.workspace.onDidSaveTextDocument(doc => {
-      if (!cfg('runOnSave') || !SCRIPT_RE.test(doc.fileName) || !ctx.instanceOfFile(doc.fileName)) return;
-      clearTimeout(saveRun);
-      saveRun = setTimeout(() => ctx.runUri(doc.uri), 150);
-    }),
+    vscode.workspace.onDidSaveTextDocument(ctx.saveRuns.saved),
+    vscode.workspace.onDidCloseTextDocument(ctx.saveRuns.cancel),
     vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('luancher')) lenses.refresh(); }),
   );
 }

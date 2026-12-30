@@ -44,6 +44,11 @@ public final class LuaUiScreen extends Screen {
 
     @Override
     public void tick() {
+        if (!ClientFeature.UI_INPUT.disabled()) ClientFeature.UI_INPUT.run(this::updateKeys);
+        if (ClientFeature.UI_INPUT.disabled()) ClientFeature.UI_INPUT.cleanup(LuaUiScreen::close);
+    }
+
+    private void updateKeys() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) { onClose(); return; }
         boolean typing = UiApi.hasFocusedTextBox();
@@ -60,54 +65,52 @@ public final class LuaUiScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) {
-        UiApi.mouseDown(sx(e.x()), sx(e.y()), Ui.luaButton(e));
+        ClientFeature.UI_INPUT.run(() -> UiApi.mouseDown(sx(e.x()), sx(e.y()), Ui.luaButton(e)));
         return true;
     }
 
     @Override
     public boolean mouseReleased(MouseButtonEvent e) {
-        UiApi.mouseUp(sx(e.x()), sx(e.y()), Ui.luaButton(e));
+        ClientFeature.UI_INPUT.run(() -> UiApi.mouseUp(sx(e.x()), sx(e.y()), Ui.luaButton(e)));
         return true;
     }
 
     @Override
     public boolean mouseDragged(MouseButtonEvent e, double dx, double dy) {
-        UiApi.mouseDrag(sx(e.x()), sx(e.y()));
+        ClientFeature.UI_INPUT.run(() -> UiApi.mouseDrag(sx(e.x()), sx(e.y())));
         return true;
     }
 
     @Override
     public boolean mouseScrolled(double mx, double my, double sxAmount, double syAmount) {
-        UiApi.scroll(sx(mx), sx(my), syAmount);
+        ClientFeature.UI_INPUT.run(() -> UiApi.scroll(sx(mx), sx(my), syAmount));
         return true;
     }
 
     @Override
     public boolean keyPressed(KeyEvent e) {
-        if (UiApi.hasFocusedTextBox()) return UiApi.key(e.key(), e.hasControlDown());
+        if (ClientFeature.UI_INPUT.handled(() -> UiApi.key(e.key(), e.hasControlDown(), e.hasShiftDown()))) return true;
         if (e.key() == InputConstants.KEY_ESCAPE) { onClose(); return true; }
         // Luancher's own keys keep working while the cursor is free.
-        if (LuancherMod.openPanel.matches(e)) { ScriptsScreen.open(); return true; }
-        if (LuancherMod.openConsole.matches(e)) { minecraft.gui.setScreen(new ConsoleScreen(null)); return true; }
-        if (LuancherMod.stopAll.matches(e)) { ScriptManager.clear(); return true; }
+        if (LuancherMod.openPanel != null && LuancherMod.openPanel.matches(e)) { ClientFeature.PANEL.run(ScriptsScreen::open); return true; }
+        if (LuancherMod.openConsole != null && LuancherMod.openConsole.matches(e)) { ClientFeature.CONSOLE.run(() -> minecraft.gui.setScreen(new ConsoleScreen(null))); return true; }
         return false;
     }
 
     @Override
     public boolean charTyped(CharacterEvent e) {
-        if (e.isAllowedChatCharacter()) return UiApi.typed(e.codepointAsString());
-        return false;
+        return ClientFeature.UI_INPUT.handled(() -> e.isAllowedChatCharacter() && UiApi.typed(e.codepointAsString()));
     }
 
     @Override
     public void removed() {
-        UiApi.forgetInput();
-        KeyMapping.releaseAll();
-        ScriptManager.broadcast("cursorlocked");
+        ClientFeature.UI_INPUT.cleanup(UiApi::forgetInput);
+        ClientFeature.KEYS.cleanup(KeyMapping::releaseAll);
+        ClientFeature.EVENTS.run(() -> ScriptManager.broadcast("cursorlocked"));
     }
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().gui.setScreen(null);
+        ClientFeature.UI_INPUT.cleanup(LuaUiScreen::close);
     }
 }

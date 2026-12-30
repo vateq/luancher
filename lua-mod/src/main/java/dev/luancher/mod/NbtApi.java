@@ -25,7 +25,7 @@ final class NbtApi {
     private NbtApi() {}
 
     static Tag encode(ItemStack stack) {
-        var ops = Minecraft.getInstance().player.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+        var ops = LuaApi.player().registryAccess().createSerializationContext(NbtOps.INSTANCE);
         return ItemStack.CODEC.encodeStart(ops, stack).getOrThrow(e -> new IllegalStateException("NBT: " + e));
     }
 
@@ -33,7 +33,7 @@ final class NbtApi {
         CompoundTag tag;
         try { tag = TagParser.parseCompoundFully(snbt); }
         catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) { throw new IllegalArgumentException("NBT: " + e.getMessage()); }
-        var ops = Minecraft.getInstance().player.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+        var ops = LuaApi.player().registryAccess().createSerializationContext(NbtOps.INSTANCE);
         return ItemStack.CODEC.parse(ops, tag).getOrThrow(e -> new IllegalArgumentException("NBT: " + e));
     }
 
@@ -81,7 +81,7 @@ final class NbtApi {
         });
         // itemSetNbt(slot, snbt): puts that item into the slot. Only in creative (the server takes it from creative mode).
         n.put("itemSetNbt", (sc, l) -> {
-            LocalPlayer p = LuaApi.player();
+            LocalPlayer p = LuaApi.actionPlayer();
             int inv = ServicesApi.slotIndex((int) l.toNumber(1));
             ItemStack s = decode(str(l, 2));
             if (!p.hasInfiniteMaterials()) return of(false, "Changing item NBT needs creative mode");

@@ -2,6 +2,7 @@
 -- Lists and tuples are Lua arrays with the List metatable, dicts are Lua tables with the Dict metatable,
 -- so both can be passed to any Luancher service as they are. Python indexes from 0; Lua arrays from 1.
 
+local getinfo = ...
 local py = {}
 local unpack, select, type, tostring, tonumber, pairs, ipairs, next = unpack, select, type, tostring, tonumber, pairs, ipairs, next
 local rawget, rawset, getmetatable, setmetatable, error, floor = rawget, rawset, getmetatable, setmetatable, error, math.floor
@@ -141,7 +142,7 @@ function py.raise(e)
   else
     text = py.str(e)
   end
-  local info = debug.getinfo(2, "Sl")
+  local info = getinfo(2, "Sl")
   local where = info and info.currentline and info.currentline > 0 and (info.short_src .. ":" .. info.currentline .. ": ") or ""
   lastRaised, lastObj = where .. text, e
   error(lastRaised, 0)
@@ -532,6 +533,7 @@ function py.range_iter(a, b, step)
   if b == nil then a, b = 0, a end
   step = step or 1
   if step == 0 then error("range() step cannot be zero", 2) end
+  if type(step) ~= "number" or step % 1 ~= 0 then error("range() step must be an integer", 2) end
   local i = a - step
   return function()
     i = i + step
@@ -548,7 +550,9 @@ function py.tolist(o)
   return r
 end
 
-function py.unpack(o)
+-- Multiple Lua results already match the assignment targets. Keep nil continuations and trailing values.
+function py.unpack(o, ...)
+  if select("#", ...) > 0 then return o, ... end
   local t = py.tolist(o)
   return unpack(t, 1, #t)
 end
@@ -810,20 +814,37 @@ function strm.startswith(s, p) return ssub(s, 1, #p) == p end
 function strm.endswith(s, p) return p == "" or ssub(s, -#p) == p end
 function strm.find(s, p, start) local i = sfind(s, p, (start or 0) + 1, true) return i and i - 1 or -1 end
 function strm.index(s, p) local i = sfind(s, p, 1, true) if not i then error("ValueError: substring not found", 3) end return i - 1 end
-function strm.count(s, p) local c, i = 0, 1 while true do local a, b = sfind(s, p, i, true) if not a then return c end c = c + 1 i = b + 1 end end
-function strm.replace(s, a, b, n) return (sgsub(s, plain(a), (sgsub(b, "%%", "%%%%")), n)) end
-function strm.split(s, sep, maxsplit)
-  local r = {}
-  if sep == nil then
-    for w in s:gmatch("%S+") do r[#r + 1] = w end
-    return setmetatable(r, List)
-  end
-  local i, n = 1, 0
+function strm.count(s, p)
+  if p == "" then return #s + 1 end
+  local count, i = 0, 1
   while true do
-    local a, b = sfind(s, sep, i, true)
-    if not a or (maxsplit and n >= maxsplit) then r[#r + 1] = ssub(s, i) break end
-    r[#r + 1] = ssub(s, i, a - 1)
-    i, n = b + 1, n + 1
+    local a, b = sfind(s, p, i, true)
+    if not a then return count end
+    count, i = count + 1, b + 1
+  end
+end
+function strm.replace(s, a, b, n)
+  if n and n < 0 then n = nil end
+  return (sgsub(s, plain(a), (sgsub(b, "%%", "%%%%")), n))
+end
+function strm.split(s, sep, maxsplit)
+  if sep == "" then error("ValueError: empty separator", 3) end
+  local r, i = {}, 1
+  if maxsplit and maxsplit < 0 then maxsplit = nil end
+  if sep == nil then
+    while true do
+      local a, b = sfind(s, "%S+", i)
+      if not a then break end
+      if maxsplit and #r >= maxsplit then r[#r + 1] = ssub(s, a); break end
+      r[#r + 1], i = ssub(s, a, b), b + 1
+    end
+  else
+    while not maxsplit or #r < maxsplit do
+      local a, b = sfind(s, sep, i, true)
+      if not a then break end
+      r[#r + 1], i = ssub(s, i, a - 1), b + 1
+    end
+    r[#r + 1] = ssub(s, i)
   end
   return setmetatable(r, List)
 end

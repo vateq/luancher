@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.Hitboxes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
@@ -12,6 +13,9 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 public abstract class EntityBoxMixin {
     @ModifyVariable(method = "setBoundingBox", at = @At("HEAD"), argsOnly = true)
     private AABB luancher$hitbox(AABB box) {
-        return Hitboxes.adjust((Entity) (Object) this, box);
+        if (ClientFeature.HITBOX.disabled()) return box;
+        try {
+            return Hitboxes.adjust((Entity) (Object) this, box);
+        } catch (Throwable failure) { ClientFeature.HITBOX.fail(failure); return box; }
     }
 }

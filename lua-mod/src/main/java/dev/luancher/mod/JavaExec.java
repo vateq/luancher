@@ -49,8 +49,25 @@ final class JavaExec {
 
     private static final Gson GSON = new Gson();
     private static final AtomicInteger COUNTER = new AtomicInteger();
-    private static final Map<String, Method> CACHE = new HashMap<>();
-    private static final Map<Integer, Method> COMPILED = new HashMap<>();
+    record Compiled(Method method, int lineOffset) {}
+
+    /** A generated class may keep a client world in one of its static fields. Never share loaders across VMs. */
+    static final class Code {
+        final Map<String, Compiled> cache = new HashMap<>();
+        final Map<Integer, Compiled> handles = new HashMap<>();
+
+        int retain(Compiled value) {
+            if (handles.size() >= 1024) throw new IllegalStateException("JavaService: limit of 1024 compiled handles per execution");
+            int id = COUNTER.incrementAndGet();
+            handles.put(id, value);
+            return id;
+        }
+    }
+
+    static Code code(LuaScript owner) {
+        if (owner.javaCode == null) owner.javaCode = new Code();
+        return owner.javaCode;
+    }
     private static String classpath;
 
     private static final String IMPORTS = String.join("\n",
@@ -73,16 +90,14 @@ final class JavaExec {
 
     static void register(Map<String, LuaApi.Native> n) {
         // javaRun(code, argsJson) -> result
-        n.put("javaRun", (sc, l) -> timed(sc, () -> of(call(method(str(l, 1)), args(l, 2)))));
+        n.put("javaRun", (sc, l) -> timed(sc, () -> of(call(method(code(sc), str(l, 1)), args(l, 2)))));
         // javaCompile(code) -> id (compile once, call many times)
         n.put("javaCompile", (sc, l) -> timed(sc, () -> {
-            Method m = method(str(l, 1));
-            int id = COUNTER.incrementAndGet();
-            COMPILED.put(id, m);
-            return of((double) id);
+            Code code = code(sc);
+            return of((double) code.retain(method(code, str(l, 1))));
         }));
         n.put("javaCall", (sc, l) -> {
-            Method m = COMPILED.get((int) l.toNumber(1));
+            Compiled m = code(sc).handles.get((int) l.toNumber(1));
             if (m == null) throw new IllegalArgumentException("This compiled Java code is gone");
             return timed(sc, () -> of(call(m, args(l, 2))));
         });
@@ -100,7 +115,8 @@ final class JavaExec {
         return a == null ? new Object[0] : a;
     }
 
-    private static Object call(Method m, Object[] args) {
+    private static Object call(Compiled compiled, Object[] args) {
+        Method m = compiled.method;
         try {
             Object r = m.getParameterCount() == 0 ? m.invoke(null) : m.invoke(null, (Object) args);
             return PacketSpy.toLua(r, 0);
@@ -108,7 +124,7 @@ final class JavaExec {
             Throwable t = e.getCause();
             StringBuilder sb = new StringBuilder("Java: ").append(t);
             for (StackTraceElement st : t.getStackTrace()) {
-                if (st.getClassName().startsWith("luancher.java.")) { sb.append(" (line ").append(st.getLineNumber() - lineOffset(st.getClassName())).append(")"); break; }
+                if (st.getClassName().startsWith("luancher.java.")) { sb.append(" (line ").append(st.getLineNumber() - compiled.lineOffset).append(")"); break; }
             }
             throw new IllegalStateException(sb.toString());
         } catch (IllegalAccessException e) {
@@ -116,13 +132,9 @@ final class JavaExec {
         }
     }
 
-    private static final Map<String, Integer> OFFSETS = new HashMap<>();
-
-    private static int lineOffset(String cls) { return OFFSETS.getOrDefault(cls.replaceAll("\\$.*", ""), 0); }
-
-    /** Compiles the source (cached) and returns the method to call. */
-    static synchronized Method method(String code) {
-        Method cached = CACHE.get(code);
+    /** Compiles the source in the calling VM's cache. */
+    private static synchronized Compiled method(Code scope, String code) {
+        Compiled cached = scope.cache.get(code);
         if (cached != null) return cached;
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
         if (javac == null) throw new IllegalStateException("This Java has no compiler (jdk.compiler). Use the Java that Luancher installs");
@@ -156,7 +168,6 @@ final class JavaExec {
             offset = (int) before.chars().filter(c -> c == '\n').count() - importLines;
         }
         String fqcn = pkg + "." + className;
-        OFFSETS.put(fqcn, offset);
 
         DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<>();
         StandardJavaFileManager std = javac.getStandardFileManager(diags, Locale.ROOT, StandardCharsets.UTF_8);
@@ -173,7 +184,12 @@ final class JavaExec {
             @Override public CharSequence getCharContent(boolean ignore) { return source; }
         };
         List<String> opts = List.of("-classpath", classpath(), "-proc:none", "-nowarn", "-g", "-encoding", "UTF-8");
-        boolean ok = javac.getTask(null, fm, diags, opts, null, List.of(src)).call();
+        boolean ok;
+        try (fm) {
+            ok = javac.getTask(null, fm, diags, opts, null, List.of(src)).call();
+        } catch (java.io.IOException ex) {
+            throw new IllegalStateException("Java: could not close compiler files", ex);
+        }
         if (!ok) {
             StringBuilder sb = new StringBuilder("Java compile error");
             int shown = 0;
@@ -205,9 +221,10 @@ final class JavaExec {
             }
             if (m == null) throw new IllegalArgumentException("Java: class " + className + " needs a static run() or run(Object[] args) method");
             m.setAccessible(true);
-            if (CACHE.size() > 200) CACHE.clear();
-            CACHE.put(code, m);
-            return m;
+            Compiled compiled = new Compiled(m, offset);
+            if (scope.cache.size() >= 200) scope.cache.clear();
+            scope.cache.put(code, compiled);
+            return compiled;
         } catch (ClassNotFoundException e) {
             throw new IllegalStateException("Java: " + e);
         }

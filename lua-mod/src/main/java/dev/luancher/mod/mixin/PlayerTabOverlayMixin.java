@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.Ghost;
 import net.minecraft.client.gui.components.PlayerTabOverlay;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -14,7 +15,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class PlayerTabOverlayMixin {
     @Inject(method = "getNameForDisplay", at = @At("HEAD"), cancellable = true)
     private void luancher$name(PlayerInfo info, CallbackInfoReturnable<Component> cir) {
-        Component c = Ghost.nameFor(info.getProfile().id());
-        if (c != null) cir.setReturnValue(c);
+        if (ClientFeature.NAME.disabled()) return;
+        try {
+            Component c = Ghost.nameFor(info.getProfile().id());
+            if (c != null) cir.setReturnValue(c);
+        } catch (Throwable failure) { ClientFeature.NAME.fail(failure); }
     }
 }

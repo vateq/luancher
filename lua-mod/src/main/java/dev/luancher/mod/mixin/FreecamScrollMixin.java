@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.CameraHooks;
 import net.minecraft.client.MouseHandler;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,6 +13,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class FreecamScrollMixin {
     @Inject(method = "onScroll", at = @At("HEAD"), cancellable = true)
     private void luancher$freecamScroll(long window, double dx, double dy, CallbackInfo ci) {
-        if (CameraHooks.scroll(dy)) ci.cancel();
+        if (ClientFeature.CAMERA.disabled()) return;
+        try {
+            if (CameraHooks.scroll(dy)) ci.cancel();
+        } catch (Throwable failure) { ClientFeature.CAMERA.fail(failure); }
     }
 }

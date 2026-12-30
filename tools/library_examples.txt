@@ -1,0 +1,559 @@
+@@ Tools.packets.Filter text | Return matching rows from a recording or list. Combine in: or out: with a name, exclusions, @edited, @blocked or @bundle.
+local p = Tools.packets
+local rows = Services.PacketService.GetPackets({limit = 50})
+print("Outgoing edits", #p.Filter(rows, "out:move @edited"))
+
+@@ Tools.packets.Save text | Save matching records to a new workspace JSONL file. Returns Count, Missed and Previews. Limit 5000 rows and 2 MiB.
+@@ Tools.packets.Read | Validate a workspace recording and return its header and Packets. CaptureId is historical.
+local p = Tools.packets
+local file = "sample-" .. Services.HttpService.GenerateGUID(false) .. ".jsonl"
+local head = p.Save(file, Services.PacketService.GetPackets({limit = 10}))
+print("Saved", head.Count, "read", #p.Read(file).Packets)
+
+@@ Tools.packets.SampleConnection count intervalTicks | Collect 1 to 3600 samples, yielding 1 to 1200 ticks between them. Defaults to 10 samples at 20-tick intervals. Returns rows and an optional reason for stopping on disconnect or server change. Ping is in ms, or -1 when unknown.
+local samples, reason = Tools.packets.SampleConnection(5, 20)
+local worst = -1
+for _, row in ipairs(samples) do worst = math.max(worst, row.Ping) end
+print("Samples", #samples, "worst ping (ms)", worst, reason or "complete")
+
+@@ Tools.packets.ReadBytes path start count | Read a signed byte array from a captured packet. Returns a binary string and the full array length. Defaults to all of chunkData.buffer from byte 1. Reads may yield between pages. Request at most 2 MiB per call.
+local p = Services.PacketService.GetPackets({name = "level_chunk_with_light", limit = 1})[1]
+if not p or p.Name ~= "level_chunk_with_light" then print("Capture a chunk packet first") return end
+local bytes, total = Tools.packets.ReadBytes(p, "chunkData.buffer", 1, 16)
+print("Read", #bytes, "of", total, "chunk bytes")
+
+@@ Tools.packets.Measure text | Filter up to 5000 live rows and group payload bytes by direction and class, largest first. Excludes packet IDs, framing and compression. Counts blocked packets and bundle envelopes separately. Unavailable includes expired IDs and codec errors.
+local result = Tools.packets.Measure(Services.PacketService.GetPackets({limit = 200}), "out:")
+for i = 1, math.min(5, #result.Types) do
+  local row = result.Types[i]
+  print(row.Name, row.Count, "packets", row.Bytes, "bytes")
+end
+print("Measured", result.Count, "blocked", result.Blocked, "unavailable", result.Unavailable)
+if result.Error then print(result.Error) end
+
+@@ Tools.packets.Record text | Capture for a positive number of seconds and save filtered rows to a new file. Yields and returns a recording header.
+@@ Tools.packets.Compare text | Compare two filenames or decoded recordings by class and direction. Check Incomplete for gaps or previews.
+local p = Tools.packets
+local id = Services.HttpService.GenerateGUID(false)
+local a, b = id .. "-a.jsonl", id .. "-b.jsonl"
+p.Record(a, 2, "out:move")
+p.Record(b, 2, "out:move")
+local d = p.Compare(a, b)
+print("Changes", #d.Changed, "Incomplete", d.Incomplete)
+
+@@ Tools.packetspy.load opts | Open or reveal the local packet inspector. Returns the tool with IsOpen. Keep recordings private.
+@@ Tools.packetspy.Load opts | Alias of load. Open the packet inspector with optional window dimensions.
+local spy = Tools.packetspy.load({Width = 540, Height = 290})
+print("Spy open", spy.IsOpen)
+Tools.packetspy.Load()
+
+@@ Tools.explorer.load opts | Open the game tree explorer. Pass Key to change the visibility shortcut.
+@@ Tools.explorer.Load opts | Alias of load. Reuse an existing explorer window.
+local open = Tools.explorer.load({Key = Enum.KeyCode.K})
+if open.IsOpen then Tools.explorer.Load() end
+
+@@ Tools.nbt.load opts | Inspect local NBT data in a tool window. Returns the tool handle.
+@@ Tools.nbt.Load opts | Alias of load. Show the NBT viewer again.
+local nbt = Tools.nbt.load()
+print("NBT viewer", nbt.IsOpen)
+Tools.nbt.Load()
+
+@@ Tools.entities.load opts | Open a list of loaded entities. The tool exposes IsOpen.
+@@ Tools.entities.Load opts | Alias of load. Reveal an existing entity window.
+local list = Tools.entities.load()
+if list.IsOpen then Tools.entities.Load() end
+
+@@ Tools.events.load opts | Watch events in a local window. Returns the tool handle.
+@@ Tools.events.Load opts | Alias of load. Reveal the event monitor.
+local monitor = Tools.events.load()
+print("Watching events", monitor.IsOpen)
+Tools.events.Load()
+
+@@ Pathing.SetOptions | Merge route settings such as sprint, turnSpeed and retries.
+@@ Pathing.Goto b c range | Walk to a Vector3 or block with an optional range, or supply x, y, z and range. Yields and returns success.
+@@ Pathing.IsBusy | Return whether route navigation is active.
+local p = Services.PlayerService.GetPosition()
+if not p then return end
+Pathing.SetOptions({sprint = false, retries = 2})
+if not Pathing.IsBusy() then print("Reached", Pathing.Goto(p, 1)) end
+
+@@ Pathing.Stop | Request cancellation of the current route or follow operation.
+@@ Pathing.Follow distance | Follow an entity or a player name, keeping the given distance in blocks. Default 3.
+local target = Services.Players.GetNearestPlayer(16)
+if not target then print("No player nearby") return end
+spawn(function() Pathing.Follow(target, 4) end)
+wait(2)
+Pathing.Stop()
+print("Stopped following", target.Name)
+
+@@ Pathing.GotoBlock radius | Find the closest matching block and approach it. Returns false if none is nearby.
+if not Services.RunService.IsInGame() then return end
+local ok, reason = Pathing.GotoBlock("crafting_table", 12)
+print(ok and "Arrived" or reason or "No route")
+
+@@ Pathing.Mine count radius | Find and mine nearby blocks of one kind. Returns the number mined. Only use where permitted.
+local mine = false
+if mine and Services.RunService.IsInGame() and Services.GameService.IsSingleplayer() then
+  print("Dirt blocks mined", Pathing.Mine("dirt", 1, 4))
+else print("Enable mine only in a test world") end
+
+@@ Pathing.RegisterCommands | Register local navigation commands including /goto, /follow, /mine and /stop.
+Pathing.RegisterCommands()
+print("Use /goto x y z in your test world. Cancel with /stop.")
+
+@@ HumanCam.SetProfile | Select calm, normal or fast camera movement.
+@@ HumanCam.LookAt waitForIt | Aim the camera at a point, block or entity. Pass false to continue immediately.
+local target = Services.Blocks.GetTargetBlock()
+if not target then print("Aim at a block first") return end
+HumanCam.SetProfile("calm")
+HumanCam.LookAt(target)
+print("Looking at", target.Name)
+
+@@ HumanCam.Glance seconds | Look at the target, wait, then turn back near the original rotation.
+local target = Services.Blocks.GetTargetBlock()
+if target then HumanCam.Glance(target.Position, 1) else print("No block in sight") end
+
+@@ HumanCam.Follow | Track an entity with the selected camera profile.
+@@ HumanCam.Stop | Cancel tracking and the current camera motion.
+local target = Services.EntityService.GetNearest(12)
+if not target then print("No target") return end
+HumanCam.Follow(target)
+wait(2)
+HumanCam.Stop()
+
+@@ HumanCam.LookAround seconds | Pan around the current view for about the requested duration, default 3 seconds.
+if Services.RunService.IsInGame() then HumanCam.LookAround(2) end
+
+@@ HumanCam.Enable | Enable smoothing for camera rotations issued by this script.
+@@ HumanCam.Disable | Turn off the script's camera smoothing.
+local p = Services.PlayerService.GetPosition()
+if not p then return end
+HumanCam.Enable()
+Services.CameraService.LookAt(p + Vector3.new(0, 3, 5))
+wait(2)
+HumanCam.Disable()
+
+@@ ESP.Add opts -> Item | Highlight one entity locally. Returns an Item with Remove and Destroy.
+@@ Item:Remove | Remove this entity's drawings and label.
+@@ Item:Destroy | Alias of Remove. Safe to repeat.
+local mob = Services.EntityService.GetNearest(12)
+if not mob then print("No nearby entity") return end
+local mark = ESP.Add(mob, {Boxes = true})
+wait(3)
+mark:Remove()
+mark:Destroy()
+
+@@ ESP.new opts -> ESP | Create a stopped entity overlay with its own options.
+@@ ESP:Start -> ESP | Begin periodic updates and return the overlay.
+@@ ESP:Count | Return the number of tracked entities.
+@@ ESP:Stop | Disconnect updates and remove this overlay's markers.
+local overlay = ESP.new({MaxDistance = 16})
+overlay:Start()
+wait(1)
+print("Tracked", overlay:Count())
+overlay:Stop()
+
+@@ ESP:Set | Change one option by name and rebuild the overlay.
+@@ ESP:Rebuild | Clear old markers and rescan if the overlay is running.
+@@ ESP:Refresh | Scan once and reconcile entity markers with the current world.
+local overlay = ESP.new()
+overlay:Set("MaxDistance", 8)
+overlay:Refresh()
+print("Within eight blocks", overlay:Count())
+overlay:Rebuild()
+
+@@ ESP.AddBlock opts -> BlockItem | Highlight a single Block. Returns a removable BlockItem.
+@@ BlockItem:Remove | Remove the local block marker.
+@@ BlockItem:Destroy | Alias of Remove for a block marker.
+local block = Services.Blocks.GetTargetBlock()
+if not block then print("Aim at a block") return end
+local marker = ESP.AddBlock(block)
+wait(2)
+marker:Remove()
+marker:Destroy()
+
+@@ ESP.Blocks -> BlockESP | Create a stopped BlockESP overlay. Supply a nonempty Blocks list.
+@@ BlockESP:Refresh | Reconcile block markers with one new scan.
+@@ BlockESP:GetBlocks | Return the blocks currently tracked by this overlay.
+@@ BlockESP:Count | Return the current marker count.
+@@ BlockESP:Stop | Stop updates and clear all tracked block markers.
+local ovens = ESP.Blocks({Blocks = {"furnace"}, MaxDistance = 10})
+ovens:Refresh()
+print("Furnaces", ovens:Count())
+for _, b in ipairs(ovens:GetBlocks()) do print(b.Position) end
+ovens:Stop()
+
+@@ BlockESP:Start -> BlockESP | Begin periodic block scans and return the overlay.
+@@ BlockESP:Set | Update one block overlay option and rebuild its markers.
+@@ BlockESP:Rebuild | Remove stale markers and rescan if running.
+local lights = ESP.Blocks({Blocks = {"torch"}}):Start()
+lights:Set("Labels", true)
+wait(2)
+lights:Rebuild()
+print("Torches", lights:Count())
+lights:Stop()
+
+@@ Timers.Every opts -> Timer | Call fn(count, timer) repeatedly at a seconds interval. InGameOnly skips menu callbacks.
+@@ Timer:Cancel | Disconnect this timer. Calling Cancel again is safe.
+@@ Timer:IsActive | Return true until cancelled or finished.
+local timer = Timers.Every(0.5, function(n, t)
+  print("Update", n)
+  if n == 3 then t:Cancel() end
+end)
+print("Running", timer:IsActive())
+
+@@ Timers.After opts -> Timer | Schedule fn once after the delay in seconds. Returns a Timer.
+local timer = Timers.After(1, function() print("One second later") end)
+print("Scheduled", timer:IsActive())
+
+@@ Timers.Repeat opts -> Timer | Run fn a fixed number of times, separated by seconds. Returns a Timer.
+Timers.Repeat(3, 1, function(i) print(4 - i) end)
+
+@@ Timers.Cooldown | Return a wrapper that runs at most once per interval and reports whether it ran.
+local notify = Timers.Cooldown(2, print)
+notify("First message")
+print("Second accepted", notify("Duplicate"))
+
+@@ Timers.Debounce | Return a wrapper that waits for a quiet interval and uses the last arguments.
+local show = Timers.Debounce(0.5, print)
+show("Draft")
+show("Final")
+
+@@ Timers.Stopwatch -> stopwatch | Return an independent elapsed-time counter.
+@@ stopwatch:Elapsed | Read seconds since creation or the last reset.
+@@ stopwatch:Reset | Restart this counter without creating another one.
+@@ Timers.Format | Format seconds as m:ss.ss below an hour, otherwise h:mm:ss.
+local sw = Timers.Stopwatch()
+wait(1)
+print("Elapsed", Timers.Format(sw:Elapsed()))
+sw:Reset()
+print("New lap", sw:Elapsed())
+
+@@ Hud.GetCPS | Return left clicks counted over the last second.
+@@ Hud.AddItem | Add a named HUD line. The callback supplies its text.
+@@ Hud.Show items opts | Display the named lines with optional X, Y, Color and Spacing.
+@@ Hud.Hide | Remove the lines and stop updating this HUD.
+Hud.AddItem("rate", function() return "Clicks " .. Hud.GetCPS() end)
+Hud.Show({"fps", "rate"}, {X = 8, Y = 40})
+wait(5)
+Hud.Hide()
+
+@@ WP.Add pos | Save a named location for this dimension. Defaults to your current position. Returns the point.
+@@ WP.Get | Read a named location or nil.
+@@ WP.Remove | Remove the named location and its markers.
+if not Services.RunService.IsInGame() then return end
+local name = "docs-" .. Services.HttpService.GenerateGUID(false)
+WP.Add(name)
+print("Saved", WP.Get(name))
+WP.Remove(name)
+
+@@ WP.GetAll | List {Name, Position, Distance} for this dimension, closest first.
+@@ WP.ShowAll opts | Show labels and optional beams, refreshing on dimension changes.
+@@ WP.HideAll | Remove labels and beams and disconnect refresh callbacks.
+WP.ShowAll({Beam = false})
+local points = WP.GetAll()
+print("Waypoints", #points)
+for _, w in ipairs(points) do print(w.Name, w.Position, w.Distance) end
+wait(5)
+WP.HideAll()
+
+@@ WP.TrackDeaths | Save your next death location as death and show it on the map.
+@@ WP.Compass x y | Show a HUD arrow to a named point. Pass nil to hide it.
+WP.TrackDeaths()
+if WP.Get("death") then WP.Compass("death") else print("Waiting for a death location") end
+
+@@ WP.RegisterCommands | Register /wp for waypoint management in chat.
+WP.RegisterCommands()
+print("Try /wp list or /wp add base")
+
+@@ Inv.AutoRefill opts -> watch | Refill low hotbar stacks from inventory. Below is a count and Every is in ticks. Returns a watcher.
+@@ watch:Stop | Disconnect this refill or warning watcher.
+local watch = Inv.AutoRefill({Below = 2, Every = 8})
+wait(5)
+watch:Stop()
+print("Refill stopped")
+
+@@ Inv.DurabilityWarning opts -> watch | Warn once per item at Percent remaining. Sound can be disabled. Returns a watcher.
+local watch = Inv.DurabilityWarning({Percent = 15, Sound = false})
+print("Watching for equipment below 15 percent")
+
+@@ Inv.SortContainer | Sort the open chest, barrel or shulker box and return the swap count.
+if Services.RunService.IsInGame() then print("Container swaps", Inv.SortContainer()) end
+
+@@ Inv.SortInventory | Sort backpack slots 10 to 36 and return the swap count. Leaves the hotbar and armor alone.
+if Services.RunService.IsInGame() then print("Backpack swaps", Inv.SortInventory()) end
+
+@@ Inv.SortKey key | Bind sorting to a key. Reusing the key replaces its old sorting shortcut. Sorts the open chest when available and your backpack otherwise.
+Inv.SortKey(Enum.KeyCode.R)
+print("R sorts your open chest or backpack")
+
+@@ Keys.Toggle name | Return a Bind that alternates fn(true) and fn(false). A name enables notifications.
+local flag = Keys.Toggle(Enum.KeyCode.G, function(on) print("Details", on) end, "Details")
+print("G toggles details")
+
+@@ Keys.ToggleSneak key | Return a sneak toggle binding. Default LeftControl.
+local binding = Keys.ToggleSneak(Enum.KeyCode.G)
+print("G toggles sneak until Clear")
+
+@@ Keys.ToggleSprint key | Return a sprint toggle binding. Default V.
+local binding = Keys.ToggleSprint(Enum.KeyCode.V)
+print("V toggles sprint")
+
+@@ Keys.AutoSprint on | Monitor forward movement and hunger. Pass false to disconnect automatic sprinting.
+Keys.AutoSprint(true)
+wait(5)
+Keys.AutoSprint(false)
+print("Automatic sprint off")
+
+@@ Keys.Zoom key amount | Return a hold binding that zooms while held and restores zoom on release.
+local lens = Keys.Zoom(Enum.KeyCode.C, 3)
+print("Hold C for 3x zoom")
+
+@@ Keys.Fullbright key | Return a local lighting toggle binding. Default B.
+local light = Keys.Fullbright(Enum.KeyCode.B)
+print("B toggles brightness")
+
+@@ Run.Start opts | Reset the timer and start on movement. Use Now for an immediate start.
+@@ Run.Split name | Record a named checkpoint on a running timer. The HUD shows the latest 30 splits and the final report includes all of them.
+@@ Run.Stop | Finish the attempt, report splits and save a personal best if faster.
+Run.Start({Now = true})
+print("Cross the finish line, then type /finishdemo")
+Services.ChatService.CreateCommand("finishdemo", function()
+  Run.Split("Finish")
+  Run.Stop()
+end)
+
+@@ Run.Format | Format an elapsed time in seconds.
+@@ Run.GetTime | Read elapsed seconds, or zero before the attempt starts.
+@@ Run.Reset | Remove the timer and discard the current attempt.
+Run.Start({Now = true})
+wait(2)
+print("Practice", Run.Format(Run.GetTime()))
+Run.Reset()
+
+@@ Run.AutoSplits | Enable automatic milestone checks for the timer.
+Run.AutoSplits()
+Run.Start()
+print("Move to start the timer")
+
+@@ Profiler.Begin | Start a named time measurement.
+@@ Profiler.End | Finish the matching measurement and update its statistics.
+@@ Profiler.Get | Return Name, Calls, Total, Average and Max in descending total seconds.
+Profiler.Begin("sum")
+local total = 0
+for i = 1, 100 do total = total + i end
+Profiler.End("sum")
+print(total, Profiler.Get()[1].Total)
+
+@@ Profiler.Measure | Run fn with the remaining arguments, record its duration and forward its results.
+@@ Profiler.Report | Print a console summary sorted by total duration.
+print(Profiler.Measure("distance", math.sqrt, 81))
+Profiler.Report()
+
+@@ Profiler.Wrap | Return a timed wrapper around fn. Each call updates the named entry.
+@@ Profiler.Reset | Clear recorded measurements and open intervals.
+local root = Profiler.Wrap("root", math.sqrt)
+for i = 1, 10 do root(i) end
+Profiler.Report()
+Profiler.Reset()
+
+@@ Profiler.ShowOnHud x y lines | Show 1-32 measurements at a screen position, default five entries.
+@@ Profiler.HideHud | Disconnect profiler refreshes and clear its HUD lines.
+Profiler.Measure("position", Services.PlayerService.GetPosition)
+Profiler.ShowOnHud(10, 40, 3)
+wait(4)
+Profiler.HideHud()
+
+@@ Build.Box opts | Return an inclusive box plan from two corners. Hollow keeps the shell. Open keeps only walls.
+local box = Build.Box(Vector3.new(0,0,0), Vector3.new(2,2,2), "stone", {Hollow = true})
+print("Shell blocks", #box)
+
+@@ Build.Walls | Return a wall plan with width, length and height, open above and below.
+@@ Build.Floor | Return a flat plan at local Y zero.
+@@ Build.Merge | Combine plans. At shared positions the later plan wins.
+@@ Build.Shift | Return a copy translated by a Vector3 offset.
+@@ Build.Materials | Count required blocks by ID.
+local pad = Build.Floor(5, 5, "stone")
+local side = Build.Shift(Build.Walls(5, 5, 3, "glass"), Vector3.new(0, 1, 0))
+local room = Build.Merge(pad, side)
+for id, n in pairs(Build.Materials(room)) do print(id, n) end
+
+@@ Build.Line | Return the straight line between two offsets, including diagonal lines.
+@@ Build.Rotate q | Rotate a plan about Y by q quarter turns. Default one turn.
+local line = Build.Line(Vector3.new(0,0,0), Vector3.new(4,0,0), "glass")
+local corner = Build.Merge(line, Build.Rotate(line, 1))
+print("Corner blocks", #corner)
+
+@@ Build.Cylinder opts | Return a vertical cylinder plan with radius r and height h. Hollow keeps its wall.
+@@ Build.Sphere opts | Return a ball centered on the origin. Hollow makes a shell.
+local tower = Build.Cylinder(3, 5, "stone", {Hollow = true})
+local globe = Build.Sphere(3, "glass", {Hollow = true})
+print("Tower", #tower, "Globe", #globe)
+
+@@ Build.Copy opts | Read a loaded region into offsets from the lower corner. Set Air to include empty cells.
+local p = Services.PlayerService.GetBlockPosition()
+if not p then return end
+local plan = Build.Copy(p, p + Vector3.new(2, 2, 2))
+print("Solid blocks in cube", #plan)
+
+@@ Build.Save | Store a named plan between runs.
+@@ Build.Load | Read a saved plan or nil.
+@@ Build.Delete | Delete a named plan from storage.
+@@ Build.List | Return the saved plan names.
+local key = "pad-" .. Services.HttpService.GenerateGUID(false)
+Build.Save(key, Build.Floor(2, 3, "stone"))
+print("Plans", #Build.List(), "Cells", #Build.Load(key))
+Build.Delete(key)
+
+@@ Build.Missing | Return a map of shortages by item ID, or nil if all materials are available.
+local need = Build.Missing(Build.Floor(3, 3, "stone"))
+if not need then print("Ready") return end
+for id, n in pairs(need) do print("Bring", id, n) end
+
+@@ Build.Run opts | Place a plan and wait. Returns success and progress, or false and a busy message. Walk needs pathing.
+@@ Build.Preview seconds color | Highlight target positions temporarily and return the number shown.
+local p = Services.PlayerService.GetBlockPosition()
+if not p then return end
+local origin = p + Vector3.new(2, 0, 0)
+local plan = Build.Floor(2, 2, "stone")
+print("Preview", Build.Preview(origin, plan, 3))
+local place = false
+if place and Services.GameService.IsSingleplayer() then
+  print(Build.Run(origin, plan, {Walk = false}))
+end
+
+@@ Build.Start opts | Spawn a background build. Inspect its status on a later tick.
+@@ Build.Stop | Request cancellation of this library's active build.
+@@ Build.IsBusy | Return true during placement.
+@@ Build.GetProgress | Read the latest Placed, Skipped, Total and Missing counters.
+local p = Services.PlayerService.GetBlockPosition()
+local place = false
+if not p or not place or not Services.GameService.IsSingleplayer() then
+  print("Enable place only in a test world")
+  return
+end
+Build.Start(p + Vector3.new(2,0,0), Build.Floor(2,2,"stone"), {Walk = false})
+wait(1)
+if Build.IsBusy() then Build.Stop() end
+print(Build.GetProgress())
+
+@@ Build.RegisterCommands | Register /build commands for planning, copying, placing and stopping builds.
+Build.RegisterCommands()
+print("Try /build list")
+
+@@ Macro.Ignore | Exclude the supplied keys from future recordings.
+@@ Macro.Record opts | Start a local recording. Disable Look and Slot to omit those changes. Avoid recording private input.
+@@ Macro.IsRecording | Return whether a recording is active.
+@@ Macro.StopRecording | Finish recording and return Events and Ticks, or nil if idle.
+@@ Macro.Length | Convert the recording's tick length to seconds.
+Macro.Ignore(Enum.KeyCode.K)
+Macro.Record({Look = false, Slot = false})
+if Macro.IsRecording() then
+  wait(1)
+  local take = Macro.StopRecording()
+  print("Recorded seconds", Macro.Length(take))
+end
+
+@@ Macro.Play opts | Wait for a recording or saved name to finish. Returns false if busy or cancelled.
+local empty = {Events = {}, Ticks = 0}
+print("Empty recording finished", Macro.Play(empty))
+
+@@ Macro.Start opts | Play a recording in a background task.
+@@ Macro.Stop | Request cancellation of playback.
+@@ Macro.IsPlaying | Return whether playback is active.
+Macro.Start({Events = {}, Ticks = 0})
+waitTicks(1)
+if Macro.IsPlaying() then Macro.Stop() end
+print("Playing", Macro.IsPlaying())
+
+@@ Macro.Save | Persist a recording by name.
+@@ Macro.Load | Return a recording by name or nil.
+@@ Macro.Delete | Remove one saved recording.
+@@ Macro.List | Return the names of saved recordings.
+local key = Services.HttpService.GenerateGUID(false)
+Macro.Save(key, {Version = 1, Events = {}, Ticks = 0})
+print("Saved", #Macro.List(), Macro.Load(key).Ticks)
+Macro.Delete(key)
+
+@@ Macro.Bind name playOpts | Bind two distinct controls for recording and playback. Reusing the same pair replaces its old shortcuts. Enabled shortcut keys are excluded from recordings until moved or deleted.
+local enable = false
+if enable then Macro.Bind(Enum.KeyCode.F6, Enum.KeyCode.F7, "demo") end
+print("Demo bindings enabled", enable)
+
+@@ Stats.Add amount | Increment a session and lifetime counter by amount, default one.
+@@ Stats.OnChange:Connect | Listen for a name and its session value. Returns a connection.
+@@ Stats.Get | Return a snapshot of session counters.
+local c = Stats.OnChange:Connect(function(name, n) print(name, n) end)
+Stats.Add("Practice", 2)
+print("Session", Stats.Get().Practice)
+c:Disconnect()
+
+@@ Stats.Save | Write lifetime counters to storage immediately.
+@@ Stats.GetTotal | Return a snapshot of lifetime counters.
+@@ Stats.Format | Format elapsed seconds as hours, minutes and seconds.
+local total = Stats.GetTotal()
+print("Lifetime play time", Stats.Format(total.PlayTime))
+Stats.Save()
+
+@@ Stats.Reset | Reset session counters without erasing saved totals.
+@@ Stats.ResetTotal | Delete lifetime counters from storage. This cannot be undone by Clear.
+print("Session", Stats.Get(), "Lifetime", Stats.GetTotal())
+local resetSession, eraseLifetime = false, false
+if resetSession then Stats.Reset() end
+if eraseLifetime then Stats.ResetTotal() end
+
+@@ Stats.Start | Subscribe to gameplay events and start tracking statistics.
+@@ Stats.ShowSidebar opts | Show live session counters in a local sidebar.
+@@ Stats.HideSidebar | Disconnect the sidebar and restore the previous display.
+Stats.Start()
+Stats.ShowSidebar()
+wait(5)
+Stats.HideSidebar()
+
+@@ Panels.Window width height -> Window | Create a draggable Window. Default 280 by 220 pixels, minimum 120 by 80.
+@@ Panels.Place text | Create and return a control at a pixel position with a fixed size and optional text.
+@@ Window:Every | Run callback(tick) on the next Heartbeat and every intervalTicks after that. Use a positive integer. Skips overlap. Returns a connection. After a wait check win.Closed.
+@@ Window:CloseButton | Add one X button and return it, reusing it on later calls. Closing disconnects this window's listeners.
+@@ Window:Tab | Create a named tab and return its content frame.
+local win = Panels.Window("Height")
+local tab = win:Tab("Player")
+local label = Panels.Place(tab, "TextLabel", 4, 4, 180, 20, "Waiting")
+win:CloseButton()
+win:Every(10, function(tick)
+  local p = Services.PlayerService.GetBlockPosition()
+  label.Text = p and ("Height " .. p.Y) or "No world"
+end)
+Services.CursorService.Unlock()
+
+@@ Window:On | Connect a signal until the window closes. Returns the connection.
+@@ Window:Button | Create an 18-pixel high button and connect callback. Returns the button.
+@@ Window:Destroy | Close the window and disconnect its listeners.
+@@ Window:BindCursor | Bind a cursor toggle for this window. Replaces the previous binding.
+local win = Panels.Window("Monitor")
+local tab = win:Tab("Status")
+win:BindCursor(Enum.KeyCode.K)
+win:On(Services.RunService.WorldJoined, function() print("World ready") end)
+win:Button(tab, "Close", 4, 4, 80, function() win:Destroy() end)
+print("K toggles the cursor")
+
+@@ Window:Search x y width rows -> view | Create a paged list. The callback receives the selected text and original index. Returns a view.
+@@ view:SetItems keepPage | Refresh search results from a new list of strings without rebuilding the window. Pass true to stay on the current page.
+@@ Window:Select | Show a tab by name and highlight its button.
+local win = Panels.Window("Palette")
+win:Tab("Home")
+local tab = win:Tab("Colors")
+local view = win:Search(tab, {"Red", "Blue"}, print)
+view:SetItems({"Red", "Blue", "Green"})
+win:Select("Colors")
+win:CloseButton()
+Services.CursorService.Unlock()
+
+@@ Charts.Bars capacity maximum -> chart | Return a rolling chart with 1 to 128 bars. Omit maximum for automatic scaling.
+@@ chart:Push | Plot a finite nonnegative sample, reusing the existing bars.
+@@ chart:Reset | Clear the chart history and bar heights.
+local gui = Services.InstanceService.Create("LocalGui")
+local chart = Charts.Bars(gui, 8, 8, 240, 64, 16)
+for i = 1, 16 do chart:Push(i * i) end
+wait(3)
+chart:Reset()
+chart:Push(1)

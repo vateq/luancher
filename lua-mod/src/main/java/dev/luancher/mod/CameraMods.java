@@ -19,13 +19,61 @@ final class CameraMods {
     static volatile double freecamScroll = 0.25;
     private static int lastHurt;
     static volatile double zoom = 1, distance = -1;
-    static volatile LuaScript owner;
+    private record Distance(double blocks, boolean clip) {}
+    private record View(boolean fly, boolean look, double speed, boolean rotate, double scroll,
+                        boolean damage, boolean death, double x, double y, double z, float yaw, float pitch) {}
+    private static final LocalLayers<View> views = new LocalLayers<>();
+    private static final LocalLayers<Distance> distances = new LocalLayers<>();
+    private static final LocalLayers<Double> zooms = new LocalLayers<>();
+    private static final LocalLayers<Boolean> hurt = new LocalLayers<>(), bob = new LocalLayers<>();
+    private static final View DEFAULT = new View(false, false, 1, true, 0.25, false, true, 0, 0, 0, 0, 0);
+
+    static void setDistance(LuaScript sc, double value, boolean clipping) {
+        distances.put(sc, new Distance(value, clipping));
+        distance = value;
+        clip = clipping;
+    }
+
+    static void setZoom(LuaScript sc, double value) { zoom = zooms.put(sc, value); }
+    static void setNoHurt(LuaScript sc, boolean value) { noHurtCam = hurt.put(sc, value); }
+    static void setNoBob(LuaScript sc, boolean value) { noBob = bob.put(sc, value); }
+
+    private static View capture() {
+        return new View(freecam, freelook, freecamSpeed, freecamRotate, freecamScroll, freecamToggleOnDamage,
+            freecamToggleOnDeath, x, y, z, yaw, pitch);
+    }
+
+    private static void restore(View view) {
+        freecam = view.fly;
+        freelook = view.look;
+        freecamSpeed = view.speed;
+        freecamRotate = view.rotate;
+        freecamScroll = view.scroll;
+        freecamToggleOnDamage = view.damage;
+        freecamToggleOnDeath = view.death;
+        lastHurt = 0;
+        setFreecamPosition(view.x, view.y, view.z);
+        yaw = view.yaw;
+        pitch = view.pitch;
+    }
+
+    static void levelChanged() {
+        views.clear();
+        restore(DEFAULT);
+    }
+
+    static void beginView(LuaScript sc) {
+        View current = capture();
+        views.update(current);
+        views.put(sc, current);
+    }
     // freecam position (this tick and last tick, for smooth movement) and the free yaw/pitch
     static double x, y, z, ox, oy, oz;
     static float yaw, pitch;
 
     static void setFreecam(LuaScript sc, boolean on, double speed) {
         Minecraft mc = Minecraft.getInstance();
+        beginView(sc);
         if (on && !freecam && mc.player != null) {
             Camera cam = mc.gameRenderer.mainCamera();
             Vec3 p = cam.isInitialized() ? cam.position() : mc.player.getEyePosition();
@@ -35,14 +83,13 @@ final class CameraMods {
         }
         freecam = on;
         freecamSpeed = speed;
-        owner = sc;
     }
 
     static void setFreelook(LuaScript sc, boolean on) {
         Minecraft mc = Minecraft.getInstance();
+        beginView(sc);
         if (on && !freelook && mc.player != null) { yaw = mc.player.getYRot(); pitch = mc.player.getXRot(); freecam = false; }
         freelook = on;
-        owner = sc;
     }
 
     /** Mouse movement goes here instead of the player while freecam / freelook is on. Same math as Entity.turn. */
@@ -124,10 +171,18 @@ final class CameraMods {
         return new Vec3(Mth.lerp(partial, ox, x), Mth.lerp(partial, oy, y), Mth.lerp(partial, oz, z));
     }
 
-    static void releaseOwnedBy(LuaScript sc) {
-        if (sc != null && owner != sc) return;
-        freecam = freelook = noHurtCam = noBob = clip = false;
-        zoom = 1; distance = -1; owner = null;
+    static void releaseOwnedBy(LuaScript sc) { end(sc, false); }
+
+    static void end(LuaScript sc, boolean success) {
+        if (views.end(sc, success)) restore(views.get(DEFAULT));
+        if (zooms.end(sc, success)) zoom = zooms.get(1d);
+        if (distances.end(sc, success)) {
+            var value = distances.get(new Distance(-1, false));
+            distance = value.blocks;
+            clip = value.clip;
+        }
+        if (hurt.end(sc, success)) noHurtCam = hurt.get(false);
+        if (bob.end(sc, success)) noBob = bob.get(false);
     }
 
     /** World position to Lua UI coordinates: {x, y, onScreen}. null when behind the camera. */

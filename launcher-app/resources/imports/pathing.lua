@@ -1,26 +1,81 @@
--- pathing.lua (addon): Baritone-like movement on top of ActionService.Pathfind.
---   local Pathing = require("pathing")
---   Pathing.Goto(Vector3.new(100, 64, -20))          -- walk there (re-paths when stuck), returns true / false
---   Pathing.GotoBlock("minecraft:crafting_table")      -- walk next to the nearest block of that kind
---   Pathing.Follow(entityOrName, 3)                    -- follow at 3 blocks until Pathing.Stop()
---   Pathing.Mine("minecraft:iron_ore", 8)              -- find, walk to and mine 8 blocks (picks the best tool)
---   Pathing.Stop()   Pathing.IsBusy()   Pathing.SetOptions({sprint = true, human = true})
---   Pathing.RegisterCommands()                         -- chat: /goto x y z, /goto <block>, /follow <name>, /mine <block> [n], /stop
--- Turning is smooth (human camera) and only happens when the direction really changes, so it does not look robotic.
--- Only loaded chunks are searched. Avoids lava, fire, cactus, cobweb and magma (see ActionService.Pathfind).
+-- Find routes and register optional walking and mining commands.
+-- Example
+--   local Path = require("pathing")
+--   Path.SetOptions({ sprint = false })
+--   Path.RegisterCommands()
+--   print("Use /goto x y z to walk")
+--   print("Use /stop to cancel")
+
 local act, ps, cam, blocks, items, es = Services.ActionService, Services.PlayerService, Services.CameraService,
   Services.Blocks, Services.ItemService, Services.EntityService
 local Pathing = {}
 
 local opts = { sprint = true, human = true, turnSpeed = 2.2, stepTimeout = 3, retries = 4, maxNodes = 30000 }
-local busy, cancel = false, false
+local busy, cancel, generation = false, false, 0
 
-function Pathing.SetOptions(o) for k, v in pairs(o) do opts[k] = v end end
+local digging
+local function cancelDig()
+  if digging and ps.InGame() then pcall(digging.PacketMineAbort, digging) end
+  digging = nil
+end
+local function release()
+  cancelDig()
+  act.StopMoving("forward")
+  act.StopJump()
+  act.Sprint(false)
+end
+
+-- A sleeping walk must not resume or release a newer walk's controls.
+local function active(id)
+  return id == generation and not cancel and ps.InGame() and ps.GetHealth() ~= 0
+end
+local function run(fn)
+  if busy then release() end
+  generation = generation + 1
+  busy, cancel = true, false
+  local id = generation
+  local listeners = {}
+  local function invalidate()
+    if id == generation then cancel, digging = true, nil end
+  end
+  local ok, result = pcall(function()
+    -- A disconnect and join or an instant respawn can both happen between two wakeups.
+    listeners[1] = Services.RunService.WorldLeft:Connect(invalidate)
+    listeners[2] = Services.ServerService.Respawned:Connect(invalidate)
+    listeners[3] = ps.OnDeath:Connect(invalidate)
+    return fn(id)
+  end)
+  for _, listener in ipairs(listeners) do listener:Disconnect() end
+  if generation == id then
+    busy = false
+    release()
+  end
+  if not ok then error(result, 0) end
+  return result
+end
+
+local function positive(v) return type(v) == "number" and v > 0 and v < math.huge end
+function Pathing.SetOptions(o)
+  assert(type(o) == "table", "Pathing.SetOptions: expected an options table")
+  for k, v in pairs(o) do
+    if k == "retries" then
+      assert(type(v) == "number" and v % 1 == 0 and v >= 0, "Pathing.SetOptions: invalid retries")
+    elseif k == "turnSpeed" or k == "stepTimeout" or k == "maxNodes" then
+      assert(positive(v), "Pathing.SetOptions: invalid " .. k)
+    elseif k == "sprint" or k == "human" then
+      assert(type(v) == "boolean", "Pathing.SetOptions: expected a boolean " .. k)
+    end
+  end
+  for k, v in pairs(o) do opts[k] = v end
+end
 function Pathing.IsBusy() return busy end
 function Pathing.Stop()
-  cancel = true
+  cancelDig()
+  generation = generation + 1
+  busy, cancel = false, true
   act.StopMoving()
   act.StopJump()
+  act.Sprint(false)
   cam.StopTracking()
 end
 
@@ -29,14 +84,19 @@ local function flatDist(a, b) local dx, dz = a.X - b.X, a.Z - b.Z return math.sq
 local function angleDiff(a, b) return (a - b + 540) % 360 - 180 end
 
 -- Walks one path. Aims a little ahead (two nodes) so corners are cut smoothly like a player would.
-local function walk(path)
+local function walk(path, id, target, distance)
   for i = 2, #path do
     local node = path[i]
     local center = Vector3.new(node.X + 0.5, node.Y, node.Z + 0.5)
     local n = 0
     while true do
-      if cancel or not ps.InGame() then return false end
+      if not active(id) then return false end
       local pos = ps.GetPosition()
+      if target then
+        local fresh = es.GetEntity(target.Id)
+        if not fresh or fresh.Alive == false or fresh.UUID ~= target.UUID
+          or pos:DistanceTo(fresh.Position) <= distance + 1 then return false end
+      end
       if flatDist(pos, center) < 0.35 and math.abs(node.Y - pos.Y) < 1.1 then break end
       if n > opts.stepTimeout * 20 then return false end
       local ahead = path[math.min(i + 1, #path)]
@@ -57,26 +117,32 @@ local function walk(path)
   return true
 end
 
-local function finish() act.StopMoving() act.StopJump() act.Sprint(false) busy = false end
+local function route(goal, range, id)
+  local center = goal + Vector3.new(0.5, 0, 0.5)
+  for _ = 0, opts.retries do
+    if not active(id) then break end
+    local path, reached = act.Pathfind(goal, { maxNodes = opts.maxNodes })
+    if #path < 2 then return reached or ps.GetPosition():DistanceTo(center) <= (range or 1.5) end
+    if walk(path, id) and (reached or ps.GetPosition():DistanceTo(center) <= (range or 1.5)) then return true end
+  end
+  return false
+end
 
--- Goto(target, range?): target = Vector3, block or x, y, z. range = how close is close enough (default 0.5).
+-- Goto(target, range?): target = Vector3, block or x, y, z. range = how close is close enough (default 1.5).
 function Pathing.Goto(a, b, c, range)
   local goal
-  if type(a) == "number" then goal = Vector3.new(a, b, c) else goal = a.Position or a; range = b end
-  goal = Vector3.new(math.floor(goal.X), math.floor(goal.Y), math.floor(goal.Z))
-  busy, cancel = true, false
-  for _ = 0, opts.retries do
-    if cancel then break end
-    local path, reached = act.Pathfind(goal, { maxNodes = opts.maxNodes })
-    local center = goal + Vector3.new(0.5, 0, 0.5)
-    if #path < 2 then finish() return reached or ps.GetPosition():DistanceTo(center) <= (range or 1.5) end
-    if walk(path) then
-      local d = ps.GetPosition():DistanceTo(center)
-      if reached or d <= (range or 1.5) then finish() return true end
-    end
+  if type(a) == "number" then
+    goal = {X=a, Y=b, Z=c}
+  elseif type(a) == "table" then
+    goal, range = a.Position or a, b
   end
-  finish()
-  return false
+  local function finite(n) return type(n) == "number" and math.abs(n) < math.huge end
+  assert(type(goal) == "table" and finite(goal.X) and finite(goal.Y) and finite(goal.Z),
+    "Pathing.Goto: expected a position or three coordinates")
+  assert(range == nil or finite(range) and range >= 0, "Pathing.Goto: invalid range")
+  if not ps.InGame() then return false end
+  goal = Vector3.new(math.floor(goal.X), math.floor(goal.Y), math.floor(goal.Z))
+  return run(function(id) return route(goal, range, id) end)
 end
 
 local function nearest(id, radius)
@@ -90,13 +156,16 @@ local function nearest(id, radius)
 end
 
 function Pathing.GotoBlock(id, radius)
+  assert(type(id) == "string" and id ~= "" or type(id) == "table", "Pathing.GotoBlock: expected a block ID")
+  assert(radius == nil or positive(radius), "Pathing.GotoBlock: invalid radius")
   local b = nearest(id, radius)
   if not b then return false, "no " .. tostring(id) .. " nearby" end
   return Pathing.Goto(b.Position, 2.5)
 end
 
 local function selectTool(block)
-  local best, bestSpeed = nil, 1
+  if ps.GetGamemode() == "creative" then return true end
+  local best, bestSpeed = nil, block.RequiresTool and 0 or 1
   for _, it in items.GetItems() do
     if not it.Empty and it.Slot <= 36 then
       local speed, drops = items.GetMiningSpeed(it, block)
@@ -104,60 +173,98 @@ local function selectTool(block)
       if speed > bestSpeed then best, bestSpeed = it, speed end
     end
   end
-  if best and best.Slot ~= items.GetSelectedSlot() then best:Select() end
+  if not best then return not block.RequiresTool end
+  if best.Slot == items.GetSelectedSlot() then return true end
+  if not best:Select() then return false end
+  waitTicks(1) -- let the client sync the hotbar before the first START
+  local held = ps.InGame() and items.GetHeldItem()
+  return held and held.Id == best.Id and held.Key == best.Key
 end
 
 -- Mine(id, count, radius): mines the nearest blocks of that kind one by one.
 function Pathing.Mine(id, count, radius)
-  local mined = 0
-  cancel = false
-  while mined < (count or 1) and not cancel do
-    local b = nearest(id, radius)
-    if not b then break end
-    if b:DistanceTo(ps.GetPosition() + Vector3.new(0, 1.6, 0)) > 4.3 then Pathing.Goto(b.Position, 3.5) end
-    if cancel then break end
-    b = blocks.GetBlock(b.Position)
-    if b and not b.Air and b:DistanceTo(ps.GetPosition() + Vector3.new(0, 1.6, 0)) <= 4.6 then
-      selectTool(b)
-      cam.LookAt(b, { Human = true, Speed = 1.5 })
-      if b:Break(8) then mined = mined + 1 end
-    else
-      wait(0.2)
+  assert(type(id) == "string" and id ~= "" or type(id) == "table", "Pathing.Mine: expected a block ID")
+  assert(radius == nil or positive(radius), "Pathing.Mine: invalid radius")
+  assert(count == nil or type(count) == "number" and count >= 0 and count % 1 == 0, "Pathing.Mine: invalid count")
+  if not ps.InGame() then return 0 end
+  return run(function(token)
+    local mined = 0
+    while mined < (count or 1) and active(token) do
+      local b = nearest(id, radius)
+      if not b then break end
+      if b:DistanceTo(ps.GetPosition() + Vector3.new(0, 1.6, 0)) > 4.3 then
+        route(b.Position, 3.5, token)
+        if not active(token) then break end
+        release()
+      end
+      local expected = b.Id
+      b = blocks.GetBlock(b.Position)
+      if not b or b.Id ~= expected then break end
+      if not b.Air and b:DistanceTo(ps.GetPosition() + Vector3.new(0, 1.6, 0)) <= 4.6 then
+        if not selectTool(b) or not active(token) then break end
+        cam.LookAt(b, { Human = true, Speed = 1.5 })
+        if not active(token) then break end
+        digging = b
+        local done = b:Break(8)
+        if generation == token then digging = nil end
+        if not done or not active(token) then break end
+        mined = mined + 1
+        waitTicks(1)
+      else
+        break
+      end
     end
-  end
-  return mined
+    return mined
+  end)
 end
 
 local function findEntity(who)
-  if type(who) == "table" then return who end
+  if type(who) == "table" then
+    if who.Id then
+      local current = es.GetEntity(who.Id)
+      if current and current.Alive ~= false and (not who.UUID or current.UUID == who.UUID) then return current end
+      return nil
+    end
+    who = who.Name
+  end
+  local name = tostring(who):lower()
   for _, e in es.GetEntities({ range = 64 }) do
-    if e.Name and e.Name:lower() == tostring(who):lower() then return e end
+    if e.Alive ~= false and e.Name and e.Name:lower() == name then return e end
   end
 end
 
--- Follow(entity or player name, distance): keeps walking after it until Stop().
+-- Follow(entity or player name, distance?): wait for a lost target without moving. Stop on world exit.
 function Pathing.Follow(who, distance)
+  assert(type(who) == "string" and who ~= "" or type(who) == "table", "Pathing.Follow: expected a name or entity")
+  assert(distance == nil or distance == 0 or positive(distance), "Pathing.Follow: invalid distance")
   distance = distance or 3
-  cancel = false
-  spawn(function()
-    busy = true
-    while not cancel do
-      local e = findEntity(type(who) == "table" and who.Name or who)
-      if not e then wait(0.5)
-      elseif ps.GetPosition():DistanceTo(e.Position) > distance + 1 then
-        local path = act.Pathfind(e.Position, { maxNodes = 8000 })
-        if #path >= 2 then
-          -- walk only the first part, then re-path to the moving target
-          local part = {}
-          for i = 1, math.min(#path, 6) do part[i] = path[i] end
-          walk(part)
-        else wait(0.25) end
-      else
-        act.StopMoving() act.StopJump()
-        waitTicks(4)
+  spawn(run, function(id)
+    while active(id) do
+      local e = findEntity(who)
+      local delay = 10
+      if e then
+        delay = 4
+        if ps.GetPosition():DistanceTo(e.Position) > distance + 1 then
+          local path = act.Pathfind(e.Position, { maxNodes = 8000 })
+          delay = 5
+          if #path >= 2 then
+            local part = {}
+            for i = 1, math.min(#path, 6) do part[i] = path[i] end
+            -- Replan immediately after walking, but yield if every node was already reached.
+            local start = ticks()
+            if walk(part, id, e, distance) then delay = ticks() == start and 1 or 0 end
+          end
+        end
+      end
+      if not active(id) then break end
+      if delay > 0 then
+        release()
+        for _ = 1, delay do
+          waitTicks(1)
+          if cancel or id ~= generation then return end
+        end
       end
     end
-    finish()
   end)
 end
 

@@ -116,30 +116,36 @@ async function menu() {
   if (inst) items.push({ label: '$(folder-opened) Open the scripts folder of ' + inst.name, run: () => openScripts(inst) });
   const ed = vscode.window.activeTextEditor;
   if (ed && inst) items.push({ label: '$(link-external) Show this script in the launcher', run: () => openInLauncher(ed.document.uri) });
-  items.push({ label: '$(window) Show the launcher', run: () => request('POST', '/focus').catch(() => {}) });
+  items.push({ label: '$(window) Show the launcher', run: () => request('POST', '/focus').catch(e => vscode.window.showWarningMessage('Luancher: ' + e.message)) });
   const others = state.instances.filter(i => !inst || i.id !== inst.id);
   if (others.length) items.push({ label: 'Other instances', kind: vscode.QuickPickItemKind ? vscode.QuickPickItemKind.Separator : undefined });
   for (const i of others) {
     items.push({ label: (playing(i.id) ? '$(vm-running) ' : '$(circle-outline) ') + i.name, description: i.mcVersion + (i.luaSupported ? '' : ' · no Lua'),
       run: async () => {
         const what = await vscode.window.showQuickPick([
-          ...(playing(i.id) ? [] : ['Play']), 'Open scripts folder', 'Use for Execute (luancher.instanceDir)'], { placeHolder: i.name });
-        if (what === 'Play') play(i.id);
+          ...(playing(i.id) ? [] : ['Play']), 'Open scripts folder', 'Use for Execute and Clear, including scripts from other instances'], { placeHolder: i.name });
+        if (what === 'Play') return play(i.id);
         else if (what === 'Open scripts folder') openScripts(i);
-        else if (what) vscode.workspace.getConfiguration('luancher').update('instanceDir', i.dir, vscode.ConfigurationTarget.Global);
+        else if (what) await vscode.workspace.getConfiguration('luancher').update('instanceDir', i.dir, vscode.ConfigurationTarget.Global);
       } });
   }
   const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Luancher ' + state.version + (inst ? ' · ' + inst.name : '') });
-  if (pick && pick.run) pick.run();
+  if (pick && pick.run) return pick.run();
 }
 
 async function play(id) {
   try {
     if (!id) { await refresh(); id = state && state.selected; }
-    vscode.window.setStatusBarMessage('Luancher: starting the game…', 5000);
+    if (!state) return vscode.window.showWarningMessage('Start Luancher first. VS Code reconnects automatically.');
+    if (!id) return vscode.window.showWarningMessage('Choose an instance in Luancher before using Play.');
+    const inst = state.instances.find(i => i.id === id);
+    if (!inst) return vscode.window.showWarningMessage('This instance is no longer available. Open the launcher menu again.');
+    if (playing(id)) return vscode.window.showInformationMessage(inst.name + ' is already running.');
+    vscode.window.setStatusBarMessage('Starting ' + inst.name + '…', 5000);
     await request('POST', '/play', { id }, 10 * 60 * 1000);
     await refresh();
-    vscode.window.setStatusBarMessage('Luancher: the game is starting. F5 runs a script once it is in.', 6000);
+    vscode.window.setStatusBarMessage(inst.luaSupported ? 'Wait for the Lua game connection, then press F5 to execute a script.'
+      : 'This instance starts without Lua. Scripts require Fabric 26.3.', 6000);
   } catch (e) { vscode.window.showErrorMessage('Luancher: ' + e.message); }
 }
 
@@ -161,17 +167,22 @@ async function openInLauncher(uri) {
 }
 
 /** The instance folders the launcher knows about (for require completions and finding the game). */
-function instanceDirs() { return state ? state.instances.map(i => i.dir) : []; }
+function instanceDirs() {
+  if (!state) return [];
+  const first = selected();
+  return [...(first ? [first] : []), ...state.instances.filter(i => i !== first)].map(i => i.dir);
+}
 
 /** Called by Execute when the game is not running: offer to start it. */
-async function offerPlay(message) {
+async function offerPlay(message, dir) {
   if (!state) await refresh();
   if (!state) {
-    vscode.window.showWarningMessage(message + ' Start the Luancher launcher: VS Code connects to it by itself.');
+    vscode.window.showWarningMessage(message + ' Start Luancher to connect automatically.');
     return;
   }
-  const inst = selected();
-  if (!inst) { vscode.window.showWarningMessage(message); return; }
+  const inst = dir ? state.instances.find(i => !path.relative(dir, i.dir)) : selected();
+  if (!inst || playing(inst.id)) return vscode.window.showWarningMessage(message);
+  if (!inst.luaSupported) return vscode.window.showWarningMessage(inst.name + ' has no Lua support. Select a Fabric 26.3 instance.');
   const pick = await vscode.window.showWarningMessage(message, 'Play ' + inst.name);
   if (pick) play(inst.id);
 }

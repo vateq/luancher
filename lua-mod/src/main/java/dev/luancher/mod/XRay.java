@@ -31,7 +31,8 @@ public final class XRay {
     static volatile float xrayTransparency = 1f;
     /** Blocks x-ray keeps visible. Replaced as a whole (never modified), so chunk threads can read it without locks. */
     static volatile Set<Block> KEEP = Set.of();
-    static volatile LuaScript xrayOwner;
+    private record View(boolean enabled, Set<Block> keep, float transparency) {}
+    private static final LocalLayers<View> views = new LocalLayers<>();
 
     /** Transparency of this block, 0 = normal. */
     public static float transparency(BlockPos pos, BlockState state) {
@@ -65,12 +66,20 @@ public final class XRay {
     public static BlockQuadOutput fade(BlockQuadOutput out, float transparency) {
         int alpha = Math.max(0, Math.min(255, Math.round((1 - transparency) * 255)));
         return (x, y, z, quad, inst) -> {
-            for (int i = 0; i < 4; i++) {
-                int c = inst.getColor(i);
-                int a = ((c >>> 24) * alpha) / 255;
-                inst.setColor(i, (a << 24) | (c & 0xFFFFFF));
+            // The output runs later, outside SectionCompilerMixin's try block.
+            BakedQuad result = quad;
+            if (!ClientFeature.XRAY.disabled()) {
+                try {
+                    var converted = translucent(quad);
+                    for (int i = 0; i < 4; i++) {
+                        int c = inst.getColor(i);
+                        int a = ((c >>> 24) * alpha) / 255;
+                        inst.setColor(i, (a << 24) | (c & 0xFFFFFF));
+                    }
+                    result = converted;
+                } catch (Throwable failure) { ClientFeature.XRAY.fail(failure); }
             }
-            out.put(x, y, z, translucent(quad), inst);
+            out.put(x, y, z, result, inst);
         };
     }
 
@@ -105,25 +114,28 @@ public final class XRay {
     static void setXray(LuaScript owner, boolean on, java.util.List<String> keep, double transparency) {
         java.util.Set<Block> k = new java.util.HashSet<>();
         for (String id : keep) BuiltInRegistries.BLOCK.getOptional(ServicesApi.id(id)).ifPresent(k::add);
-        KEEP = java.util.Set.copyOf(k);
-        xrayTransparency = (float) Math.max(0, Math.min(1, transparency));
-        xray = on;
-        xrayOwner = on ? owner : null;
+        apply(views.put(owner, new View(on, Set.copyOf(k), (float) Math.max(0, Math.min(1, transparency)))));
+    }
+
+    private static void apply(View view) {
+        KEEP = view.keep;
+        xrayTransparency = view.transparency;
+        xray = view.enabled;
         redrawAll();
     }
 
+    static void finish(LuaScript owner) { views.end(owner, true); }
+
     static void releaseOwnedBy(LuaScript s) {
-        if (xray && (s == null || xrayOwner == s)) {
-            xray = false;
-            xrayOwner = null;
-            if (Minecraft.getInstance().level != null) redrawAll();
-        }
+        if (views.end(s, false)) apply(views.get(new View(false, Set.of(), 1)));
     }
 
     static void forget() {
         BLOCKS.clear();
+        views.clear();
+        KEEP = Set.of();
+        xrayTransparency = 1;
         xray = false;
-        xrayOwner = null;
     }
 
     /** Rebuilds every loaded chunk section within render distance. */

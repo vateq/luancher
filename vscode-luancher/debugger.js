@@ -18,6 +18,10 @@ class LuancherDebugSession {
     this.program = null;
     this.paused = null;
     this.lastId = 0;
+    this.idle = 0;
+    this.starting = false;
+    this.started = false;
+    this.stopped = false;
     this.timer = null;
     this.vars = new Map();          // variablesReference -> list
     this.resetOnStop = true;
@@ -44,11 +48,11 @@ class LuancherDebugSession {
   async on_initialize(req) {
     this.reply(req, {
       supportsConfigurationDoneRequest: true,
+      supportsConditionalBreakpoints: true,
       supportsTerminateRequest: true,
       supportsSteppingGranularity: false,
       supportsEvaluateForHovers: false,
     });
-    this.event('initialized');
   }
 
   async on_launch(req, args) {
@@ -56,69 +60,122 @@ class LuancherDebugSession {
     this.resetOnStop = args.resetOnStop !== false;
     this.bridge = this.api.findBridge(this.program);
     if (!this.bridge) {
-      this.reply(req, undefined, false, 'The game is not running. Start a Minecraft 26.3 instance from the Luancher launcher first.');
-      this.event('terminated');
-      return;
+      this.reply(req, undefined, false, 'No game connection. Use Luancher: Choose instance to select a running Fabric 26.3 game with Lua enabled.');
+      return this.stop(false);
     }
     this.name = this.api.scriptName(this.program, this.bridge);
     if (!this.name) {
       this.reply(req, undefined, false, 'Breakpoints work for scripts in the instance\'s scripts folder (' + path.join(this.bridge.dir, 'scripts') + ').');
-      this.event('terminated');
-      return;
+      return this.stop(false);
     }
+    // Wait until we know the target before VS Code sends its breakpoint list.
+    this.event('initialized');
     this.reply(req, {});
   }
 
   async on_setBreakpoints(req, args) {
     const file = args.source && args.source.path;
-    const lines = (args.breakpoints || []).map(b => b.line);
+    const points = args.breakpoints || (args.lines || []).map(line => ({ line }));
+    const lines = points.map(({ line, condition }) => condition?.trim() ? { line, condition: condition.trim() } : line);
     const b = this.bridge || this.api.findBridge(file);
     const name = b && this.api.scriptName(file, b);
-    let verified = false;
+    let message = 'Connect to a game and choose a file in its scripts folder.';
     if (b && name) {
-      this.breakpoints.set(name, lines);
-      try { await this.api.request(b, 'POST', '/debug/breakpoints', { name, lines }); verified = true; } catch { /* the game is busy */ }
+      try {
+        const result = await this.api.request(b, 'POST', '/debug/breakpoints', { name, lines });
+        if (result?.ok === false) throw new Error(result.error || 'Breakpoint configuration rejected.');
+        this.breakpoints.set(name, points.map(p => p.line));
+        message = undefined;
+      } catch (e) {
+        // Java validates all lines before replacing the old set. Never silently
+        // turn a rejected condition into an unconditional breakpoint.
+        message = String(e.message || e);
+        if (this.breakpoints.get(name)?.length) {
+          try {
+            await this.api.request(b, 'POST', '/debug/breakpoints', { name, lines: [] });
+            this.breakpoints.delete(name);
+          } catch { message += ' Previously accepted breakpoints may still be active.'; }
+        }
+      }
     }
-    this.reply(req, { breakpoints: lines.map(line => ({ verified, line })) });
+    this.reply(req, { breakpoints: points.map(({ line }) => ({ verified: !message, line, message })) });
   }
 
   async on_configurationDone(req) {
+    if (!this.name || this.stopped) return this.reply(req, undefined, false, 'Choose a saved script in the connected instance first.');
     this.reply(req, {});
+    // Execute and status run on the game thread. A breakpoint in the first
+    // chunk can block Execute itself. Debug state runs on the bridge thread.
+    this.starting = true;
+    this.timer = setInterval(() => this.poll(), 250);
     try {
       const r = await this.api.request(this.bridge, 'POST', '/execute', { name: this.name });
-      if (r.ok === false) throw new Error(r.error || 'could not run');
+      if (this.stopped) return;
+      if (r.ok === false) throw new Error(r.error || 'Could not execute ' + this.name);
+      this.started = true;
       this.event('output', { category: 'console', output: 'Running ' + this.name + ' in the game. Breakpoints: ' + ((this.breakpoints.get(this.name) || []).join(', ') || 'none') + '\n' });
     } catch (e) {
+      if (this.stopped) return;
+      if (this.started && e.message === 'The game did not answer in time') {
+        this.event('output', { category: 'console', output: 'Execute timed out during a breakpoint. Debugging continues.\n' });
+        return;
+      }
       this.event('output', { category: 'stderr', output: 'Luancher: ' + e.message + '\n' });
-      this.event('terminated');
-      return;
-    }
-    this.timer = setInterval(() => this.poll(), 250);
+      await this.stop(false);
+    } finally { this.starting = false; }
   }
 
   async poll() {
-    if (this.polling) return;
+    if (this.polling || this.stopped) return;
     this.polling = true;
     try {
       const st = await this.api.request(this.bridge, 'GET', '/debug/state');
+      if (this.stopped) return;
+      if (st.paused) {
+        this.idle = 0;
+        if (st.script === this.name) this.started = true;
+      }
       if (st.paused && st.id !== this.lastId) {
         this.lastId = st.id;
         this.paused = st;
         this.vars.clear();
-        this.event('stopped', { reason: this.lastCmd === 'step' ? 'step' : 'breakpoint', threadId: THREAD, allThreadsStopped: true,
+        const reason = this.lastCmd === 'step' ? 'step' : 'breakpoint';
+        this.lastCmd = null;
+        this.event('stopped', { reason, threadId: THREAD, allThreadsStopped: true,
           description: 'Paused at line ' + st.line + ' of ' + st.script });
       } else if (!st.paused && this.paused) {
         this.paused = null;
+        this.vars.clear();
         this.event('continued', { threadId: THREAD, allThreadsContinued: true });
       }
-      // the script ended: the session ends too
-      const status = await this.api.request(this.bridge, 'GET', '/status');
-      if (!st.paused && Array.isArray(status.running) && !status.running.includes(this.name)) {
-        if (++this.idle > 3) { this.event('output', { category: 'console', output: this.name + ' ended.\n' }); this.stop(false); }
-      } else this.idle = 0;
+      if (!st.paused && !this.starting && !this.statusPending) this.checkRunning();
     } catch {
-      if (!this.api.findBridge(this.program)) { this.event('output', { category: 'console', output: 'The game closed.\n' }); this.stop(false); }
+      if (this.stopped) return;
+      const active = this.api.findBridge(this.program);
+      if (!active || active.port !== this.bridge.port || active.token !== this.bridge.token) {
+        this.event('output', { category: 'console', output: 'The game closed or its connection changed. Start the matching instance before debugging again.\n' });
+        this.bridge = null;
+        await this.stop(false);
+      }
     } finally { this.polling = false; }
+  }
+
+  // Status can still be in flight when the next breakpoint is hit. Do not
+  // block the next debug-state poll on a main-thread response.
+  async checkRunning() {
+    const before = this.lastId;
+    this.statusPending = true;
+    try {
+      const status = await this.api.request(this.bridge, 'GET', '/status');
+      if (this.stopped || this.paused || this.lastId !== before) return;
+      if (Array.isArray(status.running) && !status.running.includes(this.name)) {
+        if (++this.idle > 3) {
+          this.event('output', { category: 'console', output: this.name + ' ended.\n' });
+          await this.stop(false);
+        }
+      } else this.idle = 0;
+    } catch { /* State polls detect a closed game. A paused game may time out here. */ }
+    finally { this.statusPending = false; }
   }
 
   // ------------------------------------------------------------------ what VS Code shows while paused
@@ -144,7 +201,9 @@ class LuancherDebugSession {
     this.reply(req, { stackFrames: frames, totalFrames: frames.length });
   }
 
-  async on_scopes(req) {
+  async on_scopes(req, args) {
+    // The bridge only snapshots variables for the frame where execution stopped.
+    if (args?.frameId > 0) return this.reply(req, { scopes: [] });
     const p = this.paused;
     const groups = new Map();
     for (const v of (p && p.variables) || []) {
@@ -172,9 +231,20 @@ class LuancherDebugSession {
 
   // ------------------------------------------------------------------ continue, step, stop
   async command(req, cmd) {
+    // The next stop may reach the state poll before the command acknowledgment.
+    const previous = this.lastId;
     this.lastCmd = cmd;
-    try { await this.api.request(this.bridge, 'POST', '/debug/command', { command: cmd }); } catch { /* not paused any more */ }
-    this.paused = null;
+    try {
+      const result = await this.api.request(this.bridge, 'POST', '/debug/command', { command: cmd });
+      if (result?.ok === false) throw new Error(result.error || 'The game is no longer paused.');
+    } catch (error) {
+      if (this.lastId === previous) this.lastCmd = null;
+      return this.reply(req, undefined, false, 'Could not resume the script. ' + error.message);
+    }
+    if (this.lastId === previous) {
+      this.vars.clear();
+      this.paused = null;
+    }
     this.reply(req, cmd === 'continue' ? { allThreadsContinued: true } : {});
   }
   on_continue(req) { return this.command(req, 'continue'); }
@@ -191,14 +261,14 @@ class LuancherDebugSession {
     this.stopped = true;
     clearInterval(this.timer);
     const b = this.bridge;
-    if (b) {
+    if (b && this.name) {
       try { await this.api.request(b, 'POST', '/debug/clear'); } catch { /* game gone */ }
-      if (byUser && this.resetOnStop) { try { await this.api.request(b, 'POST', '/reset'); } catch { /* game gone */ } }
+      if (byUser && this.resetOnStop && (this.started || this.starting)) { try { await this.api.request(b, 'POST', '/reset', { name: this.name }); } catch { /* game gone */ } }
     }
     this.event('terminated');
   }
 
-  dispose() { clearInterval(this.timer); }
+  dispose() { this.stopped = true; clearInterval(this.timer); }
 }
 
 function register(context, api) {

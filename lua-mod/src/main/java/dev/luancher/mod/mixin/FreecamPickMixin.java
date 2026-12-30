@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.CameraHooks;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -15,6 +16,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class FreecamPickMixin {
     @Inject(method = "pick(Lnet/minecraft/world/entity/Entity;DDF)Lnet/minecraft/world/phys/HitResult;", at = @At("HEAD"), cancellable = true)
     private static void luancher$freecamPick(Entity entity, double blockRange, double entityRange, float partial, CallbackInfoReturnable<HitResult> cir) {
-        if (CameraHooks.freecam() && entity == Minecraft.getInstance().player) cir.setReturnValue(CameraHooks.freecamPick(blockRange, entityRange, partial));
+        if (ClientFeature.CAMERA_PICK.disabled()) return;
+        try {
+            if (CameraHooks.freecam() && entity == Minecraft.getInstance().player) cir.setReturnValue(CameraHooks.freecamPick(blockRange, entityRange, partial));
+        } catch (Throwable failure) { ClientFeature.CAMERA_PICK.fail(failure); }
     }
 }

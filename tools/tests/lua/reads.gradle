@@ -1,0 +1,45 @@
+// Isolated existing menu doubles replace the Minecraft singleton. Never start the client.
+gradle.projectsEvaluated {
+    def mod = gradle.rootProject
+    def output = mod.layout.buildDirectory.dir('classes/clientReadsChecks')
+    def cp = mod.sourceSets.main.output.classesDirs + mod.sourceSets.main.compileClasspath
+    def lua = mod.configurations.detachedConfiguration(mod.dependencies.create(
+        "party.iroiro.luajava:lua51-platform:${mod.property('luajava_version')}:natives-desktop"))
+    lua.transitive = false
+    def compile = mod.tasks.register('compileClientReadsChecks', JavaCompile) {
+        dependsOn 'compileJava'
+        source mod.fileTree('src/test/menu') { include 'net/**/*.java', 'com/**/*.java' }
+        source mod.fileTree('src/test/reads') { include '**/*.java' }
+        classpath = cp
+        destinationDirectory = output
+    }
+    def registerCheck = { task, entry, dependency ->
+        mod.tasks.register(task, JavaExec) {
+            dependsOn dependency
+            classpath = mod.files(output) + cp + lua
+            workingDir mod.layout.buildDirectory.dir('tmp')
+            maxHeapSize = '96m'
+            jvmArgs "--enable-native-access=ALL-UNNAMED"
+            systemProperty 'java.awt.headless', 'true'
+            systemProperty 'java.io.tmpdir', mod.layout.buildDirectory.dir('tmp').get().asFile
+            systemProperty 'user.home', mod.layout.buildDirectory.dir('tmp').get().asFile
+            mainClass = "dev.luancher.mod.${entry}"
+        }
+    }
+    def reads = registerCheck('clientReadsChecks', 'ClientReadsChecks', compile)
+    def snapshots = registerCheck('snapshotChecks', 'RoundSixChecks', reads)
+    def changes = registerCheck('changeChecks', 'RoundSevenChecks', snapshots)
+    changes.configure {
+        systemProperty 'worktree', mod.file('..').canonicalPath
+    }
+    def living = registerCheck('livingChecks', 'RoundEightChecks', changes)
+    def console = registerCheck('consoleFeedbackChecks', 'RoundTenChecks', living)
+    console.configure {
+        classpath += mod.files(mod.sourceSets.main.resources.srcDirs)
+    }
+    def frames = registerCheck('frameServiceChecks', 'RoundNineChecks', console)
+    frames.configure {
+        classpath += mod.files(mod.sourceSets.main.resources.srcDirs)
+        systemProperty 'worktree', mod.file('..').canonicalPath
+    }
+}

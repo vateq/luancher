@@ -10,7 +10,11 @@
   const RESERVED = new Set(('and,break,do,else,elseif,end,false,for,function,goto,if,in,local,nil,not,or,repeat,return,then,true,until,while,'
     + '_,__inext,assert,bit,colors,colours,coroutine,debug,dofile,error,getfenv,getmetatable,ipairs,load,loadfile,loadstring,math,module,'
     + 'next,os,package,pairs,pcall,print,rawequal,rawget,rawset,require,select,setfenv,setmetatable,string,table,tonumber,tostring,type,'
-    + 'unpack,xpcall,Services,Enum,game,script,wait,spawn,Vector3,Color3').split(','));
+    + 'unpack,xpcall,Services,Enum,game,script,wait,spawn,Vector3,Color3,hookfunction,hookmetamethod,getnamecallmethod').split(','));
+
+  // A raw expression still refers to the original 'file', 'index', etc. Keep those
+  // declarations in Lua instead of letting the block generator silently rename them.
+  for (const name of T.luaReservedWords || []) RESERVED.add(name);
 
   const ME = { OnDamage: 1, OnDeath: 1, OnRespawn: 1, OnJump: 1, OnAttack: 1 };
   const STAT = ['GetHealth', 'GetMaxHealth', 'GetHunger', 'GetArmor', 'GetXP', 'GetFallDistance'];
@@ -34,7 +38,7 @@
   class Lua2Blocks {
     constructor(src) {
       this.src = src;
-      this.ast = luaparse.parse(src, { comments: true, locations: true, ranges: true, luaVersion: '5.1' });
+      this.ast = luaparse.parse(src, { comments: true, scope: true, locations: true, ranges: true, luaVersion: '5.1' });
       this.comments = (this.ast.comments || []).slice().sort((a, b) => a.range[0] - b.range[0]);
       this.ci = 0;
       this.vars = new Map();
@@ -46,6 +50,17 @@
       this.colors = B ? B.COLORS : [];
       this.api = (B && B.apiIndex) || {};
       this.assigned = new Set();
+      this.top = new Set(this.ast.body);
+      this.globals = new Set(this.ast.globals.map(v => v.name));
+      this.scoped = new Set();
+      const names = new Set();
+      for (const st of this.ast.body) {
+        if (st.type !== 'LocalStatement') continue;
+        for (const v of st.variables) {
+          if (names.has(v.name)) this.scoped.add(v.name);
+          names.add(v.name);
+        }
+      }
       this.caseOwner = new Map();
       this.collectAssigned(this.ast.body);
       this.aliases = this.findAliases(this.ast.body);
@@ -64,9 +79,14 @@
     isCall(n) { return n && (n.type === 'CallExpression' || n.type === 'StringCallExpression' || n.type === 'TableCallExpression'); }
 
     collectAssigned(body) {
+      // A variable in the header would hide a global of the same name, even before its declaration.
+      const binding = v => { if (this.globals.has(v.name)) this.scoped.add(v.name); };
       const walk = n => {
         if (!n || typeof n !== 'object') return;
         if (Array.isArray(n)) { n.forEach(walk); return; }
+        if (n.type === 'LocalStatement' || n.type === 'ForGenericStatement') n.variables.forEach(binding);
+        if (n.type === 'ForNumericStatement') binding(n.variable);
+        if (n.type === 'FunctionDeclaration') n.parameters.forEach(binding);
         if (n.type === 'LocalStatement' || n.type === 'AssignmentStatement') n.variables.forEach(v => v.type === 'Identifier' && this.assigned.add(v.name));
         if (n.type === 'ForNumericStatement') this.assigned.add(n.variable.name);
         if (n.type === 'ForGenericStatement') n.variables.forEach(v => this.assigned.add(v.name));
@@ -133,7 +153,7 @@
       return this.B(info.type, null, inputs);
     }
     isVar(name) {
-      if (!this.assigned.has(name) || RESERVED.has(name) || this.procs.has(name)) return false;
+      if (!this.assigned.has(name) || this.scoped.has(name) || RESERVED.has(name) || this.procs.has(name)) return false;
       // Blockly variable names ignore case: only the first of "h" and "H" can be a variable
       const low = name.toLowerCase();
       if (!this.caseOwner.has(low)) this.caseOwner.set(low, name);
@@ -207,23 +227,44 @@
     }
 
     // ---------------------------------------------------------------- statements
+    references(n, names) {
+      if (!n || typeof n !== 'object') return false;
+      if (n.type === 'Identifier') return names.has(n.name);
+      if (n.type === 'MemberExpression') return this.references(n.base, names);
+      if (n.type === 'TableKeyString') return this.references(n.value, names);
+      return Object.keys(n).some(k => k !== 'loc' && k !== 'range' && this.references(n[k], names));
+    }
     run() {
-      // functions first, so calls to them can become function blocks
+      // Procedures are emitted above the main code. Keep captures of raw locals in source order,
+      // including a second local function that calls one of those closures.
+      const rawLocals = new Set();
       for (const st of this.ast.body) {
-        if (st.type === 'FunctionDeclaration' && st.identifier && st.identifier.type === 'Identifier' && !RESERVED.has(st.identifier.name)
-          && st.parameters.every(p => p.type === 'Identifier' && this.isVar(p.name))) {
-          const last = st.body[st.body.length - 1];
-          this.procs.set(st.identifier.name, { params: st.parameters.map(p => p.name), returns: !!(last && last.type === 'ReturnStatement' && last.arguments.length === 1) });
+        if (st.type === 'LocalStatement' && (st.variables.some(v => !this.isVar(v.name))
+          || (st.variables.length === 1 && st.init[0] && st.init[0].type === 'FunctionDeclaration'))) {
+          st.variables.forEach(v => rawLocals.add(v.name));
         }
+        if (st.type !== 'FunctionDeclaration' || !st.identifier || st.identifier.type !== 'Identifier') continue;
+        const name = st.identifier.name;
+        if (RESERVED.has(name) || !st.parameters.every(p => p.type === 'Identifier' && this.isVar(p.name))
+          || (rawLocals.size && this.references(st.body, rawLocals))) {
+          if (st.isLocal) rawLocals.add(name);
+          continue;
+        }
+        const last = st.body[st.body.length - 1];
+        this.procs.set(name, { params: st.parameters.map(p => p.name), returns: !!(last && last.type === 'ReturnStatement' && last.arguments.length === 1) });
       }
       const tops = [];
       let loose = [];
       const flush = () => { if (loose.length) { tops.push(this.chain(loose)); loose = []; } };
       for (const st of this.ast.body) {
         const cm = this.comments_(st.range[0]);
-        if (st.type === 'LocalStatement' && !st.init.length && st.variables.every(v => this.isVar(v.name))) {
+        if (st.type === 'LocalStatement' && (!st.init.length || st.variables.length > 1)
+          && st.variables.every(v => this.isVar(v.name))) {
+          // Procedures are emitted above the main code. Declare captured locals in the header
+          // and keep the simultaneous assignment (including multiple return values) in place.
           st.variables.forEach(v => this.varField(v.name));
           loose.push(...cm);
+          if (st.init.length) loose.push(this.rawStmt({ ...st, range: [st.variables[0].range[0], st.range[1]] }));
           continue;
         }
         const hat = this.hat(st) || this.procDef(st);
@@ -263,7 +304,10 @@
     paramsFix(fn, want) {
       // a hat gives its values fixed names; other names get copied from them first
       const got = fn.parameters.map(p => (p.type === 'Identifier' ? p.name : '...'));
-      const pairs = got.map((g, i) => [g, want[i]]).filter(([g, w]) => w && g !== w && g !== '_');
+      // A fixed hat parameter must not capture an outer variable used inside the callback.
+      const extra = new Set(want.filter(w => !got.includes(w)));
+      if (extra.size && this.references(fn.body, extra)) return null;
+      const pairs = got.map((g, i) => [g, want[i]]).filter(([g, w]) => w && g !== w);
       if (got.length > want.length || got.includes('...')) return null;
       return pairs.length ? this.rawLines(`local ${pairs.map(p => p[0]).join(', ')} = ${pairs.map(p => p[1]).join(', ')}`) : [];
     }
@@ -296,7 +340,8 @@
       if (p === 'Services.RunService.Heartbeat.Connect' && fn0 && a.length === 1) {
         const b = fn0.body;
         const guard = b[0] && b[0].type === 'IfStatement' && norm(this.text(b[0])) === 'if not Services.PlayerService.InGame() then return end' ? 1 : 0;
-        return done('lc_on_tick', null, null, this.hatBody(fn0, [], guard));
+        // The tick block adds an in-world guard. An unrestricted callback belongs to the Heartbeat event.
+        if (guard && !fn0.parameters.length) return done('lc_on_tick', null, null, this.hatBody(fn0, [], guard));
       }
       if (p === 'Services.BindService.CreateBind' && a.length === 1 && a[0].type === 'TableConstructorExpression') {
         const f = {};
@@ -354,6 +399,9 @@
         case 'LocalStatement': case 'AssignmentStatement': {
           if (st.variables.length !== 1 || st.init.length > 1) return null;
           const t = st.variables[0], v = st.init[0];
+          // Only a script-level local can move to the header. Each call, branch and loop iteration
+          // needs its own binding, even for a single declaration captured by a later callback.
+          if (st.type === 'LocalStatement' && !this.top.has(st)) return null;
           if (t.type === 'Identifier' && this.isVar(t.name)) {
             if (!v) return this.B('variables_set', { VAR: this.varField(t.name) }, { VALUE: { block: this.B('logic_null') } });
             // x = x + n  ->  change x by n
@@ -399,8 +447,12 @@
         }
         case 'ForNumericStatement': {
           if (!this.isVar(st.variable.name)) return null;
+          // Blockly's auto-direction counter would run backwards for an empty Lua range.
+          const from = Number(this.text(st.start)), to = Number(this.text(st.end));
+          const by = st.step ? Number(this.text(st.step)) : 1;
+          const signed = !Number.isFinite(from + to + by) || by === 0 || (to - from) * by < 0;
           const b = this.body(st.body, st.range[1]);
-          return this.B('controls_for', { VAR: this.varField(st.variable.name) }, Object.assign({
+          return this.B(signed ? 'lc_numeric_for' : 'controls_for', { VAR: this.varField(st.variable.name) }, Object.assign({
             FROM: { block: this.expr(st.start, 'Number') }, TO: { block: this.expr(st.end, 'Number') }, BY: { block: st.step ? this.expr(st.step, 'Number') : this.num(1) },
           }, b ? { DO: { block: b } } : {}));
         }

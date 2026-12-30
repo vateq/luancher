@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.VersionSpoof;
 import net.minecraft.client.ClientBrandRetriever;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,7 +13,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class BrandMixin {
     @Inject(method = "getClientModName", at = @At("HEAD"), cancellable = true, remap = false)
     private static void luancher$brand(CallbackInfoReturnable<String> cir) {
-        String b = VersionSpoof.brand;
-        if (b != null) cir.setReturnValue(b);
+        if (ClientFeature.BRAND.disabled()) return;
+        try {
+            String b = VersionSpoof.brand;
+            if (b != null) cir.setReturnValue(b);
+        } catch (Throwable failure) { ClientFeature.BRAND.fail(failure); }
     }
 }

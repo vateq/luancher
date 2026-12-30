@@ -1,14 +1,13 @@
 # Hand-written examples for the interactive docs (tools/gen_api.py reads this file).
-# "@@ Key" starts an example. Key = Service.Function, Class:method or Class.function. Everything else gets a
-# generated example. Keep examples short, runnable and safe to try in a singleplayer world.
+# "@@ Key" starts an example. Key = Service.Function, Class:method or Class.function. Use several keys to share one script.
+# Keep examples short, runnable and safe to try in a singleplayer world.
 
 @@ Block:Break
--- Break the block you look at (no need to aim the camera at it).
-local block = Services.Blocks.GetTargetBlock()
-if block then
-  local ok = block:Break(5)   -- wait up to 5 seconds
-  print("broken:", ok)
-end
+-- Aim at a spare block within reach in a private world. Clear cannot undo a break.
+local b = Services.Blocks.GetTargetBlock()
+if not b then print("Aim at a block") return end
+-- Client prediction can be corrected by the server.
+print(b:Break(5) and "Saw air" or "Still present or timed out")
 
 @@ Block:Interact
 -- Right click a block by coordinates: opens chests, crafting tables, flips levers, opens doors.
@@ -16,18 +15,19 @@ local block = Services.Blocks.FindNearest(Enum.Blocks.Crafting_Table, 4)
 if block then block:Interact() end
 
 @@ Block:Place
--- Place the held block at a position (it needs a block next to it to lean on).
-Services.ItemService.SelectItem(Enum.Items.Cobblestone)
+-- Hold cobblestone in your main hand. Leave an empty space one block east.
+local held = Services.ItemService.GetHeldItem()
+if not held or held.Id ~= "minecraft:cobblestone" then print("Hold cobblestone first") return end
 local p = Services.PlayerService.GetBlockPosition()
-local ok, err = Services.Blocks.GetBlock(p.X + 1, p.Y, p.Z):Place()
-print(ok, err)
+local b = p and Services.Blocks.GetBlock(p.X + 1, p.Y, p.Z)
+if b then print("Placement attempt", b:Place({Airplace = false})) end
 
 @@ Block:Delete
 -- Hide a block on your screen only (the server still has it). block:UnDelete() brings it back.
 local block = Services.Blocks.GetTargetBlock()
 if block then block:Delete() wait(2) block:UnDelete() end
 
-@@ Block:UnDelete
+@@ Block:UnDelete Block:Undelete
 local block = Services.Blocks.GetTargetBlock()
 if block then block:Delete() wait(2) block:UnDelete() end
 
@@ -38,7 +38,7 @@ if block then block:Highlight(Color3.fromRGB(255, 80, 80)) wait(3) block:Unhighl
 
 @@ Block:DistanceTo
 local block = Services.Blocks.GetTargetBlock()
-if block then print("distance:", block:DistanceTo(game.LocalPlayer.Position)) end
+if block then print("distance:", block:DistanceTo(Services.PlayerService.GetPosition())) end
 
 @@ Block:Refresh
 local block = Services.Blocks.GetTargetBlock()
@@ -63,8 +63,11 @@ if e then e:LookAt("human") end
 for _, e in ipairs(Services.EntityService.GetLiving(32)) do e:Glow(true) end
 
 @@ Entity:Highlight
-local e = Services.EntityService.GetNearest(16)
-if e then e:Highlight(Color3.fromRGB(255, 200, 0)) wait(3) e:Unhighlight() end
+local e = Services.EntityService.GetTarget()
+if not e then print("Aim at an entity") return end
+e:Highlight(Color3.fromRGB(255, 200, 0))
+wait(3)
+if e:Refresh() then e:Unhighlight() end
 
 @@ Entity:IsAlive
 local e = Services.EntityService.GetNearest(16)
@@ -72,7 +75,7 @@ if e then print(e.Name, "alive:", e:IsAlive(), "health:", e.Health) end
 
 @@ Entity:DistanceTo
 local e = Services.EntityService.GetNearest(16)
-if e then print(e.Name, e:DistanceTo(game.LocalPlayer.Position)) end
+if e then print(e.Name, e:DistanceTo(Services.PlayerService.GetPosition())) end
 
 @@ Entity:ResetData
 local e = Services.EntityService.GetNearest(16)
@@ -82,7 +85,7 @@ if e then e:ResetData(Enum.DataType.Hitbox) end
 local e = Services.EntityService.GetNearest(16)
 if e then wait(1) e:Refresh() print(e.Position) end
 
-@@ Inst:Destroy
+@@ Inst:Destroy Inst:Remove
 -- Remove a UI object (and everything inside it).
 local gui = Services.InstanceService.Create("LocalGui")
 local label = Services.InstanceService.Create("TextLabel", gui)
@@ -168,99 +171,17 @@ print("Press any key or mouse button...")
 local key = Services.BindService.WaitForKey(10)
 print("You pressed:", key)
 
-@@ HookService.HookPacket
--- Drop every arm swing you send (other players do not see you swing).
-local hook = Services.HookService.HookPacket("punch", function(packet)
-  return false
-end, Enum.PacketDirection.Outgoing)
-
--- Change a packet the server sends before the game sees it.
-Services.HookService.HookPacket("set_time", function(packet)
-  packet:Set("dayTime", 6000)   -- always noon on your screen
-end, "in")
-
--- Watch everything you send that moves you.
-Services.HookService.HookPacket("move", function(packet)
-  print(packet.Name, packet.Fields.x, packet.Fields.y, packet.Fields.z)
-end, "out")
-
-wait(10)
-Services.HookService.UnhookAll()
-
-@@ HookService.UnhookPacket
-local hook = Services.HookService.HookPacket("punch", function() return false end, "out")
-wait(5)
-Services.HookService.UnhookPacket(hook)   -- or hook:Unhook()
-
-@@ HookService.GetHooks
-Services.HookService.HookPacket("punch", function() end)
-for _, h in ipairs(Services.HookService.GetHooks()) do print(h, h.Count) end
-
-@@ HookPacketObj:Cancel
-Services.HookService.HookPacket("chat", function(packet)
-  if packet.Fields.message:find("password") then packet:Cancel() end
-end, "out")
-
-@@ HookPacketObj:Set
-Services.HookService.HookPacket("set_time", function(packet) packet:Set("dayTime", 18000) end, "in")
-
-@@ HookPacketObj:Get
-Services.HookService.HookPacket("set_health", function(packet) print("health:", packet:Get("health")) end, "in")
-
-@@ PacketHook:Unhook
-local hook = Services.HookService.HookPacket("punch", function() return false end, "out")
-wait(5)
-hook:Unhook()
-
-@@ PacketService.Send
--- Close the open container without the screen noticing.
-Services.PacketService.Send(Services.PacketService.InventoryPackets.InventoryClose)
-
-@@ PacketService.Block
--- Stop sending your position for 3 seconds (blink), then send again.
-Services.PacketService.Block("move_player_pos", Enum.PacketDirection.Outgoing)
+@@ InventoryService.SaveScreen SavedScreen:Restore SavedScreen:Discard SavedScreen.Title SavedScreen.ContainerId SavedScreen.Id
+-- Open a chest. After 3 seconds it closes only in your game and comes back 2 seconds later.
 wait(3)
-Services.PacketService.Unblock("move_player_pos", Enum.PacketDirection.Outgoing)
-
-@@ PacketService.StartCapture
-local ps = Services.PacketService
-ps.StartCapture()
-Services.ActionService.Jump()
-wait(1)
-ps.StopCapture()
-for _, p in ipairs(ps.GetPackets({ direction = "out" })) do print(p.Id, p.Name) end
-
-@@ PacketService.GetFields
-local ps = Services.PacketService
-ps.StartCapture()
-wait(1)
-ps.StopCapture()
-local last = ps.GetPackets({ name = "move" })[1]
-if last then for k, v in pairs(ps.GetFields(last)) do print(k, v) end end
-
-@@ PacketService.Resend
-local ps = Services.PacketService
-ps.StartCapture() wait(1) ps.StopCapture()
-local swing = ps.GetPackets({ name = "move", direction = "out" })[1]
-if swing then ps.Resend(swing, { onGround = true }) end
-
-@@ PacketService.Create
--- Builds a "select hotbar slot 3" packet and sends it (slots count from 0 in packets).
-local ps = Services.PacketService
-local p = ps.Create("ServerboundSetCarriedItemPacket", { slot = 2 })
-ps.Resend(p)
-
-@@ PacketService.ToCode
-local ps = Services.PacketService
-ps.StartCapture() wait(1) ps.StopCapture()
-local p = ps.GetPackets({ direction = "out" })[1]
-if p then print(ps.ToCode(p)) end
-
-@@ PacketService.PacketSent
-Services.PacketService.PacketSent:Connect(function(info) print("sent", info.Name) end)
-
-@@ PacketService.PacketReceived
-Services.PacketService.PacketReceived:Connect(function(info) print("received", info.Name) end)
+local inventory = Services.InventoryService
+local saved = inventory.SaveScreen()
+if not saved then print("Open a chest first") return end
+print(saved.Title, saved.ContainerId, saved.Id)
+inventory.Close({ nopackets = true })
+wait(2)
+if not saved:Restore() then print("The window is gone") end
+saved:Discard()
 
 @@ EntityService.Attack
 local mob = Services.EntityService.GetNearest(4)
@@ -278,11 +199,15 @@ for _, e in ipairs(Services.EntityService.GetEntities({ range = 32, typenames = 
 end
 
 @@ EntityService.GetLiving
-for _, e in ipairs(Services.EntityService.GetLiving(16)) do print(e.Name, e.TypeName) end
+local best
+for _, e in ipairs(Services.EntityService.GetLiving(12)) do
+  if not best or e.Distance < best.Distance then best = e end
+end
+print("Closest living target", best and best.Name or "none nearby")
 
 @@ EntityService.GetTarget
 local e = Services.EntityService.GetTarget()
-print(e and e.Name or "nothing under the crosshair")
+if e then print(e.Name, "HP", e.Health or "unknown") else print("Point at a mob") end
 
 @@ EntityService.EntityInteract
 local v = Services.EntityService.GetNearest(4, Enum.Entities.Villager)
@@ -292,17 +217,18 @@ if v then Services.EntityService.EntityInteract(v) end
 Services.EntityService.OnTarget:Connect(function(e) print("looking at", e and e.Name) end)
 
 @@ Blocks.GetBlock
-local b = Services.Blocks.GetBlock(0, 64, 0)
-print(b.Name, b.Id, b.Hardness)
+local p = Services.PlayerService.GetBlockPosition()
+local b = p and Services.Blocks.GetBlock(p.X, p.Y - 1, p.Z)
+print(b and ("Standing on " .. b.Name) or "No block data")
 
 @@ Blocks.GetTargetBlock
 local b = Services.Blocks.GetTargetBlock()
-print(b and b.Name or "no block")
+if b then print("Sample coordinates", b.Position.X, b.Position.Y, b.Position.Z) else print("Look at a block") end
 
 @@ Blocks.FindBlocks
 -- Every diamond ore within 32 blocks, nearest first.
 for _, b in ipairs(Services.Blocks.FindBlocks({ Enum.Blocks.Diamond_Ore, Enum.Blocks.Deepslate_Diamond_Ore }, 32)) do
-  print(b.Position, b:DistanceTo(game.LocalPlayer.Position))
+  print(b.Position, b:DistanceTo(Services.PlayerService.GetPosition()))
 end
 
 @@ Blocks.FindNearest
@@ -310,7 +236,8 @@ local chest = Services.Blocks.FindNearest(Enum.Blocks.Chest, 16)
 if chest then chest:Highlight(Color3.fromRGB(255, 180, 60)) end
 
 @@ Blocks.GetBlocksInRadius
-for _, b in ipairs(Services.Blocks.GetBlocksInRadius(3)) do print(b.Name, b.Position) end
+local nearby = Services.Blocks.GetBlocksInRadius(4, "stone", 32)
+print("Stone within 4 blocks", #nearby, #nearby == 32 and "(scan capped)" or "")
 
 @@ PlayerService.LookAt
 -- The character turns to the target (seen in F5) while your camera stays where you look.
@@ -334,69 +261,59 @@ Services.PlayerService.SetFastPlace(true)   -- hold right click: one block every
 Services.PlayerService.SetCriticals(true)   -- every hit is a critical
 
 @@ PlayerService.Info
-for k, v in pairs(Services.PlayerService.Info()) do print(k, v) end
+local p = Services.PlayerService.Info()
+if p then print(p.name, p.gamemode, "level", p.xpLevel) else print("Join a world first") end
 
 @@ PlayerService.GetPosition
-print(Services.PlayerService.GetPosition())
-
-@@ PlayerService.Sneak
-Services.PlayerService.Sneak(true) wait(2) Services.PlayerService.Sneak(false)
-
-@@ PlayerService.Walk
-Services.PlayerService.Walk("forward", 1)   -- walk forward for 1 second
+local pos = Services.PlayerService.GetPosition()
+if pos then print(pos) else print("Join a world first") end
 
 @@ PlayerService.Jump
 Services.PlayerService.Jump()
 
 @@ PlayerService.SetVelocity
-Services.PlayerService.SetVelocity(0, 1, 0)   -- launch up
+-- Try a small hop on level ground in a private world.
+local p = Services.PlayerService
+if Services.RunService.IsInGame() and p.IsOnGround() then p.SetVelocity(0, 0.35, 0) end
 
 @@ PlayerService.SetSpeedMode
 Services.PlayerService.SetSpeedMode(Enum.SpeedMode.Velocity, 2)
 wait(5)
 Services.PlayerService.ResetMovement()
 
-@@ ActionService.Press
-Services.ActionService.Press(Enum.UserInputType.MouseButton1)   -- one left click
-Services.ActionService.Press(Enum.KeyCode.E, 0.2)                -- hold E for 0.2 s
-
-@@ ActionService.Hold
-Services.ActionService.Hold(Enum.UserInputType.MouseButton2)     -- hold right click (eat, draw a bow)
-wait(1.5)
-Services.ActionService.Release(Enum.UserInputType.MouseButton2)
-
-@@ ActionService.Release
-Services.ActionService.Hold(Enum.KeyCode.W)
-wait(1)
-Services.ActionService.Release(Enum.KeyCode.W)
-
 @@ ActionService.Pathfind
 local p = Services.PlayerService.GetBlockPosition()
 local path, reached = Services.ActionService.Pathfind(p.X + 10, p.Y, p.Z)
 print(#path, "steps, reached:", reached)
 
-@@ ActionService.MoveForward
-Services.ActionService.MoveForward(1)
-
 @@ ItemService.SelectItem
 Services.ItemService.SelectItem(Enum.Items.Diamond_Sword)
 
 @@ ItemService.GetHeldItem
-local it = Services.ItemService.GetHeldItem()
-if it then print(it.Name, it.Count, it.Durability) else print("empty hand") end
+local held = Services.ItemService.GetHeldItem()
+print(held and not held.Empty and (held.Name .. " x" .. held.Count) or "Empty hand")
 
 @@ ItemService.CountItem
-print("arrows:", Services.ItemService.CountItem(Enum.Items.Arrow))
+local arrows = Services.ItemService.CountItem(Enum.Items.Arrow)
+print("Arrows needed for 32", math.max(0, 32 - arrows))
 
 @@ ItemService.Interact
 -- Use the held item (eat, throw, place) without moving the mouse.
 Services.ItemService.Interact()
 
 @@ ItemService.FindItems
-for _, it in ipairs(Services.ItemService.FindItems("sword")) do print(it.Slot, it.Name) end
+local best
+for _, it in ipairs(Services.ItemService.FindItems("stone")) do
+  if not best or it.Count > best.Count then best = it end
+end
+if best then print("Best stone stack", best.Slot, best.Count) else print("No stone found") end
 
 @@ InventoryService.GetInventory
-for _, it in ipairs(Services.InventoryService.GetInventory()) do print(it.Slot, it.Name, it.Count) end
+local biggest
+for _, item in ipairs(Services.InventoryService.GetInventory()) do
+  if not biggest or item.Count > biggest.Count then biggest = item end
+end
+if biggest then print("Largest stack", biggest.Name, biggest.Count) else print("No items") end
 
 @@ InventoryService.Move
 Services.InventoryService.Move(10, 1)   -- backpack slot 10 to hotbar slot 1
@@ -425,7 +342,10 @@ local mob = Services.EntityService.GetNearest(16)
 if mob then Services.CameraService.Track(mob) wait(5) Services.CameraService.StopTracking() end
 
 @@ ChatService.Send
-Services.ChatService.Send("Hello!")
+-- Only send after choosing the destination and message.
+local message = "Hello!"
+print("Preview", message)
+-- Services.ChatService.Send(message)
 
 @@ ChatService.Show
 Services.ChatService.Show("Only you can see this")
@@ -435,16 +355,21 @@ Services.ChatService.CreateCommand("hi", function(args) print("hi", args) end, "
 -- now type .hi in chat
 
 @@ ChatService.MessageReceived
-Services.ChatService.MessageReceived:Connect(function(text) print("chat:", text) end)
+Services.ChatService.MessageReceived:Connect(function(text)
+  if text:find("!where", 1, true) then
+    local p = Services.PlayerService.GetBlockPosition()
+    if p then print("Meet at", p.X, p.Y, p.Z) end
+  end
+end)
 
-@@ RenderService.DrawBox
+@@ RenderService.DrawBox Drawing.Color Drawing.Thickness Drawing.MaxDistance Drawing.FillTransparency Drawing.Transparency Drawing.AlwaysOnTop Drawing.Visible Drawing.Size Drawing.Target
 local mob = Services.EntityService.GetNearest(32)
 if mob then
   local box = Services.RenderService.DrawBox(mob, { Color = Color3.fromRGB(255, 80, 80), FillTransparency = 0.8 })
   wait(5) box:Remove()
 end
 
-@@ RenderService.DrawLine
+@@ RenderService.DrawLine Drawing.From Drawing.To
 local mob = Services.EntityService.GetNearest(32)
 if mob then
   local line = Services.RenderService.DrawLine("camera", mob, { Color = Color3.fromRGB(80, 220, 255), Thickness = 2 })
@@ -471,7 +396,10 @@ c:Disconnect()
 print(n, "ticks in one second")
 
 @@ RunService.Delay
-Services.RunService.Delay(2, function() print("2 seconds later") end)
+Services.RunService.Delay(1, function()
+  local pos = Services.PlayerService.GetBlockPosition()
+  print("Height after one second", pos and pos.Y or "outside world")
+end)
 
 @@ TitleService.Show
 Services.TitleService.Show("Hello", "a subtitle", 2)
@@ -483,7 +411,11 @@ Services.ActionBarService.Show("Above the hotbar")
 Services.NotificationService.Notify({ Title = "Luancher", Text = "Done!", Duration = 3 })
 
 @@ SidebarService.GetLines
-for i, line in ipairs(Services.SidebarService.GetLines()) do print(i, line) end
+local coins
+for _, line in ipairs(Services.SidebarService.GetLines()) do
+  if line:find("Coins", 1, true) then coins = string.getnumber(line) break end
+end
+print("Balance", coins or "no Coins line")
 
 @@ BossBarService.Create
 local bar = Services.BossBarService.Create({ Name = "Loading", Progress = 0 })
@@ -507,7 +439,8 @@ else
 end
 
 @@ GameService.CurrentMenuTitle
-print(Services.GameService.CurrentMenuTitle())
+local title = Services.GameService.CurrentMenuTitle()
+print("Open screen", title and title ~= "" and string.removeformat(title) or "untitled")
 
 @@ GameService.OnMenuChange
 Services.GameService.OnMenuChange:Connect(function(new, old) print("menu:", old, "->", new) end)
@@ -524,27 +457,25 @@ Services.UserInputService.InputBegan:Connect(function(input)
   print("pressed", input.Name, input.UserInputType)
 end)
 
-@@ HttpService.HttpGet
-print(Services.HttpService.HttpGet("https://example.com"):sub(1, 80))
-
-@@ HttpService.JSONDecode
-local t = Services.HttpService.JSONDecode('{"a": 1, "b": [1, 2]}')
-print(t.a, #t.b)
-
 @@ StorageService.Set
-Services.StorageService.Set("kills", (Services.StorageService.Get("kills", 0)) + 1)
-print(Services.StorageService.Get("kills"))
+local S = Services.StorageService
+S.Set("docs_visits", S.Get("docs_visits", 0) + 1)
+print(S.Get("docs_visits"))
 
 @@ WaypointService.Add
 local p = Services.PlayerService.GetPosition()
+if not p then print("Join a world first") return end
 Services.WaypointService.Add("home", p)
 Services.WaypointService.Show("home", Color3.fromRGB(80, 220, 120))
 
 @@ ServerService.GetPing
-print("ping:", Services.ServerService.GetPing(), "ms")
+local ms = Services.ServerService.GetPing()
+print("Latency", ms < 0 and "unavailable" or (ms .. " ms"), ms >= 150 and "High" or "")
 
 @@ WorldService.GetTime
-print("time:", Services.WorldService.GetTime(), "day:", Services.WorldService.GetDay())
+local ticks = Services.WorldService.GetTime()
+local minutes = ticks and math.floor((ticks + 6000) % 24000 * 60 / 1000)
+print("Clock", minutes and ("%02d:%02d"):format(math.floor(minutes / 60), minutes % 60) or "--:--")
 
 @@ SoundService.Play
 Services.SoundService.Play("minecraft:entity.experience_orb.pickup", 1, 1)
@@ -574,16 +505,21 @@ local changed = Signal.new()
 changed:Connect(function(value) print("changed to", value) end)
 changed:Fire(42)
 
-@@ Signal:Connect
-local s = Signal.new()
-local c = s:Connect(function(x) print(x) end)
-s:Fire("hi")
-c:Disconnect()
+@@ Signal:DisconnectAll
+local notice = Signal.new()
+notice:Connect(function() print("Old listener") end)
+notice:DisconnectAll()
+print("Listening", notice:HasConnections())
+notice:Once(function(text) print(text) end)
+notice:Fire("One new listener")
 
-@@ Signal:Wait
-spawn(function() wait(1) Services.ChatService.Show("tick") end)
-local text = Services.ChatService.MessageReceived:Wait(5)
-print("got:", text)
+@@ Signal:Connect
+local added, total = Signal.new(), 0
+local listener = added:Connect(function(amount) total = total + amount end)
+added:Fire(3)
+listener:Disconnect()
+added:Fire(10)
+print("Cart", total)
 
 @@ Vector3.new
 local a = Vector3.new(1, 2, 3)
@@ -591,23 +527,35 @@ local b = Vector3.new(4, 6, 3)
 print(a + b, (b - a).Magnitude, a:DistanceTo(b))
 
 @@ Color3.fromRGB
-local c = Color3.fromRGB(255, 128, 0)
-print(c, c:ToHex())
+local hp = Services.PlayerService.GetHealth()
+local tint = hp and hp < 8 and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(51, 204, 102)
+print(hp and ("Status color #" .. tint:ToHex()) or "No player")
 
-@@ string.removeformat
+@@ string.removetextnbt
 print(string.removeformat("§aMoney: §e$1,250"))
 
+@@ string.removeformat
+local line = Services.SidebarService.GetLines()[1]
+print("Plain text", line and string.removeformat(line) or "No sidebar")
+
 @@ string.getnumber
-print(string.getnumber("Coins: 1.5k"))   -- 1500
+local coins = string.getnumber("Balance: 1.5k")
+print("Still needed", math.max(0, 2000 - coins))
 
 @@ string.split
-for _, part in ipairs(string.split("a,b,c", ",")) do print(part) end
+local fields = string.split("Home,12,64,-8", ",")
+local point = Vector3.new(tonumber(fields[2]), tonumber(fields[3]), tonumber(fields[4]))
+print("Waypoint", fields[1], point.Y)
 
 @@ table.find
-print(table.find({ "a", "b", "c" }, "b"))   -- 2
+local tabs = {"Home", "Models", "Settings"}
+local saved = "Models"
+print("Selected tab", table.find(tabs, saved) or 1)
 
 @@ math.clamp
-print(math.clamp(15, 0, 10))   -- 10
+local hp = Services.PlayerService.GetHealth()
+local max = Services.PlayerService.GetMaxHealth()
+if hp and max and max > 0 then print("HUD fill", math.floor(180 * math.clamp(hp / max, 0, 1)), "px") else print("No player") end
 
 @@ BindService.DeleteBind
 Services.BindService.CreateBind({ bind = Enum.KeyCode.G, name = "test", bindstart = function() print("G") end })
@@ -651,15 +599,13 @@ Services.EntityService.ResetData("All")   -- undo every hitbox / glow change mad
 local p = Services.PlayerService.GetBlockPosition()
 Services.GhostService.SpawnBlock({ x = p.X, y = p.Y + 2, z = p.Z, block = Enum.Blocks.Gold_Block })   -- only you see it
 
-@@ HttpService.GenerateGUID
-print(Services.HttpService.GenerateGUID(false))
-
 @@ InventoryService.Click
 -- With a chest open: left click slot 1 of the chest.
 Services.InventoryService.Click(1, 0, Enum.ClickType.Pickup)
 
 @@ InventoryService.GetContainerSlot
-print("hotbar slot 1 is container slot", Services.InventoryService.GetContainerSlot(1))
+local menu = Services.InventoryService.GetContainerSlot(1)
+print(menu and ("Hotbar 1 maps to " .. menu) or "No mapping in this menu")
 
 @@ InventoryService.ClickPlayerSlot
 -- With a chest open: shift click your hotbar slot 1 into the chest.
@@ -675,22 +621,14 @@ if shield then Services.InventoryService.ToOffhand(shield) else print("no shield
 local f = Services.JavaService.Compile([[ return ((Number) args[0]).intValue() + ((Number) args[1]).intValue(); ]])
 print(f(2, 3))
 
-@@ PacketService.GetFieldTypes
-for k, v in pairs(Services.PacketService.GetFieldTypes("ServerboundSetCarriedItemPacket")) do print(k, v) end
-
-@@ PacketService.Process
-local ps = Services.PacketService
-ps.StartCapture() wait(1) ps.StopCapture()
-local p = ps.GetPackets({ direction = "in" })[1]
-if p then ps.Process(p) end   -- the game handles it once more
-
 @@ PlayerService.SetFlyMode
 Services.PlayerService.SetFlyMode(Enum.FlyMode.CFrame, 1)
 wait(5)
 Services.PlayerService.ResetMovement()
 
 @@ PlayerService.IsHungry
-print(Services.PlayerService.IsHungry(18))   -- true when food is below 18
+local low = Services.PlayerService.IsHungry(14)
+print(low == nil and "No player" or low and "Pack a snack" or "Food OK")
 
 @@ RenderService.Highlight
 local mob = Services.EntityService.GetNearest(16)
@@ -718,19 +656,12 @@ wait(5)
 Services.SidebarService.Clear()
 
 @@ StorageService.Get
-print(Services.StorageService.Get("kills", 0))
+local zoom = Services.StorageService.Get("docs.zoom", 1)
+print("Preferred zoom", math.floor((tonumber(zoom) or 1) * 100) .. "%")
 
 @@ Color3.fromHex
-print(Color3.fromHex("#FF8000"))
-
-@@ HookPacketObj:IsCancelled
-Services.HookService.HookPacket("punch", function(packet)
-  packet:Cancel()
-  print(packet:IsCancelled())
-end, "out")
-
-@@ HookPacketObj:ToString
-Services.HookService.HookPacket("punch", function(packet) print(packet:ToString()) end, "out")
+local color = Color3.fromHex("#FF8000")
+print("Panel tint #" .. color:ToHex(), "red channel", math.round(color.R * 255))
 
 @@ Inst:FindFirstChildOfClass
 local gui = Services.InstanceService.Create("LocalGui")
@@ -751,16 +682,19 @@ print(UDim.new(0.5, 10))
 print(UDim2.new(0.5, -100, 0, 20))   -- centered, 20 px from the top
 
 @@ string.startswith
-print(string.startswith("minecraft:stone", "minecraft:"))
+local id = Services.WorldService.GetBiome()
+print(not id and "No biome" or string.startswith(id, "minecraft:") and "Vanilla namespace" or "Custom namespace")
 
 @@ string.endswith
-print(string.endswith("diamond_sword", "_sword"))
+local path = "models/Hat.GLB"
+local ok = string.endswith(path:lower(), ".obj") or string.endswith(path:lower(), ".glb")
+print(ok and "Supported model extension" or "Choose OBJ or GLB")
 
 @@ table.deepclone
-local a = { x = { 1, 2 } }
-local b = table.deepclone(a)
-b.x[1] = 99
-print(a.x[1], b.x[1])   -- 1 99
+local saved = {panel = {width = 160}}
+local draft = table.deepclone(saved)
+draft.panel.width = 200
+print("Draft", draft.panel.width, "Original", saved.panel.width)
 
 @@ BillboardService.Add
 -- A tag above the nearest entity (or a block / a position).
@@ -772,7 +706,8 @@ if mob then
 end
 
 @@ BillboardMethods:SetTarget
-local tag = Services.BillboardService.AddPoint(game.LocalPlayer.Position + Vector3.new(0, 3, 0), { Text = "Here" })
+if not Services.RunService.IsInGame() then print("Join a world first") return end
+local tag = Services.BillboardService.AddPoint(Services.PlayerService.GetPosition() + Vector3.new(0, 3, 0), { Text = "Here" })
 local mob = Services.EntityService.GetNearest(16)
 if mob then tag:SetTarget(mob) end   -- follows the mob from now on
 
@@ -814,7 +749,7 @@ Services.GhostService.SpawnItem({ slot = 1, item = Enum.Items.Diamond, count = 6
 
 @@ GhostService.SpawnEntity
 -- A zombie only you see, 3 blocks away.
-local p = game.LocalPlayer.Position + Vector3.new(3, 0, 0)
+local p = Services.PlayerService.GetPosition() + Vector3.new(3, 0, 0)
 local z = Services.GhostService.SpawnEntity({ entity = Enum.Entities.Zombie, position = p, name = "Ghost" })
 wait(3)
 z:Destroy()
@@ -844,19 +779,6 @@ Services.MinecraftSettings.Set("RenderDistance", 12)
 print("FOV:", Services.MinecraftSettings.Get("Fov"))
 print("render distance:", Services.MinecraftSettings.Get("RenderDistance"))
 
-@@ PacketService.ToString
-local ps = Services.PacketService
-ps.StartCapture() wait(1) ps.StopCapture()
-local p = ps.GetPackets()[1]
-if p then print(ps.ToString(p)) end
-
-@@ PacketService.Modify
--- Changes a field of a captured packet (the copy; send it with Resend).
-local ps = Services.PacketService
-local p = ps.Create("ServerboundSetCarriedItemPacket", { slot = 0 })
-local q = ps.Modify(p, { slot = 4 })
-print(ps.ToString(q))
-
 @@ VillagerService.GetOffers
 if Services.VillagerService.IsTrading() then
   for _, o in ipairs(Services.VillagerService.GetOffers()) do print(o) end
@@ -873,27 +795,23 @@ if Services.VillagerService.IsTrading() then
   print(Services.VillagerService.Trade(1, 5))
 end
 
-@@ HttpService.RequestAsync
--- A GET request (HttpService only downloads, it never sends your data).
-local r = Services.HttpService.RequestAsync({ Url = "https://api.github.com/zen" })
-print(r.StatusCode, r.Body)
-
-@@ EventService.OnAnyEvent
--- Every event: what it is and what it is about.
-Services.EventService.OnAnyEvent:Connect(function(data, event)
-  print(event, data, event == Enum.Events.Break)
+@@ EventService.OnAnyEvent Event.Type Event.Name Event.Value Event.EnumType Event.Data Event.Id Event.Time Event.Cancelable Event.Cancelled
+-- Log just the next event. Try jumping.
+Services.EventService.OnAnyEvent:Once(function(data, event)
+  print(event.Type, event.Name, event.Value, event.EnumType, event.Id, event.Time)
+  print(data, event.Data, event.Cancelable, event.Cancelled)
 end)
 
 @@ EventService.OnAttack
 -- No hitting players named "Friend".
 Services.EventService.OnAttack:Connect(function(entity, event)
-  if entity.Name == "Friend" then Services.EventService.CancelEvent(event) end
+  if entity and entity.Name == "Friend" then Services.EventService.CancelEvent(event) end
 end)
 
 @@ EventService.OnBreak
 -- Never break diamond ore by mistake.
 Services.EventService.OnBreak:Connect(function(block, event)
-  if block.Name == "Diamond Ore" then event:Cancel() print("careful!") end
+  if block and block.Id == "minecraft:diamond_ore" then event:Cancel() print("careful!") end
 end)
 
 @@ EventService.OnClick
@@ -915,10 +833,9 @@ Services.EventService.OnInventoryClose:Connect(function(inventory, event)
   Services.EventService.UnCancelEvent(event)   -- now it closes
 end)
 
-@@ EventService.OnVelocity
--- Anti knockback: the server's push is ignored.
+@@ EventService.OnVelocity Event.Velocity
 Services.EventService.OnVelocity:Connect(function(velocity, event)
-  event:Cancel()
+  print("Push", velocity, "Magnitude", event.Velocity.Magnitude)
 end)
 
 @@ EventService.OnChat
@@ -936,9 +853,9 @@ Services.EventService.OnChatMessage:Connect(function(message, event)
   if message:lower():find("discord.gg") then event:Cancel() end
 end)
 
-@@ EventService.OnDamage
+@@ EventService.OnDamage Event.Health Event.OldHealth Event.Amount
 Services.EventService.OnDamage:Connect(function(amount, event)
-  print("ouch:", amount, "health now", event.Health)
+  print("Before", event.OldHealth, "After", event.Health, "Lost", amount)
 end)
 
 @@ EventService.OnJump
@@ -958,13 +875,16 @@ Services.EventService.OnJump:Connect(function(position, event)
 end)
 
 @@ EventService.UnCancelEvent
--- Delay every left click by half a second.
-Services.EventService.OnClick:Connect(function(target, event)
-  if event.Button ~= "Left" then return end
-  Services.EventService.CancelEvent(event)
-  wait(0.5)
-  Services.EventService.UnCancelEvent(event)   -- the click happens now
+-- Change a decision while a custom event is still being dispatched.
+local events = Services.EventService
+local conn = events.Connect("Preview", function(value, event)
+  if events.CancelEvent(event) then
+    print("Cancelled", event:IsCancelled())
+    events.UnCancelEvent(event)
+  end
 end)
+print("Allowed", events.FireEvent(events.CreateEvent("Preview", 7)))
+conn:Disconnect()
 
 @@ EventService.IsCancelled
 Services.EventService.OnAnyEvent:Connect(function(data, event)
@@ -981,8 +901,9 @@ print(chat == Enum.Events.Chat)
 
 @@ EventService.FireEvent
 local E = Services.EventService
-E.Connect("LowHealth", function(hp, event) print("low health:", hp) end)
+local listener = E.Connect("LowHealth", function(hp, event) print("low health:", hp) end)
 E.FireEvent(E.CreateEvent("LowHealth", 4))
+listener:Disconnect()
 
 @@ EventService.Connect
 -- The same as OnX, by type: Enum.Events.X or your own event name.
@@ -991,7 +912,11 @@ Services.EventService.Connect(Enum.Events.Drop, function(item, event)
 end)
 
 @@ EventService.GetEventTypes
-for _, t in ipairs(Services.EventService.GetEventTypes()) do print(t) end
+local found = false
+for _, t in ipairs(Services.EventService.GetEventTypes()) do
+  if t.Name == "Jump" then found = true break end
+end
+print(found and "Jump events available" or "No Jump event")
 
 @@ Event:Cancel
 Services.EventService.OnDrop:Connect(function(item, event)
@@ -1064,13 +989,8 @@ wait(2)
 Services.GameService.Title.Reset()
 
 @@ PlayerService.GetTarget
--- What you look at: an entity, a block or nil.
-local t = Services.PlayerService.GetTarget()
-print(t)
-
-@@ PlayerService.Click
--- A right click (use the held item, place a block, open a door...).
-Services.PlayerService.Click("Right")
+local hit = Services.PlayerService.GetTarget()
+print(hit and ("Looking at " .. hit.Name) or "No block or entity in reach")
 
 @@ InventoryService.SlotClick
 -- Shift-click the first hotbar item into the other part of the inventory.
@@ -1093,24 +1013,6 @@ if t then
   t.components = t.components or {}
   t.components["minecraft:custom_name"] = "Renamed by MLua"
   print(Services.ItemService.SetNbt(1, t))   -- true, or false and why (not in creative)
-end
-
-@@ HttpService.PostAsync
--- Send JSON to a test server and print the answer (httpbin echoes what it gets).
-local ok, answer = pcall(Services.HttpService.PostAsync, "https://httpbin.org/post", { hello = "world" })
-print(ok, ok and #answer or answer)
-
-@@ HttpService.Post
--- Like PostAsync, but it never errors: look at Success and StatusCode.
-local r = Services.HttpService.Post("https://httpbin.org/post", "plain text")
-print(r.Success, r.StatusCode)
-
-@@ HttpService.SendWebhook
--- Send a message to a Discord channel webhook (put your own webhook URL here).
-local url = "https://discord.com/api/webhooks/ID/TOKEN"
-if not url:find("/ID/") then
-  print(Services.HttpService.SendWebhook(url, { content = "Hello from Luancher",
-    embeds = { { title = "MLua " .. Services.Luancher.MLua.Version, color = 0x3DDC84 } } }))
 end
 
 @@ TextureService.SetTexture
@@ -1188,11 +1090,6 @@ end
 local D = Services.DiscordPresenceService
 if D.IsConnected() then D.Clear() end
 
-@@ HttpService.PostJson
--- Send a table as JSON and get the answer as a table (httpbin echoes it back in "json").
-local ok, answer = pcall(Services.HttpService.PostJson, "https://httpbin.org/post", { score = 10 })
-print(ok, ok and answer.json and answer.json.score or answer)
-
 @@ ItemService.GetNbtTable
 -- The held item's NBT as a table (nil when the hand is empty).
 local t = Services.ItemService.GetNbtTable()
@@ -1202,12 +1099,14 @@ if t then print(t.id, t.count, t.components) end
 -- Health with a colour: green when fine, yellow when hurt, red when low.
 local ps = Services.PlayerService
 local hp, max = ps.GetHealth(), ps.GetMaxHealth()
+if not hp or not max then print("Join a world first") return end
 local colour = hp > max * 0.6 and "§a" or hp > max * 0.3 and "§e" or "§c"
 Services.ChatService.Show(("%sHealth: %.1f / %.0f"):format(colour, hp, max))
 
 @@ PlayerService.GetMaxHealth
 local ps = Services.PlayerService
-print(("%.0f%% health"):format(ps.GetHealth() / ps.GetMaxHealth() * 100))
+local max, hp = ps.GetMaxHealth(), ps.GetHealth()
+if max and hp then print("Missing HP", math.max(0, max - hp)) else print("No player") end
 
 @@ PlayerService.GetHunger
 -- Warn when you get hungry (checks every second).
@@ -1215,36 +1114,41 @@ Services.RunService.Spawn(function()
   local warned = false
   while true do
     local hunger = Services.PlayerService.GetHunger()
-    if hunger <= 6 and not warned then Services.ActionBarService.Show("§6Eat something! Hunger: " .. hunger) end
-    warned = hunger <= 6
+    if hunger and hunger <= 6 and not warned then Services.ActionBarService.Show("§6Eat something! Hunger: " .. hunger) end
+    warned = hunger and hunger <= 6
     wait(1)
   end
 end)
 
 @@ PlayerService.GetHealthStats
 local s = Services.PlayerService.GetHealthStats()
+if not s then print("Join a world first") return end
 for _, k in ipairs({ "Health", "MaxHealth", "Absorption", "Hunger", "Saturation", "Armor", "XPLevel", "XPProgress" }) do
   print(k, s[k])
 end
 
 @@ PlayerService.GetName
-print("You are " .. Services.PlayerService.GetName())
+local name = Services.PlayerService.GetName()
+print("Welcome, " .. (name or "player") .. "!")
 
 @@ PlayerService.GetBlockPosition
 -- The block you stand in (whole numbers) and the block under your feet.
 local p = Services.PlayerService.GetBlockPosition()
-local below = Services.Blocks.GetBlock(p.X, p.Y - 1, p.Z)
+local below = p and Services.Blocks.GetBlock(p.X, p.Y - 1, p.Z)
+if not below then print("No block data") return end
 print(("You stand at %d %d %d on %s"):format(p.X, p.Y, p.Z, below.Name))
 
 @@ PlayerService.GetVelocity
 -- Your speed in blocks per second (velocity is in blocks per tick).
 local v = Services.PlayerService.GetVelocity()
+if not v then print("Join a world first") return end
 print(("%.2f blocks/s horizontally, %.2f vertically"):format(Vector3.new(v.X, 0, v.Z).Magnitude * 20, v.Y * 20))
 
 @@ PlayerService.AddVelocity
--- A small boost in the direction you look.
-local look = game.Camera.LookVector
-Services.PlayerService.AddVelocity(look.X * 1.2, 0.4, look.Z * 1.2)
+-- A small boost on level ground, in the direction you look.
+if not Services.RunService.IsInGame() then print("Join a world first") return end
+local look = Services.CameraService.CurrentCamera.LookVector
+if look then Services.PlayerService.AddVelocity(look.X * 0.3, 0.2, look.Z * 0.3) end
 
 @@ PlayerService.IsOnGround
 -- Count how many ticks you were in the air during each jump.
@@ -1258,23 +1162,32 @@ Services.RunService.Heartbeat:Connect(function()
 end)
 
 @@ PlayerService.IsInWater
-if Services.PlayerService.IsInWater() then Services.PlayerService.Jump() end   -- swim up
+local wet = Services.PlayerService.IsInWater()
+print(wet == nil and "No player" or wet and "Check your air supply" or "Dry land")
 
 @@ PlayerService.CritPossible
--- Hit the entity you look at only when the hit would be a critical.
-Services.RunService.Heartbeat:Connect(function()
-  local target = Services.EntityService.GetTarget()
-  if target and Services.PlayerService.CritPossible() then target:Attack() end
-end)
+-- Aim at a nearby mob and jump without sprinting. Try one hit on the way down.
+for i = 1, 100 do
+  local t = Services.EntityService.GetTarget()
+  if t and (t.Health or 0) > 0 and t.Distance <= 3 and Services.PlayerService.CritPossible() then
+    t:Attack()
+    print("Attempted a critical hit")
+    return
+  end
+  waitTicks(1)
+end
+print("No suitable target or jump")
 
 @@ PlayerService.GetCritState
--- Your own crit rule from the raw data.
+-- Estimate the attack conditions locally. The server still checks the hit.
 local s = Services.PlayerService.GetCritState()
-local crit = s.Fall > 0 and not s.OnGround and not s.InWater and not s.Climbing and not s.Riding and not s.Blind and s.Charge > 0.9
+if not s then print("Join a world first") return end
+local crit = not s.Sprinting and s.Fall > 0 and not s.OnGround and not s.InWater and not s.Climbing and not s.Riding and not s.Blind and s.Charge > 0.9
 print("crit now:", crit, "fall:", s.Fall, "charge:", s.Charge)
 
 @@ PlayerService.SetNoFall
-Services.PlayerService.SetNoFall(true)      -- no fall damage until SetNoFall(false) or Reset
+-- Singleplayer only. Server rules may forbid this. Do not rely on it for a safe landing.
+Services.PlayerService.SetNoFall(true)  -- Clear turns it off
 
 @@ PlayerService.SetAutoSprint
 Services.PlayerService.SetAutoSprint(true)  -- sprint whenever you walk forward
@@ -1296,34 +1209,31 @@ Services.PlayerService.ResetAll()
 @@ PlayerService.Sprint
 Services.PlayerService.Sprint(true)
 
-@@ PlayerService.StopMoving
-Services.PlayerService.Walk("forward", 2)
-wait(1)
-Services.PlayerService.StopMoving()          -- stop early
-
 @@ PlayerService.GetTargetEntity
 local e = Services.PlayerService.GetTargetEntity()
 print(e and (e.Name .. " " .. math.floor(e.Distance) .. " blocks") or "no entity under the crosshair")
 
 @@ PlayerService.GetTargetBlock
 local b = Services.PlayerService.GetTargetBlock()
-if b then print(b.Name, b.X, b.Y, b.Z, "hardness", b.Hardness) end
+print("Block under crosshair", b and b.Id or "none")
 
 @@ PlayerService.Attack
--- Hit what is under the crosshair once a second, 5 times.
-for _ = 1, 5 do
-  print("hit:", Services.PlayerService.Attack())
-  wait(1)
+-- Aim at a nearby mob in singleplayer. The server decides damage.
+local target = Services.EntityService.GetTarget()
+if target and (target.Health or 0) > 0 and target.Distance <= 3 then
+  Services.PlayerService.Attack(target)
+  print("Tried to hit", target.Name)
+else
+  print("Aim at a living target within three blocks")
 end
 
 @@ PlayerService.UseItem
 Services.PlayerService.UseItem()             -- eat, throw a pearl, drink...
 
-@@ PlayerService.RightClick
-Services.PlayerService.RightClick()
-
 @@ PlayerService.InGame
-if not Services.PlayerService.InGame() then print("Join a world first") end
+if Services.PlayerService.InGame() then
+  print("World ready", Services.WorldService.GetDimension())
+else print("Run this again after joining") end
 
 @@ PlayerService.OnDamage
 Services.PlayerService.OnDamage:Connect(function(amount, event)
@@ -1389,10 +1299,14 @@ end
 
 @@ ItemService.GetItem
 local off = Services.ItemService.GetItem(41)     -- 41 = offhand, 37-40 = armor
-print("offhand:", off.Empty and "empty" or off.Name)
+print("Offhand", off and off.Name or "empty")
 
 @@ ItemService.HasItem
-if not Services.ItemService.HasItem("golden_apple") then Services.ChatService.Show("§cNo golden apples!") end
+local missing = {}
+for _, id in ipairs({"stone", "torch"}) do
+  if not Services.ItemService.HasItem(id) then table.insert(missing, id) end
+end
+print(#missing == 0 and "Ready to build" or "Missing supplies", table.concat(missing, ", "))
 
 @@ ItemService.FindItem
 local pearl = Services.ItemService.FindItem("ender_pearl")
@@ -1402,7 +1316,10 @@ if pearl then print("pearls in slot", pearl.Slot, "x" .. pearl.Count) end
 for slot = 1, 9 do Services.ItemService.SelectSlot(slot) wait(0.2) end   -- scroll through the hotbar
 
 @@ ItemService.GetSelectedSlot
-print("holding slot", Services.ItemService.GetSelectedSlot())
+local items = Services.ItemService
+local slot = items.GetSelectedSlot()
+local it = slot and items.GetItem(slot)
+print("Active slot", slot or "-", it and it.Name or "none")
 
 @@ ItemService.InteractStart
 -- Draw a bow for 1 second, then shoot.
@@ -1411,11 +1328,17 @@ wait(1)
 Services.ItemService.InteractStop()
 
 @@ ItemService.GetAttackCharge
--- Attack the target only with a full charge (for the most damage).
-Services.RunService.Heartbeat:Connect(function()
+-- Aim at a nearby mob. Wait for a full charge, then try one attack.
+for i = 1, 60 do
   local t = Services.EntityService.GetTarget()
-  if t and Services.ItemService.GetAttackCharge() >= 1 then t:Attack() end
-end)
+  if t and (t.Health or 0) > 0 and t.Distance <= 3 and Services.ItemService.GetAttackCharge() >= 1 then
+    t:Attack()
+    print("Attempted a charged hit")
+    return
+  end
+  waitTicks(1)
+end
+print("No charged hit")
 
 @@ ItemService.UseItem
 Services.ItemService.UseItem("ender_pearl")      -- throw a pearl from anywhere in the hotbar
@@ -1424,7 +1347,9 @@ Services.ItemService.UseItem("ender_pearl")      -- throw a pearl from anywhere 
 Services.ItemService.SwapHands()
 
 @@ ItemService.DropItem
-Services.ItemService.DropItem(false)             -- drop one item; DropItem(true) drops the whole stack
+-- In a test world, set confirm to true to drop one item.
+local confirm = false
+if confirm then Services.ItemService.DropItem(false) end
 
 @@ ItemService.OnItemAmountChange
 Services.ItemService.OnItemAmountChange:Connect(function(old, new, item)
@@ -1443,7 +1368,8 @@ Services.InventoryService.MoveToHotbar(20, 3)    -- backpack slot 20 into hotbar
 Services.InventoryService.FromOffhand()          -- the offhand item goes back into the inventory
 
 @@ InventoryService.CountItem
-print("cobblestone:", Services.InventoryService.CountItem("cobblestone"))
+local n = Services.InventoryService.CountItem("stone")
+print("Full stacks", math.floor(n / 64), "Left over", n % 64)
 
 @@ InventoryService.GetContainerItems
 -- Print what the open chest holds.
@@ -1462,8 +1388,9 @@ if Services.InventoryService.GetContainer() then
 end
 
 @@ CameraService.GetRotation
-local yaw, pitch = Services.CameraService.GetRotation()
-print(("yaw %.1f, pitch %.1f"):format(yaw, pitch))
+local yaw = Services.CameraService.GetRotation()
+local compass = {"south", "west", "north", "east"}
+print("Facing", yaw and compass[math.floor((yaw + 45) / 90) % 4 + 1] or "unknown")
 
 @@ CameraService.SetRotation
 Services.CameraService.SetRotation(0, 0, 10)    -- face south, straight ahead, 10 degrees per tick
@@ -1510,19 +1437,17 @@ wait(1)
 print(Services.RunService.GetTick() - start, "ticks in one second")
 
 @@ RunService.WorldJoined
-Services.RunService.WorldJoined:Connect(function() print("joined a world") end)
+-- scripts/autorun/welcome.mlua
+local run = Services.RunService
+local function welcome()
+  print("Welcome", Services.PlayerService.GetName())
+end
+if run.IsInGame() then welcome() else run.WorldJoined:Once(welcome) end
 
 @@ UserInputService.GetMouseLocation
-local x, y = Services.UserInputService.GetMouseLocation()
-print("mouse at", x, y)
-
-@@ UserInputService.Press
-Services.UserInputService.Press(Enum.KeyCode.Space, 0.1)   -- tap space
-
-@@ UserInputService.Hold
-Services.UserInputService.Hold(Enum.KeyCode.W)
-wait(1)
-Services.UserInputService.Release(Enum.KeyCode.W)
+local input = Services.UserInputService
+local x = input.GetMouseLocation().X
+print("Pointer", x < input.GetScreenSize().X / 2 and "left half" or "right half")
 
 @@ EffectService.GetEffects
 for _, e in ipairs(Services.EffectService.GetEffects()) do
@@ -1552,16 +1477,21 @@ local hook = Services.FishService.GetHook()
 print(hook and ("hook in water: " .. tostring(hook.InWater)) or "no rod cast")
 
 @@ WorldService.GetDimension
-print(Services.WorldService.GetDimension())   -- e.g. minecraft:overworld
+local id = Services.WorldService.GetDimension()
+print("Map", id and id:gsub("^minecraft:", "") or "not loaded")
 
 @@ WorldService.IsNight
-if Services.WorldService.IsNight() then Services.ChatService.Show("Night: monsters spawn") end
+local night = Services.WorldService.IsNight()
+print(night == nil and "World not loaded" or night and "Night: check your shelter" or "Daytime")
 
 @@ WorldService.GetBiome
-print("biome:", Services.WorldService.GetBiome(Services.PlayerService.GetPosition()))
+local biome = Services.WorldService.GetBiome()
+local label = biome and biome:gsub("^minecraft:", ""):gsub("_", " ")
+print("Biome", label or "unknown")
 
 @@ WorldService.GetLight
-print("light here:", Services.WorldService.GetLight(Services.PlayerService.GetBlockPosition()))
+local light, block, sky = Services.WorldService.GetLight()
+if light then print("Block", block, "Sky", sky, block == 0 and "No block light" or "Lit") else print("No world") end
 
 @@ WorldService.CanMobsSpawn
 -- Count the spots around you where mobs can spawn.
@@ -1590,7 +1520,8 @@ wait(3)
 Services.SidebarService.Clear()     -- the server's sidebar comes back
 
 @@ TitleService.GetTitle
-print("title on screen:", Services.TitleService.GetTitle(), "/", Services.TitleService.GetSubtitle())
+local text = Services.TitleService.GetTitle()
+print(text == "" and "No active title" or "Now showing " .. string.removeformat(text))
 
 @@ TitleService.Clear
 Services.TitleService.Show("Hello", "for one second")
@@ -1622,47 +1553,41 @@ Services.WaypointService.Add("spawn", Vector3.new(0, 64, 0))
 Services.WaypointService.Show("spawn", Color3.fromRGB(255, 200, 60))
 
 @@ StorageService.Keys
-for _, key in ipairs(Services.StorageService.Keys()) do print(key, Services.StorageService.Get(key)) end
+local count = 0
+for _, key in ipairs(Services.StorageService.Keys()) do
+  if key:sub(1, 7) == "layout." then count = count + 1 end
+end
+print("Saved layouts", count)
 
 @@ StorageService.Delete
-Services.StorageService.Delete("homes")
+-- Remove only the temporary key created here.
+local S = Services.StorageService
+if S.Get("docs_demo") == nil then
+  S.Set("docs_demo", 1)
+  S.Delete("docs_demo")
+end
 
 @@ SoundService.PlayLevelUp
 Services.SoundService.PlayLevelUp()
-
-@@ HttpService.HttpGetJson
--- Read JSON from the internet into a table.
-local ok, data = pcall(Services.HttpService.HttpGetJson, "https://httpbin.org/json")
-if ok then print(data.slideshow and data.slideshow.title) else warn(data) end
-
-@@ HttpService.HttpGetAsync
-Services.HttpService.HttpGetAsync("https://example.com", function(ok, body)
-  print(ok and ("got " .. #body .. " bytes") or ("failed: " .. tostring(body)))
-end)
-print("the request runs in the background")
-
-@@ HttpService.JSONEncode
-local text = Services.HttpService.JSONEncode({ name = "Steve", hp = 20, items = { "sword", "bow" } })
-print(text)
-print(Services.HttpService.JSONDecode(text).items[2])
-
-@@ HttpService.UrlEncode
-print("https://example.com/search?q=" .. Services.HttpService.UrlEncode("diamond sword & shield"))
 
 @@ GameService.GetServer
 local s = Services.GameService.GetServer()
 print(s.Singleplayer and "singleplayer" or ("server " .. tostring(s.Address)), "players:", s.Players)
 
 @@ GameService.IsInMenu
-if Services.GameService.IsInMenu("chest") then print("a chest is open") end
+local g = Services.GameService
+print(g.IsInMenu("chest") and ("Reading " .. (g.CurrentMenuTitle() or "chest")) or "Open a chest")
 
 @@ GameService.OnGameJoin
 Services.GameService.OnGameJoin:Connect(function() wait(2) Services.ChatService.Show("Welcome back!") end)
 
 @@ GameService.Reconnect
-Services.GameService.Reconnect()     -- leave and join the last server again
+print("Current server", Services.GameService.GetAddress())
+-- Uncomment to leave and join the last server again.
+-- Services.GameService.Reconnect()
 
-@@ BindService.GetBinds
+@@ BindService.GetBinds BindService.Binds
+print("Active bindings", #Services.BindService.Binds)
 for _, b in ipairs(Services.BindService.GetBinds()) do print(b.Name, b.Key, b.BindType) end
 
 @@ BindService.IsBound
@@ -1693,12 +1618,15 @@ for _, m in ipairs(Services.ChatService.GetMessages(20)) do
 end
 
 @@ ItemService.WriteBook
--- Hold a book and quill first. Writes two pages; with a title the book is signed.
-Services.ChatService.RunCommand("give @s writable_book")
-wait(1.2)
-Services.ItemService.SelectItem("minecraft:writable_book")
-waitTicks(2)
-print("pages:", Services.ItemService.WriteBook({ "Hello!", "Page two" }))
+-- Use a spare book and quill. Writing replaces existing pages.
+local items = Services.ItemService
+local held = items.GetHeldItem()
+local writePages = false
+if held and held.Id == "minecraft:writable_book" and writePages then
+  print("Pages", items.WriteBook({ "Hello!", "Page two" }))
+else
+  print("Hold a spare book and quill, then set writePages to true")
+end
 
 @@ PlayerService.SetSlippy
 -- Everything is as slippery as ice for 5 seconds.
@@ -1756,26 +1684,6 @@ local list = Services.ModService.New("java.util.ArrayList")
 list:add("a") list:add("b")
 print(list:size(), list:ToTable()[1])
 
-@@ FileService.LoadConfig
--- A config in scripts/workspace/aura.json: the defaults fill in what the file is missing.
-local F = Services.FileService
-local cfg = F.LoadConfig("aura", { Range = 4, Enabled = true })
-cfg.Range = cfg.Range + 1
-F.SaveConfig("aura", cfg)
-print("range is now", cfg.Range)
-
-@@ FileService.WriteFile
--- Write and read a text file in scripts/workspace.
-local F = Services.FileService
-F.WriteFile("notes/todo.txt", "find diamonds\n")
-F.AppendFile("notes/todo.txt", "build a house\n")
-print(F.ReadFile("notes/todo.txt"))
-
-@@ FileService.WriteJSON
--- Save a table as JSON and read it back.
-Services.FileService.WriteJSON("stats.json", { kills = 3, friends = { "Steve" } })
-print(Services.FileService.ReadJSON("stats.json").kills)
-
 @@ ItemService.GetItemData
 -- Everything about the held item: name with & colours, lore, enchantments and /give data.
 local d = Services.ItemService.GetItemData()
@@ -1785,16 +1693,19 @@ if d then
   print(d.Give)
 end
 
-@@ ItemService.EditItem
--- Rename the held item, add lore and enchantments (creative mode or singleplayer).
-print(Services.ItemService.EditItem({
-  Name = "&6&lFire Sword", Lore = { "&7Burns", "&#FF8800orange" },
-  Enchantments = { sharpness = 7, fire_aspect = 2 }, Unbreakable = true,
-}))
-
-@@ ItemService.GiveItem
--- An item from /give data into the held slot (creative mode or singleplayer).
-Services.ItemService.GiveItem('minecraft:stick[minecraft:custom_name="Wand",minecraft:enchantment_glint_override=true] 1')
+@@ ItemService.EditItem ItemService.GiveItem
+-- In singleplayer, select a spare slot. Clear cannot undo inventory edits.
+local items = Services.ItemService
+local apply = false
+if apply and Services.GameService.IsSingleplayer() and items.CanEditItems() then
+  if not items.GetHeldItem() then
+    items.GiveItem("minecraft:stick 1")
+  else
+    items.EditItem({ Name = "&6Wand", Lore = { "Practice item" }, Glint = true })
+  end
+else
+  print("Editing available", items.CanEditItems(), "Held slot", items.GetSelectedSlot())
+end
 
 @@ RenderService.SetLogo
 -- Hide the Luancher logo in the top left corner, and show it again after 3 seconds.
@@ -1832,7 +1743,2305 @@ for _, part in ipairs({ "Head", "Chest", "Legs", "Feet" }) do
 end
 
 @@ InventoryService.GetFreeSlots
-print("free slots:", #Services.InventoryService.GetFreeSlots(), "full:", Services.InventoryService.IsFull())
+local free = Services.InventoryService.GetFreeSlots()
+print("First free slot", free[1] or "none", "Available", #free)
 
 @@ InventoryService.GetSummary
-for _, e in pairs(Services.InventoryService.GetSummary()) do print(e.Name, e.Count) end
+local report = {}
+for _, item in pairs(Services.InventoryService.GetSummary()) do
+  table.insert(report, item.Name .. " total " .. item.Count)
+end
+table.sort(report)
+print(#report > 0 and table.concat(report, ", ") or "No items")
+
+@@ EventService.OnPlace PlayerService.OnPlace
+Services.EventService.OnPlace:Connect(function(block, event)
+  print("New position", block.Position, "support", event.Against)
+end)
+
+@@ EventService.OnInteract PlayerService.OnInteract
+Services.EventService.OnInteract:Connect(function(block, event)
+  print("Used", block.Name, block.Position)
+end)
+
+@@ EventService.OnInteractEntity PlayerService.OnInteractEntity
+Services.EventService.OnInteractEntity:Connect(function(entity, event)
+  if entity then print("Interacted with", entity.Name) end
+end)
+
+@@ EventService.OnUseItem PlayerService.OnUseItem
+Services.EventService.OnUseItem:Connect(function(item, event)
+  if item then print("Used", item.Name, item.Count) end
+end)
+
+@@ EventService.OnInventoryClick
+Services.EventService.OnInventoryClick:Connect(function(slot, event)
+  print("Slot", slot, "button", event.Button, "action", event.Action)
+end)
+
+@@ EventService.OnScreenOpen
+Services.EventService.OnScreenOpen:Connect(function(screen, event)
+  print("Opened", screen)
+end)
+
+@@ EventService.OnCommand
+-- Only print the command name. Arguments can be private.
+Services.EventService.OnCommand:Connect(function(command, event)
+  print(command:match("^%S+"))
+end)
+
+@@ EventService.OnDrop PlayerService.OnDrop
+Services.EventService.OnDrop:Connect(function(item, event)
+  if item then print(item.Name, event.All and "stack" or "one") end
+end)
+
+@@ EventService.OnSwapHands PlayerService.OnSwapHands
+Services.EventService.OnSwapHands:Connect(function(item, event)
+  print("Moving to offhand", item and item.Name or "empty")
+end)
+
+@@ EventService.OnSneak PlayerService.OnSneak
+Services.EventService.OnSneak:Connect(function(on, event)
+  print(on and "Crouched" or "Standing", event.Cancelable)
+end)
+
+@@ EventService.OnSprint PlayerService.OnSprint
+Services.EventService.OnSprint:Connect(function(on, event)
+  print(on and "Sprinting" or "Walking")
+end)
+
+@@ EventService.OnExplosion
+Services.EventService.OnExplosion:Connect(function(position, event)
+  print("Explosion", position, "push", event.Velocity)
+end)
+
+@@ EventService.OnTeleport PlayerService.OnTeleport
+Services.EventService.OnTeleport:Connect(function(position, event)
+  print("Server position", position)
+end)
+
+@@ EventService.OnDeath
+Services.EventService.OnDeath:Connect(function(message, event)
+  print("Death message", message)
+end)
+
+@@ EventService.OnRespawn PlayerService.OnRespawn
+Services.EventService.OnRespawn:Connect(function(position, event)
+  print("Respawn requested at", position)
+end)
+
+@@ PlayerService.OnClick
+Services.PlayerService.OnClick:Once(function(target, event)
+  print(event.Button, target and target.Name or "air")
+end)
+
+@@ PlayerService.OnBreak
+Services.PlayerService.OnBreak:Once(function(block, event)
+  print("Started mining", block.Name)
+end)
+
+@@ PlayerService.OnSlotChange
+Services.PlayerService.OnSlotChange:Connect(function(slot, event)
+  print("From", event.From, "to", slot)
+end)
+
+@@ PlayerService.OnVelocity
+Services.PlayerService.OnVelocity:Connect(function(velocity, event)
+  print("Push strength", velocity.Magnitude)
+end)
+
+@@ Blocks.OnTarget
+Services.Blocks.OnTarget:Connect(function(block)
+  print(block and block.Name or "No block")
+end)
+
+@@ Signal:Wait Signal:Fire
+local ready = Signal.new()
+Services.RunService.Delay(0.25, function() ready:Fire("Loaded") end)
+print(ready:Wait(2) or "Timed out")
+
+@@ Signal:Once Signal:HasConnections Connection.Connected Connection:Disconnect
+local jumps = Services.EventService.OnJump
+local first = jumps:Once(function(position) print("First jump", position) end)
+print("Listening", jumps:HasConnections())
+wait(5)
+if first.Connected then
+  first:Disconnect()
+  print("No jump in five seconds")
+end
+
+@@ RunService.Wait RunService.IsInGame
+local run = Services.RunService
+if run.IsInGame() then
+  local start = run.GetTick()
+  run.Wait(0.5)
+  print("Elapsed ticks", run.GetTick() - start)
+else
+  print("Join a world first")
+end
+
+@@ RunService.Stepped RunService.RenderStepped
+-- Both names refer to the tick signal.
+local run = Services.RunService
+print(run.Stepped == run.RenderStepped)
+run.Stepped:Once(function(dt, tick) print("Tick", tick, "step", dt) end)
+
+@@ RunService.WorldLeft GameService.OnGameLeave
+Services.RunService.WorldLeft:Once(function() print("Left the world") end)
+print(Services.GameService.OnGameLeave:HasConnections())
+
+@@ InstanceService.GetClasses InstanceService.IsInstance
+local ui = Services.InstanceService
+print(table.concat(ui.GetClasses(), ", "))
+local frame = ui.Create("Frame")
+print(ui.IsInstance(frame), frame.ClassName)
+frame:Destroy()
+
+@@ Inst:GetDescendants Inst:GetFullName Inst:ClearAllChildren Inst:IsDestroyed Inst:GetProperties
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local label = create("TextLabel", create("Frame", gui))
+label.Text = "Inventory"
+for _, child in ipairs(gui:GetDescendants()) do print(child:GetFullName()) end
+print(label:GetProperties())
+gui:ClearAllChildren()
+print("Label removed", label:IsDestroyed())
+gui:Destroy()
+
+@@ Inst:WaitForChild
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+Services.RunService.Delay(0.2, function() create("Frame", gui).Name = "Menu" end)
+local menu = gui:WaitForChild("Menu", 2)
+print(menu and menu.Name or "Timed out")
+gui:Destroy()
+
+@@ Inst:CaptureFocus Inst:ReleaseFocus
+local gui = Services.InstanceService.Create("LocalGui")
+local box = Services.InstanceService.Create("TextBox", gui)
+box.PlaceholderText = "Type here"
+box.FocusLost:Once(function() print(box.Text) end)
+box:CaptureFocus()
+wait(5)
+box:ReleaseFocus()
+gui:Destroy()
+
+@@ Tween:Play Tween:Cancel Tween:Pause Tween.Completed
+local gui = Services.InstanceService.Create("LocalGui")
+local f = Services.InstanceService.Create("Frame", gui)
+local t = Services.TweenService.Create(f, { Time = 2 }, { Position = UDim2.fromOffset(180, 0) })
+t.Completed:Once(function(state) print(state) end)
+t:Play()
+wait(1)
+t:Cancel()
+gui:Destroy()
+
+@@ ModelService.Load Model:AttachTo Attachment:Set Attachment:Remove Model:Unload Model.Name Model.Size Model.VertexCount Model.TriangleCount
+-- Put hat.glb or hat.obj in scripts/workspace. Use third person to see the result.
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local path = create("TextBox", gui)
+path.Position = UDim2.fromOffset(16, 16)
+path.Size = UDim2.fromOffset(180, 22)
+path.Text = "hat.glb"
+local button = create("TextButton", gui)
+button.Position = UDim2.fromOffset(16, 42)
+button.Size = path.Size
+button.Text = "Wear on head"
+local model, worn
+button.Activated:Connect(function()
+  if worn then
+    worn:Remove()
+    model:Unload()
+    model, worn = nil, nil
+    button.Text = "Wear on head"
+    return
+  end
+  local ok, err = pcall(function()
+    model = Services.ModelService.Load(path.Text)
+    worn = model:AttachTo(Services.Players.LocalPlayer, Enum.BodyPart.Head, {
+      Offset = Vector3.new(0, 0.25, 0), Rotation = Vector3.new(0, 0, 0),
+      Scale = 1, Color = Color3.new(1, 1, 1), Transparency = 0,
+      HideInFirstPerson = true, FitEquipment = true, HideWhenSleeping = true
+    })
+  end)
+  if not ok then
+    if model then model:Unload() model = nil end
+    button.Text = "Check file and retry"
+    warn(tostring(err))
+    return
+  end
+  print(model.Name, model.Size, model.VertexCount, model.TriangleCount)
+  worn:Set({ Scale = 0.9 })
+  button.Text = "Remove hat"
+end)
+Services.CursorService.Unlock()
+
+@@ AccountService.GetName AccountService.GetUUID AccountService.IsOffline AccountService.IsMicrosoft AccountService.GetAccountType AccountService.GetInfo AccountService.SetName
+local account = Services.AccountService
+print(account.GetName(), account.GetAccountType())
+print("Offline", account.IsOffline(), "Microsoft", account.IsMicrosoft())
+print("Same UUID", account.GetUUID() == account.GetInfo().UUID)
+-- To change an offline name intentionally, use account.SetName("Builder").
+
+@@ ActionBarService.GetText ActionBarService.IsShowing ActionBarService.IsVisible ActionBarService.SetVisible ActionBarService.OnMessage
+local bar = Services.ActionBarService
+bar.OnMessage:Once(function(text) print("Message", text) end)
+local visible = bar.IsVisible()
+bar.SetVisible(true)
+bar.Show("Ready")
+waitTicks(2)
+print(bar.IsShowing(), bar.GetText())
+bar.SetVisible(visible)
+
+@@ ActionService.IsMoving ActionService.IsKeyDown ActionService.IsUsing ActionService.IsAttacking ActionService.IsMouseButtonDown
+local input = Services.ActionService
+print("Moving", input.IsMoving(), "W", input.IsKeyDown(Enum.KeyCode.W))
+print("Attack", input.IsAttacking(), "Use", input.IsUsing(), "Left", input.IsMouseButtonDown(1))
+
+@@ ActionService.Press ActionService.Hold ActionService.Release ActionService.ReleaseAll UserInputService.Press UserInputService.Hold UserInputService.Release UserInputService.ReleaseAll UserInputService.Click
+-- Observe real input and use an item action directly, without emulating keys.
+Services.UserInputService.InputBegan:Once(function(input)
+  print("Input", input.Name)
+  if input.KeyCode == Enum.KeyCode.G then Services.ItemService.Swing() end
+end)
+
+@@ PlayerService.Walk PlayerService.Sneak PlayerService.StopMoving ActionService.MoveForward ActionService.SprintForward ActionService.MoveBackward ActionService.MoveLeft ActionService.MoveRight ActionService.StartMoving ActionService.StopMoving ActionService.Jump ActionService.StartJump ActionService.StopJump ActionService.Sneak ActionService.Sprint
+-- Walk on level ground during this one-second measurement.
+local p = Services.PlayerService
+local start = p.GetPosition()
+if not start then print("Join a world first") return end
+wait(1)
+local finish = p.GetPosition()
+if finish then print("Displacement in blocks", start:DistanceTo(finish)) end
+
+@@ BillboardService.AddBlock BillboardMethods:Remove BillboardService.Clear
+local block = Services.Blocks.GetTargetBlock()
+if block then
+  local tag = Services.BillboardService.AddBlock(block, { Text = block.Name })
+  wait(2)
+  tag:Remove()
+  -- Services.BillboardService.Clear() removes every tag in this script.
+end
+
+@@ BindService.ClearBinds
+local binds = Services.BindService
+binds.CreateBind({ bind = Enum.KeyCode.G, bindstart = function() print("G") end })
+wait(5)
+binds.ClearBinds()
+
+@@ Blocks.PlaceBlock
+-- Stand beside an empty space with a building block in hand.
+if not Services.RunService.IsInGame() then print("Join a world first") return end
+local p = Services.PlayerService.GetBlockPosition() + Vector3.new(1, 0, 0)
+if Services.GameService.IsSingleplayer() and Services.Blocks.GetBlock(p).Air then
+  print(Services.Blocks.PlaceBlock(p, { Airplace = false }))
+end
+
+@@ Blocks.ResetAllTransparency Blocks.ClearHighlights Blocks.GetTarget
+local blocks = Services.Blocks
+local b = blocks.GetTarget()
+if b then
+  b.Transparency = 0.5
+  b:Highlight(Color3.fromRGB(255, 170, 0))
+  wait(2)
+  blocks.ClearHighlights()
+  blocks.ResetAllTransparency()
+end
+
+@@ Blocks.GetDeleted Blocks.RestoreAll
+local blocks = Services.Blocks
+for _, b in ipairs(blocks.GetDeleted()) do print("Hidden", b.Position) end
+-- Uncomment to bring all locally hidden blocks back.
+-- blocks.RestoreAll()
+
+@@ BossBarService.GetBossBars BossBarService.Find BossBarService.SetVisible BossBarService.IsVisible BossBar:Remove
+local bars = Services.BossBarService
+local visible = bars.IsVisible()
+bars.SetVisible(true)
+local demo = bars.Create({ Name = "Docs demo", Progress = 0.5 })
+print(#bars.GetBossBars(), bars.Find("Docs demo"))
+wait(2)
+demo:Remove()
+bars.SetVisible(visible)
+
+@@ BossBarService.OnAdded BossBarService.OnRemoved BossBarService.OnChanged
+local bars = Services.BossBarService
+bars.OnAdded:Connect(function(bar) print("New", bar.Name) end)
+bars.OnChanged:Connect(function(bar, old) print(old.Progress, bar.Progress) end)
+bars.OnRemoved:Connect(function(bar) print("Gone", bar.Name) end)
+
+@@ CameraService.SilentRotation CameraService.IsSilentTurning CameraService.IsSilentLooking PlayerService.ClearLook
+local camera = Services.CameraService
+local view = camera.CurrentCamera
+camera.SilentRotation(view.Yaw, view.Pitch, 1)
+print(camera.IsSilentTurning(), camera.IsSilentLooking())
+wait(1)
+Services.PlayerService.ClearLook()
+
+@@ CameraService.SetHumanize CameraService.IsHumanized CameraService.StopTracking CameraService.IsTracking CameraService.Cancel CameraService.IsMoving
+local c = Services.CameraService
+local old = c.IsHumanized()
+local mob = Services.EntityService.GetNearest(12)
+if mob then
+  c.SetHumanize(true)
+  c.Track(mob)
+  wait(1)
+  print(c.IsTracking(), c.IsMoving())
+  c.StopTracking()
+  c.Cancel()
+  c.SetHumanize(old)
+end
+
+@@ CameraService.GetInfo CameraService.GetState CameraService.GetPosition CameraService.CurrentCamera
+local camera = Services.CameraService
+print("View from", camera.GetPosition(), "towards", camera.CurrentCamera.LookVector)
+print(camera.GetState(), camera.GetInfo())
+
+@@ CameraService.IsFreecam CameraService.GetFreecamSpeed CameraService.SetFreecamPosition
+local c = Services.CameraService
+if c.IsFreecam() then
+  print("Speed", c.GetFreecamSpeed())
+  c.SetFreecamPosition(c.GetPosition() + Vector3.new(0, 1, 0))
+else
+  print("Freecam is off")
+end
+
+@@ CameraService.SetNoHurtCam CameraService.SetViewBobbing CameraService.ResetAll
+local c = Services.CameraService
+c.SetNoHurtCam(true)
+c.SetViewBobbing(false)
+wait(3)
+c.ResetAll()
+
+@@ ChatService.ClearCommands ChatService.GetCommands ChatService.ActionBar ChatService.GetChatText
+local chat = Services.ChatService
+chat.CreateCommand("note", function(args) chat.ActionBar(table.concat(args, " ")) end)
+print("Commands", chat.GetCommands(), "Typing", chat.GetChatText() ~= nil)
+-- Try /note hello. chat.ClearCommands() removes all commands in this script.
+
+@@ ChatService.RunCommand PlayerService.RunCommand
+-- Commands can affect a server. Enable only in your own test world.
+local confirm = false
+if confirm and Services.GameService.IsSingleplayer() then
+  Services.ChatService.RunCommand("time query daytime")
+  -- Equivalent call: Services.PlayerService.RunCommand("time query daytime")
+else
+  print("Day", Services.WorldService.GetDay())
+end
+
+@@ ClipboardService.Set ClipboardService.Get
+-- Opt in to replacing your clipboard with coordinates.
+local copy = false
+local text = tostring(Services.PlayerService.GetPosition())
+print(text)
+if copy then
+  Services.ClipboardService.Set(text)
+  print("Copied", Services.ClipboardService.Get() == text)
+end
+
+@@ CraftingService.GetGrid CraftingService.IsTableOpen CraftingService.Take CraftingService.Clear
+local crafting = Services.CraftingService
+if crafting.IsTableOpen() then
+  print("Grid", crafting.GetGrid())
+  -- To take the output once and return the ingredients, uncomment:
+  -- crafting.Take(false)
+  -- crafting.Clear()
+else
+  print("Open a crafting table first")
+end
+
+@@ CursorService.Unlock CursorService.Lock CursorService.IsLocked CursorService.IsUnlocked CursorService.Toggle CursorService.GetPosition CursorService.Locked
+local cursor = Services.CursorService
+print("Locked", cursor.IsLocked(), "Free", cursor.IsUnlocked())
+cursor.Locked:Once(function() print("Cursor returned to the game") end)
+cursor.Unlock()
+wait(2)
+print(cursor.GetPosition())
+if cursor.IsUnlocked() then cursor.Lock() end
+-- cursor.Toggle() switches between these states.
+
+@@ DialogService.Show DialogService.Get DialogService.IsOpen DialogService.GetTitle DialogService.GetText DialogService.GetButtons DialogService.WaitFor Dialog:IsOpen Dialog:Close
+local d = Services.DialogService
+local box = d.Show({ Title = "Field notes", Body = "Look at the log", Buttons = { "OK" } })
+if d.WaitFor("Field notes", 1) and box:IsOpen() then
+  print(d.GetTitle(), d.GetText(), d.GetButtons())
+  print(d.IsOpen(), d.Get().LocalId)
+  wait(3)
+  box:Close()
+end
+
+@@ DialogService.OnOpened DialogService.OnClosed Dialog.Id Dialog.ButtonClicked Dialog.Closed
+local d = Services.DialogService
+d.OnOpened:Once(function(info) print("Opened", info.Title) end)
+d.OnClosed:Once(function() print("Closed") end)
+local box = d.Show({ Title = "Pick a color", Buttons = { "Gold", "Blue" } })
+print("Local id", box.Id)
+box.ButtonClicked:Once(function(label, values) print(label) end)
+box.Closed:Once(function() print("Done") end)
+
+@@ DialogService.SetInput DialogService.GetInput DialogService.Click DialogService.Close
+local d = Services.DialogService
+local box = d.Show({ Title = "Draft", Inputs = { { Key = "note", Type = "text", Label = "Note" } },
+  Buttons = { "Save" } })
+waitTicks(2)
+if box:IsOpen() then
+  d.SetInput("note", "Home")
+  print(d.GetInput("note"))
+  -- Only act on your own dialog. Use d.Close(true) to dismiss instead.
+  d.Click("Save")
+end
+
+@@ DiscordPresenceService.Stop DiscordPresenceService.IsConnected DiscordPresenceService.GetStatus
+local presence = Services.DiscordPresenceService
+print(presence.IsConnected(), presence.GetStatus())
+-- Call presence.Stop() to end your own presence session.
+
+@@ EffectService.GetEffect EffectService.GetLevel EffectService.GetDuration EffectService.RemoveClientEffect
+local effects = Services.EffectService
+local kind = Enum.Effects.Night_Vision
+print(effects.GetEffect(kind), effects.GetLevel(kind), effects.GetDuration(kind))
+if not effects.GetEffect(kind) then
+  effects.AddClientEffect(kind, 10, 1)
+  wait(2)
+  effects.RemoveClientEffect(kind)
+end
+
+@@ EffectService.OnEffectRemoved EffectService.OnEffectChanged
+local effects = Services.EffectService
+effects.OnEffectChanged:Connect(function(effect, old) print(effect.Id, old.Level, effect.Level) end)
+effects.OnEffectRemoved:Connect(function(effect) print("Expired", effect.Id) end)
+
+@@ EnchantService.GetEnchantments EnchantService.GetLevel EnchantService.HasEnchantment EnchantService.IsEnchanted EnchantService.IsTableOpen
+local e = Services.EnchantService
+local item = Services.ItemService.GetHeldItem()
+if not item then print("Hold an item first") return end
+print("Table open", e.IsTableOpen(), "Enchanted", e.IsEnchanted(item))
+for _, entry in ipairs(e.GetEnchantments(item)) do print(entry.Id, entry.Level) end
+if e.HasEnchantment(item, "unbreaking") then print(e.GetLevel(item, "unbreaking")) end
+
+@@ FileService.ReadFile FileService.WriteFile FileService.AppendFile FileService.Exists FileService.Move FileService.Delete
+local f = Services.FileService
+local a, b = "docs-sample.txt", "docs-read.txt"
+if f.Exists(a) or f.Exists(b) then
+  print("Choose two unused file names")
+else
+  f.WriteFile(a, "Home ")
+  f.AppendFile(a, tostring(Services.PlayerService.GetPosition()))
+  f.Move(a, b)
+  print(f.ReadFile(b))
+  f.Delete(b)
+end
+
+@@ FileService.GetFolder FileService.ListFiles FileService.MakeFolder FileService.IsFolder
+local f = Services.FileService
+print(f.GetFolder())
+if not f.Exists("notes") then f.MakeFolder("notes") end
+if f.IsFolder("notes") then
+  for _, entry in ipairs(f.ListFiles("notes")) do print(entry.Name, entry.Size) end
+end
+
+@@ FileService.ReadJSON FileService.WriteJSON FileService.LoadConfig FileService.SaveConfig
+local files = Services.FileService
+local prefs = files.LoadConfig("docs-prefs", { color = "gold" })
+print("Color", prefs.color)
+if not files.Exists("docs-prefs.json") then files.SaveConfig("docs-prefs", prefs) end
+if not files.Exists("docs-point.json") then files.WriteJSON("docs-point.json", { x = 10 }) end
+print(files.ReadJSON("docs-point.json", {}))
+
+@@ FishService.IsBiting FishService.OnCatch
+local fish = Services.FishService
+print("Biting now", fish.IsBiting())
+fish.OnCatch:Once(function() print("Caught something") end)
+
+@@ GameService.IsInGame GameService.CurrentMenuId GameService.CurrentMenuName GameService.CurrentMenuClass GameService.GetMenuName GameService.GetMenuIds GameService.CloseMenu
+local g = Services.GameService
+local id = g.CurrentMenuId()
+print("In world", g.IsInGame(), id, g.CurrentMenuClass())
+if id then print(g.CurrentMenuName(), g.GetMenuName(id), g.GetMenuIds()[id]) end
+-- g.CloseMenu() closes the current screen.
+
+@@ GameService.ResetGame
+print("Active changes", Services.PlayerService.GetMods())
+-- Services.GameService.ResetGame() resets game changes. Clear also ends running code.
+
+@@ GameService.AcceptResourcePack GameService.GetResourcePackRequests GameService.OnResourcePackRequest GameService.OnResourcePackAcceptSuccess
+local g = Services.GameService
+print("Pending packs", #g.GetResourcePackRequests())
+g.OnResourcePackRequest:Connect(function(url, required, id)
+  print("Requested", id, "required", required)
+  -- After checking the source, g.AcceptResourcePack() accepts the request.
+end)
+g.OnResourcePackAcceptSuccess:Connect(function(url, id) print("Loaded", id) end)
+
+@@ GameService.GetWorlds GameService.GetAddress GameService.IsSingleplayer
+local g = Services.GameService
+print("Local world", g.IsSingleplayer(), "Server", g.GetAddress())
+print("Saved worlds", g.GetWorlds())
+
+@@ GameService.Title GameService.Title.Get GameService.Title.Reset
+local title = Services.GameService.Title
+print("Original", title.Get())
+title.Set("Reading the docs")
+wait(2)
+title.Reset()
+
+@@ GameService.Window GameService.Window.GetInfo GameService.Window.GetSize GameService.Window.GetPixelSize GameService.Window.GetPosition GameService.Window.SetPosition
+local window = Services.GameService.Window
+local size, pixels = window.GetSize(), window.GetPixelSize()
+local pos = window.GetPosition()
+print(size.Width, pixels.Width, pos.X, pos.Y, window.GetInfo())
+-- window.SetPosition(pos.X + 10, pos.Y) moves it to the right.
+
+@@ GameService.Window.Maximize GameService.Window.Minimize GameService.Window.Restore GameService.Window.Focus GameService.Window.IsFocused GameService.Window.IsFullscreen GameService.Window.SetFullscreen
+local window = Services.GameService.Window
+print("Focused", window.IsFocused(), "Fullscreen", window.IsFullscreen())
+-- Choose one operation if needed:
+-- window.Maximize()
+-- window.Minimize()
+-- window.Restore()
+-- window.Focus()
+-- window.SetFullscreen(false)
+
+@@ GhostService.SpawnInventory GhostInventory:Close GhostInventory:IsOpen GhostInventory.Id GhostInventory.Rows GhostInventory.Slots GhostInventory.SlotClicked GhostInventory.PlayerSlotClicked GhostInventory.Closed
+local inv = Services.GhostService.SpawnInventory({ Title = "Demo", Rows = 1 })
+print(inv.Id, inv.Rows, inv.Slots)
+inv.SlotClicked:Connect(function(slot) print("Preview slot", slot) end)
+inv.PlayerSlotClicked:Connect(function(slot) print("Player slot", slot) end)
+inv.Closed:Once(function() print("Preview closed") end)
+wait(5)
+if inv:IsOpen() then inv:Close() end
+
+@@ GhostService.Clear GhostService.SetGamemode GhostService.SetName GhostService.ResetName
+local ghost = Services.GhostService
+print("Actual mode", Services.PlayerService.GetGamemode())
+ghost.SetName("Builder")
+wait(3)
+ghost.ResetName()
+-- ghost.SetGamemode(Enum.Gamemode.Creative) changes the local view only.
+-- ghost.Clear() removes all previews.
+
+@@ HudService.Clear
+local hud = Services.HudService
+hud.SetText("demo", "Temporary HUD", 8, 24)
+wait(2)
+hud.Clear()
+
+@@ InventoryService.Open InventoryService.Close InventoryService.CloseInventory InventoryService.IsOpen InventoryService.GetContainer
+local inv = Services.InventoryService
+if not inv.IsOpen() then
+  inv.Open()
+  waitTicks(2)
+  print(inv.GetContainer().Title)
+  inv.Close() -- inv.CloseInventory() is an alias.
+end
+
+@@ InventoryService.GetItems InventoryService.Find InventoryService.FindAll
+local inv = Services.InventoryService
+local slot, item = inv.Find(Enum.Items.Stick)
+print("Slots", #inv.GetItems(), "Stacks of sticks", #inv.FindAll("stick"))
+if item then print("First stack", slot, item.Count) end
+
+@@ InventoryService.ClickSlot InventoryService.Drop InventoryService.Swap
+local inv = Services.InventoryService
+if inv.IsOpen() then print("Open container", inv.GetContainer().Title) end
+-- Choose one in a disposable test inventory:
+-- inv.ClickSlot(1, Enum.UserInputType.MouseButton1, false)
+-- inv.Swap(10, 1)
+-- inv.Drop(1, false)
+
+@@ InventoryService.SelectSlot InventoryService.GetSelectedSlot InventoryService.GetHotbar
+local inv = Services.InventoryService
+local old = inv.GetSelectedSlot()
+for _, item in ipairs(inv.GetHotbar()) do
+  if not item.Empty then
+    inv.SelectSlot(item.Slot)
+    print("Selected", item.Name)
+    wait(1)
+    inv.SelectSlot(old)
+    break
+  end
+end
+
+@@ InventoryService.GetFreeSlotCount InventoryService.IsFull InventoryService.GetBackpack InventoryService.GetOffhand InventoryService.GetDamagedItems
+local inv = Services.InventoryService
+print("Free", inv.GetFreeSlotCount(), "Full", inv.IsFull())
+print("Backpack size", #inv.GetBackpack(), "Offhand", inv.GetOffhand())
+for _, item in ipairs(inv.GetDamagedItems(25)) do print(item.Name, item.DurabilityPercent) end
+
+@@ ItemService.Hit ItemService.Swing ItemService.GetCooldown Item:Hit
+local items = Services.ItemService
+print("Held item cooldown", items.GetCooldown())
+items.Swing("main")
+-- A swing is visual. items.Hit() or items.GetHeldItem():Hit() acts on the target.
+
+@@ ItemService.InteractStop ItemService.UseOffhand ItemService.StopUsing ItemService.IsUsing
+local items = Services.ItemService
+print("Using an item", items.IsUsing())
+-- With a shield in your offhand, try these lines together:
+-- items.UseOffhand()
+-- wait(1)
+-- items.StopUsing()  -- or items.InteractStop()
+
+@@ ItemService.GetEnchantmentList ItemService.CanEditItems ItemService.ToSnbt ItemService.IsValidNbt
+local items = Services.ItemService
+local text = items.ToSnbt({ note = "Home", visits = 2 })
+print(text, items.IsValidNbt(text))
+if items.CanEditItems() then print(items.GetEnchantmentList()) end
+
+@@ ItemService.GetDurability Item:IsDamageable Item:GetDurability Item:IsLowDurability
+local held = Services.ItemService.GetHeldItem()
+if held and held:IsDamageable() then
+  local left, max, percent = held:GetDurability()
+  print(left, max, percent, held:IsLowDurability(20))
+  print(Services.ItemService.GetDurability(held.Slot))
+else
+  print("Hold a tool or weapon")
+end
+
+@@ JavaService.IsAvailable
+print("Java available", Services.JavaService.IsAvailable())
+
+@@ Luancher.EnableMenuOpening Luancher.IsMenuOpeningEnabled Luancher.IsShowingLogsInChat Luancher.GetVersion Luancher.MLua Luancher.MLua.Version
+local engine = Services.Luancher
+print(engine.GetVersion(), engine.MLua.Version)
+print("Menus", engine.IsMenuOpeningEnabled(), "Chat logs", engine.IsShowingLogsInChat())
+-- After closing a custom editor, restore menus with engine.EnableMenuOpening().
+
+@@ Luancher.OnMenuOpen Luancher.OnConsoleOpen
+Services.Luancher.OnMenuOpen:Once(function() print("Scripts panel opened") end)
+Services.Luancher.OnConsoleOpen:Once(function() print("Console opened") end)
+
+@@ MinecraftSettings.List MinecraftSettings.VideoSettings MinecraftSettings.AudioSettings MinecraftSettings.ChatSettings MinecraftSettings.ControlSettings
+local settings = Services.MinecraftSettings
+print(settings.List())
+print("FOV", settings.VideoSettings.Get(Enum.VideoSettings.Fov))
+print("Volume", settings.AudioSettings.Get(Enum.AudioSettings.Master))
+print("Chat", settings.ChatSettings.Get(Enum.ChatSettings.Scale))
+print("Mouse", settings.ControlSettings.Get(Enum.ControlSettings.Sensitivity))
+
+@@ MinecraftSettings.VideoSettings.Get MinecraftSettings.VideoSettings.Set MinecraftSettings.AudioSettings.Get MinecraftSettings.AudioSettings.Set MinecraftSettings.ChatSettings.Get MinecraftSettings.ChatSettings.Set MinecraftSettings.ControlSettings.Get MinecraftSettings.ControlSettings.Set MinecraftSettings.VideoSettings.get MinecraftSettings.VideoSettings.set MinecraftSettings.AudioSettings.get MinecraftSettings.AudioSettings.set MinecraftSettings.ChatSettings.get MinecraftSettings.ChatSettings.set MinecraftSettings.ControlSettings.get MinecraftSettings.ControlSettings.set
+local settings = Services.MinecraftSettings
+local function inspect(group, key)
+  local current = group.Get(key)
+  print(key.Name, current)
+  -- group.Set(key, current) writes this value back.
+end
+inspect(settings.VideoSettings, Enum.VideoSettings.Fov)
+inspect(settings.AudioSettings, Enum.AudioSettings.Master)
+inspect(settings.ChatSettings, Enum.ChatSettings.Scale)
+inspect(settings.ControlSettings, Enum.ControlSettings.Sensitivity)
+
+@@ ModService.GetMod ModService.IsLoaded ModService.GetEntrypoints
+local mods = Services.ModService
+if mods.IsLoaded("fabricloader") then print(mods.GetMod("fabricloader").Version) end
+print(mods.GetEntrypoints("client"))
+
+@@ ModService.GetClass ModService.Get ModService.Set JavaObject:Get JavaObject:Set JavaObject:IsClass JavaObject:GetClassName JavaObject:GetMembers JavaObject:Release
+local mods = Services.ModService
+local mathClass = mods.GetClass("java.lang.Math")
+print(mathClass:IsClass(), mathClass:GetClassName())
+print(mods.Get("java.lang.Math", "PI"), mathClass:Get("PI"))
+print(mathClass:GetMembers())
+-- For writable fields in your own mod, use obj:Set(field, value) or mods.Set(obj, field, value).
+mathClass:Release()
+
+@@ JavaObject:Call JavaObject:ToTable JavaObject:ToString
+local list = Services.ModService.New("java.util.ArrayList")
+list:Call("add", "Home")
+print(list:ToString(), list:ToTable()[1])
+list:Release()
+
+@@ PlayerService.GetSpeed PlayerService.ResetSpeed PlayerService.IsFlying PlayerService.GetMovementModes PlayerService.ResetMovement PlayerService.GetMods
+local p = Services.PlayerService
+print("Speed", p.GetSpeed(), "Flying", p.IsFlying())
+print(p.GetMovementModes(), p.GetMods())
+-- To restore defaults, use p.ResetSpeed() or p.ResetMovement().
+
+@@ PlayerService.SetKnockback PlayerService.SetNoSlow PlayerService.SetJesus PlayerService.SetGravity PlayerService.SetReach PlayerService.SetSafeFallDistance
+-- Restore movement defaults after a singleplayer test.
+local p = Services.PlayerService
+if Services.GameService.IsSingleplayer() then
+  p.SetKnockback(nil)
+  p.SetNoSlow(false)
+  p.SetJesus(false)
+  p.SetGravity(nil)
+  p.SetReach(nil)
+  p.SetSafeFallDistance(nil)
+  print(p.GetMods())
+end
+
+@@ PlayerService.GetSaturation PlayerService.GetArmor PlayerService.GetXP PlayerService.GetGamemode PlayerService.GetAbsorption PlayerService.GetFood
+local p = Services.PlayerService
+local level, progress = p.GetXP()
+print(p.GetGamemode(), "Level", level, math.floor(progress * 100) .. "%")
+print("Food", p.GetFood(), "Saturation", p.GetSaturation())
+print("Armor", p.GetArmor(), "Absorption", p.GetAbsorption())
+
+@@ PlayerService.IsInAir PlayerService.GetFallDistance PlayerService.IsInLava PlayerService.IsClimbing PlayerService.IsSwimming PlayerService.GetVehicle PlayerService.MacePossible
+local p = Services.PlayerService
+local vehicle = p.GetVehicle()
+print("Riding", vehicle and vehicle.Type or "nothing")
+print("Climbing", p.IsClimbing(), "Swimming", p.IsSwimming(), "Lava", p.IsInLava())
+if p.IsInAir() then print("Fall", p.GetFallDistance(), "Smash ready", p.MacePossible()) end
+
+@@ PlayerService.GetEffects PlayerService.HasEffect PlayerService.AddClientEffect PlayerService.RemoveClientEffect
+local p = Services.PlayerService
+local kind = Enum.Effects.Night_Vision
+print(p.GetEffects())
+if not p.HasEffect(kind) then
+  p.AddClientEffect(kind, 10, 1)
+  wait(2)
+  p.RemoveClientEffect(kind)
+end
+
+@@ PlayerService.Respawn
+local p = Services.PlayerService
+local health = p.GetHealth()
+if health and health <= 0 then
+  print("Ready to respawn")
+  -- p.Respawn()
+end
+
+@@ PlayerService.Click PlayerService.RightClick PlayerService.IsMouseButtonDown PlayerService.LeftClick PlayerService.MiddleClick PlayerService.Interact
+-- Read input, then interact with a specific entity by ID through the service.
+local p = Services.PlayerService
+local target = p.GetTargetEntity()
+print("Left mouse held", p.IsMouseButtonDown(1))
+if target and target.Type == "minecraft:villager" then p.Interact(target) end
+
+@@ RenderService.GetBlocks RenderService.GetEntities RenderService.IsXray RenderService.IsLogoShown RenderService.GetThemeColor
+local render = Services.RenderService
+print("Loaded chests", #render.GetBlocks(Enum.Blocks.Chest, 16))
+print("Nearby entities", #render.GetEntities(16))
+print("X-ray", render.IsXray(), "Logo", render.IsLogoShown(), render.GetThemeColor())
+
+@@ RenderService.ClearHighlights RenderService.ClearDrawings
+local r = Services.RenderService
+local b = Services.Blocks.GetTargetBlock()
+if b then
+  r.Highlight(b, Color3.fromRGB(90, 210, 255))
+  wait(2)
+  r.ClearHighlights()
+end
+-- r.ClearDrawings() also clears 3D drawings created by this script.
+
+@@ ScoreboardService.GetObjectives ScoreboardService.GetObjective ScoreboardService.GetDisplayed ScoreboardService.GetTeams ScoreboardService.GetTeam ScoreboardService.IsTeammate
+local board = Services.ScoreboardService
+print("Objectives", #board.GetObjectives(), "Teams", #board.GetTeams())
+local name = board.GetDisplayed("sidebar")
+if name then print(board.GetObjective(name)) end
+local player = Services.Players.GetNearestPlayer(32)
+if player then print(board.GetTeam(player), board.IsTeammate(player)) end
+
+@@ ServerService.GetInfo ServerService.GetAddress ServerService.IsSingleplayer ServerService.GetPlayers ServerService.IsOnline ServerService.Disconnect ServerService.Reconnect
+local server = Services.ServerService
+print(server.GetInfo(), server.GetAddress(), server.IsSingleplayer())
+print(#server.GetPlayers(), server.IsOnline(Services.PlayerService.GetName()))
+-- server.Disconnect() leaves the world. server.Reconnect() joins the last server.
+
+@@ SidebarService.GetTitle SidebarService.SetVisible SidebarService.IsVisible SidebarService.OnChange
+local sidebar = Services.SidebarService
+print(sidebar.GetTitle(), sidebar.IsVisible())
+sidebar.OnChange:Once(function(data) print(data) end)
+-- sidebar.SetVisible(false) hides the sidebar. Pass true to restore it.
+
+@@ SoundService.PlayClick
+Services.SoundService.PlayClick()
+
+@@ SwarmService.Send SwarmService.GetId SwarmService.OnMessage
+local swarm = Services.SwarmService
+print("This game", swarm.GetId())
+swarm.OnMessage:Connect(function(text, sender, channel)
+  if channel == "docs" then print(sender, text) end
+end)
+-- In another local instance, run Services.SwarmService.Send("Hello", "docs").
+
+@@ TextureService.Remove TextureService.Clear TextureService.Count TextureService.GetFolder
+local texture = Services.TextureService
+print("Folder", texture.GetFolder())
+local rule = texture.SetTexture(Enum.Items.Stick, Enum.Items.Bone)
+print("Active rules", texture.Count())
+wait(2)
+texture.Remove(rule)
+-- texture.Clear() removes every rule from the script.
+
+@@ TitleService.GetSubtitle TitleService.IsShowing TitleService.GetTimes TitleService.SetVisible TitleService.IsVisible TitleService.OnTitle
+local title = Services.TitleService
+local visible = title.IsVisible()
+title.SetVisible(true)
+title.OnTitle:Once(function(text, sub) print(text, sub) end)
+title.Show("Home", "Saved")
+waitTicks(2)
+print(title.GetSubtitle(), title.IsShowing(), title.GetTimes())
+title.SetVisible(visible)
+
+@@ UserInputService.IsMouseButtonDown UserInputService.IsLeftMouseDown UserInputService.IsRightMouseDown UserInputService.IsMiddleMouseDown UserInputService.InputEnded
+local u = Services.UserInputService
+print(u.IsLeftMouseDown(), u.IsRightMouseDown(), u.IsMiddleMouseDown())
+print("Side button", u.IsMouseButtonDown(4))
+u.InputEnded:Once(function(input) print("Released", input.Name) end)
+
+@@ UserInputService.GetScreenSize UserInputService.GetOpenScreen UserInputService.CloseScreen UserInputService.SetMenuInput UserInputService.IsMenuInput UserInputService.SetMissDelay UserInputService.IsMissDelay
+local u = Services.UserInputService
+local screen = u.GetScreenSize()
+print(screen.X, screen.Y, u.GetOpenScreen())
+print("Menu input", u.IsMenuInput(), "Miss delay", u.IsMissDelay())
+-- u.CloseScreen() closes the current screen.
+-- Restore settings with u.SetMenuInput(false) and u.SetMissDelay(true).
+
+@@ VersionService.GetRealVersion VersionService.GetBrand VersionService.GetProtocol VersionService.GetVersionList VersionService.Reset
+local v = Services.VersionService
+print(v.GetRealVersion(), v.GetBrand())
+print("Protocol", v.GetProtocol("26.3"), v.GetVersionList())
+-- v.Reset() restores both the version and the brand.
+
+@@ VillagerService.FindVillagers VillagerService.GetNearest VillagerService.IsTrading VillagerService.Close
+local v = Services.VillagerService
+local nearest = v.GetNearest(16)
+print("Villagers", #v.FindVillagers(16), nearest and nearest.Name)
+if v.IsTrading() then print("Trading now") end
+-- v.Close() closes the trading screen.
+
+@@ WaypointService.Remove WaypointService.Get WaypointService.Hide
+local points = Services.WaypointService
+if not points.Get("docs-demo") then
+  points.Add("docs-demo")
+  print(points.Get("docs-demo"))
+  points.Show("docs-demo")
+  wait(2)
+  points.Hide("docs-demo")
+  points.Remove("docs-demo")
+end
+
+@@ WorldService.GetDay WorldService.IsDay WorldService.IsRaining WorldService.IsThundering WorldService.GetExplosionDamage
+local world = Services.WorldService
+if not Services.PlayerService.InGame() then print("Join a world first") return end
+print("Day", world.GetDay(), world.IsDay() and "light" or "dark")
+print("Rain", world.IsRaining(), "Thunder", world.IsThundering())
+local pos = Services.PlayerService.GetPosition() + Vector3.new(4, 0, 0)
+print("Estimated damage at four blocks", world.GetExplosionDamage(pos, 4))
+
+@@ Block:ResetTransparency Block:Unhighlight Block:GetBreakTime
+local block = Services.Blocks.GetTargetBlock()
+if block then
+  print(block.Name, block:GetBreakTime() or "Unbreakable")
+  block:Highlight(Color3.fromRGB(90, 200, 150))
+  block.Transparency = 0.4
+  wait(2)
+  block:ResetTransparency()
+  block:Unhighlight()
+end
+
+@@ Block:PacketMine Block:PacketMineStart Block:PacketMineAbort Block:PacketMineStop
+-- Singleplayer only. Aim at a spare dirt block within reach. Clear cannot undo mining.
+if not Services.GameService.IsSingleplayer() then print("Use a test world") return end
+local b = Services.Blocks.GetTargetBlock()
+if not b or b.Id ~= "minecraft:dirt" then print("Aim at dirt") return end
+-- PacketMine starts even an instant break. STOP alone cannot start a new block.
+print(b:PacketMine() and "Saw air" or "Check again after the server replies")
+
+@@ Block:GetNeighbor Block:GetNeighbors Block:Above Block:Below
+local b = Services.Blocks.GetTargetBlock()
+if b then
+  print("Above", b:Above().Name, "Below", b:Below().Name)
+  print("North", b:GetNeighbor("north").Name)
+  for side, neighbor in pairs(b:GetNeighbors()) do print(side, neighbor.Id) end
+end
+
+@@ Color3.new Color3.fromInt Color3.fromHSV Color3:Lerp Color3:ToHex
+local red = Color3.new(1, 0, 0)
+local blue = Color3.fromInt(0x0000FF)
+print("Halfway", red:Lerp(blue, 0.5):ToHex())
+print("Cyan", Color3.fromHSV(0.5, 1, 1):ToHex())
+
+@@ Entity:Unhighlight Entity:PredictPosition Entity:IsLookingAt
+local mob = Services.EntityService.GetNearest(20)
+if mob then
+  print(mob.Name, mob:PredictPosition(0.5), "Looking at me", mob:IsLookingAt())
+  mob:Highlight(Color3.fromRGB(130, 180, 255))
+  wait(1)
+  if mob:IsAlive() then mob:Unhighlight() end
+end
+
+@@ Face:LookAt Face:SilentLookAt
+local b = Services.Blocks.GetTargetBlock()
+local face = b and b.BestFace
+if face then
+  print("Aiming at", face.Name, face.AimPoint)
+  face:LookAt(1)
+  -- To keep the camera still, use face:SilentLookAt(1) instead.
+end
+
+@@ Hitbox:Reset Hitbox:ResetSize Hitbox:SetSize Hitbox:Show Hitbox:Hide
+local mob = Services.EntityService.GetNearest(16)
+if mob then
+  local box = mob.Hitbox
+  print("Local box", box.Size)
+  box:Show(Color3.fromRGB(90, 200, 255))
+  wait(2)
+  box:Hide()
+  -- box:SetSize(Vector3.new(1, 2, 1)) changes the local size.
+  -- box:ResetSize() restores size. box:Reset() restores all properties.
+end
+
+@@ Item:CountAll Item:IsArmor Item:IsFood Item:IsTool Item:IsWeapon Item:Refresh
+local item = Services.ItemService.GetHeldItem()
+if item then
+  print(item.Name, item:CountAll())
+  print(item:IsArmor(), item:IsFood(), item:IsTool(), item:IsWeapon())
+  wait(1)
+  local current = item:Refresh()
+  print("Slot now holds", current and current.Name or "nothing")
+else print("Hold an item first") end
+
+@@ Item:Drop Item:Equip Item:MoveTo Item:Select
+local sticks = Services.ItemService.FindItem(Enum.Items.Stick)
+if sticks then
+  print("Sticks in slot", sticks.Slot)
+  sticks:Select()
+  -- In a test inventory, try sticks:Equip(3), sticks:MoveTo(4, 1) or sticks:Drop(false).
+end
+
+@@ Item:Interact Item:InteractStart Item:InteractStop
+local shield = Services.ItemService.FindItem(Enum.Items.Shield)
+if shield then
+  shield:InteractStart()
+  wait(1)
+  shield:InteractStop()
+  -- For a single use instead, call shield:Interact().
+end
+
+@@ UDim2.fromOffset UDim2.fromScale UDim2:Lerp
+local margin = UDim2.fromOffset(10, 20)
+local center = UDim2.fromScale(0.5, 0.5)
+print(margin:Lerp(center, 0.5))
+
+@@ Vector2.new Vector2:Lerp
+local size = Services.UserInputService.GetScreenSize()
+local corner = Vector2.new(size.X, size.Y)
+print("Center", Vector2.new(0, 0):Lerp(corner, 0.5))
+
+@@ Vector3:Dot Vector3:Cross Vector3:Lerp Vector3:DistanceTo Vector3:Floor
+local p = Services.PlayerService.GetPosition()
+local goal = p + Vector3.new(3, 0, 4)
+local direction = (goal - p).Unit
+print("Distance", p:DistanceTo(goal), "Halfway", p:Lerp(goal, 0.5):Floor())
+print("Facing", direction:Dot(Services.CameraService.CurrentCamera.LookVector))
+print("Perpendicular", direction:Cross(Vector3.new(0, 1, 0)))
+
+@@ math.round
+local level, progress = Services.PlayerService.GetXP()
+if progress then print("XP to next level", math.round((1 - progress) * 100) .. "%") else print("No player") end
+
+@@ math.sign
+local pos = Services.PlayerService.GetBlockPosition()
+if pos then print("Toward sea level", math.sign(63 - pos.Y), "(-1 down, 1 up)") else print("No position") end
+
+@@ math.lerp
+local start, target = 1, 1.5
+for frame = 0, 4 do print("Zoom frame", frame, math.lerp(start, target, frame / 4)) end
+
+@@ string.trim string.contains string.getnumbers
+local line = string.trim("  Home 10 64 12  ")
+if string.contains(line, "Home") then
+  for i, n in ipairs(string.getnumbers(line)) do print(i, n) end
+end
+
+@@ table.clear table.clone table.create table.pack
+local list = table.create(3, 10)
+local saved = table.clone(list)
+table.clear(list)
+print(#saved, #list, table.pack(1, nil, 3).n)
+
+@@ table.keys
+local names = table.keys({Map = true, Inventory = false, Models = true})
+table.sort(names)
+print("Tabs", table.concat(names, ", "))
+
+@@ table.values
+local total = 0
+for _, item in ipairs(table.values(Services.InventoryService.GetSummary())) do total = total + item.Count end
+print("Items packed", total)
+
+@@ table.count
+local totals = Services.InventoryService.GetSummary()
+print("Unique item types", table.count(totals))
+
+@@ table.map table.filter table.reverse
+local even = table.filter({ 1, 2, 3, 4 }, function(n) return n % 2 == 0 end)
+local doubled = table.map(even, function(n) return 2 * n end)
+print(table.concat(table.reverse(doubled), ", "))
+
+@@ Inst.Activated Inst.Text Inst.Position Inst.Size
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local button = create("TextButton", gui)
+button.Size = UDim2.fromOffset(150, 24)
+button.Position = UDim2.fromOffset(20, 20)
+button.Text = "Count: 0"
+local count = 0
+button.Activated:Connect(function()
+  count = count + 1
+  button.Text = "Count: " .. count
+  print(count)
+end)
+Services.CursorService.Unlock()
+
+@@ Inst.Name Inst.ClassName Inst.Parent Inst.AnchorPoint Inst.BackgroundColor Inst.BackgroundTransparency Inst.Transparency Inst.BorderSize Inst.BorderColor Inst.Visible Inst.Draggable Inst.Active Inst.ClipsDescendants Inst.ZIndex Inst.LayoutOrder Inst.Style Inst.AbsolutePosition Inst.AbsoluteSize
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local panel = create("Frame", gui)
+panel.Name = "Notes"
+panel.AnchorPoint = Vector2.new(0.5, 0.5)
+panel.Position = UDim2.fromScale(0.5, 0.5)
+panel.Size = UDim2.fromOffset(180, 90)
+panel.BackgroundColor = Color3.fromHex("#263245")
+panel.BackgroundTransparency = 0.1
+panel.BorderColor = Color3.fromHex("#7DD3FC")
+panel.BorderSize = 1
+panel.Draggable, panel.Active, panel.ClipsDescendants = true, true, true
+panel.ZIndex, panel.LayoutOrder, panel.Visible = 2, 1, true
+print(panel.Name, panel.Parent.ClassName, panel.Style, panel.Transparency)
+waitTicks(2)
+print(panel.AbsolutePosition, panel.AbsoluteSize)
+Services.CursorService.Unlock()
+
+@@ Inst.TextColor Inst.TextSize Inst.TextTransparency Inst.TextXAlignment Inst.TextYAlignment Inst.TextWrapped Inst.PlaceholderText Inst.ClearTextOnFocus Inst.Focused Inst.FocusLost Inst.Changed Inst.Destroying
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local box = create("TextBox", gui)
+box.Position = UDim2.fromOffset(14, 14)
+box.Size = UDim2.fromOffset(180, 28)
+box.TextColor = Color3.new(1, 1, 1)
+box.TextSize, box.TextTransparency, box.TextWrapped = 10, 0, true
+box.TextXAlignment = Enum.TextXAlignment.Left
+box.TextYAlignment = Enum.TextYAlignment.Center
+box.PlaceholderText = "Enter a waypoint name"
+box.ClearTextOnFocus = false
+box.Focused:Connect(function() print("Editing") end)
+box.Changed:Connect(function(key) if key == "Text" then print(#box.Text) end end)
+box.FocusLost:Connect(function(enter) print("Name", box.Text, "Enter", enter) end)
+box.Destroying:Once(function() print("Editor closed") end)
+Services.CursorService.Unlock()
+
+@@ Inst.MouseButton1Click Inst.MouseButton2Click Inst.MouseButton1Down Inst.MouseButton1Up Inst.MouseButton2Down Inst.MouseButton2Up Inst.MouseEnter Inst.MouseLeave Inst.DragEnded Inst.AutoButtonColor
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local b = create("TextButton", gui)
+b.Text = "Drag or click"
+b.Position = UDim2.fromOffset(20, 20)
+b.Draggable, b.AutoButtonColor = true, true
+b.MouseEnter:Connect(function() b.Text = "Inside" end)
+b.MouseLeave:Connect(function() b.Text = "Outside" end)
+b.MouseButton1Down:Connect(function(x, y) print("Left down", x, y) end)
+b.MouseButton1Up:Connect(function() print("Left up") end)
+b.MouseButton2Down:Connect(function(x, y) print("Right down", x, y) end)
+b.MouseButton2Up:Connect(function() print("Right up") end)
+b.MouseButton1Click:Connect(function() print("Left click") end)
+b.MouseButton2Click:Connect(function() print("Right click") end)
+b.DragEnded:Connect(function() print(b.Position) end)
+Services.CursorService.Unlock()
+
+@@ Inst.Value Inst.Min Inst.Max Inst.Step Inst.AccentColor Inst.Toggled Inst.ValueChanged
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local toggle = create("Toggle", gui)
+toggle.Text = "Show range"
+local slider = create("Slider", gui)
+slider.Position = UDim2.fromOffset(0, 22)
+slider.Text = "Range"
+slider.Min, slider.Max, slider.Step = 1, 32, 1
+slider.Value = 8
+slider.AccentColor = Color3.fromRGB(90, 210, 255)
+slider.Visible = toggle.Value
+toggle.Toggled:Connect(function(on) slider.Visible = on end)
+slider.ValueChanged:Connect(function(n) print("Range", n) end)
+Services.CursorService.Unlock()
+
+@@ Inst.Options Inst.Selected Inst.SelectionChanged
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local menu = create("Dropdown", gui)
+menu.Options = { "Home", "Farm", "Mine" }
+menu.Selected = "Home"
+menu.SelectionChanged:Connect(function(value, index) print(index, value) end)
+Services.CursorService.Unlock()
+
+@@ Inst.Image Inst.ImageColor Inst.ImageTransparency Inst.ScaleType Inst.Item
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local logo = create("ImageLabel", gui)
+logo.Size = UDim2.fromOffset(36, 36)
+logo.Image = "luancher:logo"
+logo.ScaleType = "Fit"
+logo.ImageTransparency = 0.15
+logo.ImageColor = Color3.fromRGB(220, 240, 255)
+local icon = create("ItemIcon", gui)
+icon.Position = UDim2.fromOffset(42, 4)
+icon.Item = "minecraft:diamond"
+
+@@ Inst.CanvasPosition Inst.Scrolled Inst.Padding Inst.FillDirection
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local list = create("ScrollingFrame", gui)
+list.Size = UDim2.fromOffset(130, 90)
+list.CanvasPosition = 0
+local layout = create("ListLayout", list)
+layout.Padding = UDim.new(0, 3)
+layout.FillDirection = Enum.FillDirection.Vertical
+for i = 1, 12 do
+  local label = create("TextLabel", list)
+  label.Text = "Row " .. i
+  label.LayoutOrder = i
+end
+list.Scrolled:Connect(function(pos) print("Scroll", pos) end)
+Services.CursorService.Unlock()
+
+@@ Inst.ShowOn Inst.Enabled Inst.DisplayOrder
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+gui.Enabled = true
+gui.DisplayOrder = 5
+gui.ShowOn = { Enum.ShowOn.Game, Enum.ShowOn.Inventory }
+create("TextLabel", gui).Text = "Game and inventory"
+
+@@ Inst.Adornee Inst.StudsOffset Inst.MaxDistance Inst.AlwaysOnTop
+local block = Services.Blocks.GetTargetBlock()
+if block then
+  local gui = Services.InstanceService.Create("WorldGui")
+  gui.Adornee = block
+  gui.StudsOffset = Vector3.new(0, 1, 0)
+  gui.MaxDistance, gui.AlwaysOnTop = 16, false
+  Services.InstanceService.Create("TextLabel", gui).Text = block.Name
+end
+
+@@ Inst.CornerRadius Inst.Color Inst.Thickness Inst.StartColor Inst.EndColor Inst.StartTransparency Inst.EndTransparency Inst.Rotation Inst.PaddingLeft Inst.PaddingTop Inst.PaddingRight Inst.PaddingBottom
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local card = create("Frame", gui)
+card.Position = UDim2.fromOffset(12, 12)
+create("Corner", card).CornerRadius = UDim.new(0, 6)
+local stroke = create("Stroke", card)
+stroke.Color, stroke.Thickness = Color3.new(1, 1, 1), 1
+local gradient = create("Gradient", card)
+gradient.StartColor = Color3.fromHex("#224466")
+gradient.EndColor = Color3.fromHex("#182030")
+gradient.StartTransparency, gradient.EndTransparency, gradient.Rotation = 0, 0.1, 90
+local pad = create("Padding", card)
+pad.PaddingLeft, pad.PaddingTop = UDim.new(0, 5), UDim.new(0, 5)
+pad.PaddingRight, pad.PaddingBottom = pad.PaddingLeft, pad.PaddingTop
+create("TextLabel", card).Text = "Notes"
+
+@@ Drawing:Remove Drawing:Destroy
+local mob = Services.EntityService.GetNearest(20)
+if mob then
+  local drawing = Services.RenderService.DrawBox(mob, { Thickness = 2 })
+  drawing.Color = Color3.fromRGB(140, 230, 160)
+  wait(2)
+  drawing:Remove() -- drawing:Destroy() also works.
+end
+
+@@ Rule:Destroy Rule.Id Rule.Source
+local rule = Services.TextureService.SetTexture(Enum.Items.Stick, Enum.Items.Bone)
+print(rule.Id, rule.Source)
+wait(1)
+rule:Destroy()
+
+@@ BillboardMethods:Destroy BillboardMethods.Text BillboardMethods.Color BillboardMethods.Background BillboardMethods.BackgroundTransparency BillboardMethods.Offset BillboardMethods.MaxDistance BillboardMethods.TextScale BillboardMethods.Box BillboardMethods.Health BillboardMethods.Distance BillboardMethods.Tracer BillboardMethods.Name BillboardMethods.Visible
+local tag = Services.BillboardService.AddPoint(Services.PlayerService.GetPosition(), { Text = "Here" })
+wait(2)
+tag:Destroy()
+
+@@ BossBar:Destroy
+local bar = Services.BossBarService.Create({ Name = "Ready", Progress = 1 })
+wait(2)
+bar:Destroy()
+
+@@ Event.Entity Event.Item Event.Position Event.Against Event.Block Event.Target Event.Face Event.Hand
+-- Interact with a block, entity or item. Fields depend on what was hit.
+Services.EventService.OnAnyEvent:Once(function(_, e)
+  print(e.Name, e.Target, e.Entity, e.Block, e.Item)
+  print(e.Position, e.Against, e.Face, e.Hand)
+end)
+
+@@ Event.Slot Event.From Event.All Event.Action Event.Button Event.Inventory Event.ContainerId Event.Screen Event.Title Event.ByServer
+-- Open your inventory and click a slot. Only the matching fields are populated.
+local conn = Services.EventService.OnAnyEvent:Connect(function(_, e)
+  if e.Inventory then print(e.Inventory.Title, e.Inventory.Size, e.ByServer) end
+  if e.Slot then print(e.Slot, e.From, e.Button, e.Action, e.All, e.ContainerId) end
+  if e.Screen then print(e.Screen, e.Title) end
+end)
+wait(5)
+conn:Disconnect()
+
+@@ Event.Message Event.Sender
+Services.EventService.OnChatMessage:Once(function(text, event)
+  print(event.Sender, event.Message or text)
+end)
+
+@@ Event.On
+Services.EventService.OnSneak:Connect(function(_, event)
+  print("Sneaking", event.On)
+end)
+
+@@ HttpService.HttpGet HttpService.GetAsync
+local http = Services.HttpService
+local ok, text = pcall(http.HttpGet, "https://example.com/")
+if ok then print(text:sub(1, 80)) else warn(tostring(text)) end
+-- http.GetAsync(url) also waits for the response.
+
+@@ HttpService.Get HttpResponse.Success HttpResponse.StatusCode HttpResponse.StatusMessage HttpResponse.Body HttpResponse.Headers
+local r = Services.HttpService.Get("https://example.com/")
+print(r.StatusCode, r.StatusMessage, r.Headers["content-type"])
+if r.Success then print(#r.Body, "bytes") else warn(r.StatusMessage) end
+
+@@ HttpService.JSONEncode HttpService.JSONDecode HttpService.GenerateGUID HttpService.UrlEncode
+local http = Services.HttpService
+local text = http.JSONEncode({ id = http.GenerateGUID(false), title = "Blue hat" })
+local ok, item = pcall(http.JSONDecode, text)
+if ok then print(item.id, "?title=" .. http.UrlEncode(item.title)) else warn(tostring(item)) end
+
+@@ HttpService.RequestAsync
+-- GET by default. Change the URL and method only for your own endpoint.
+local http = Services.HttpService
+local ok, r = pcall(http.RequestAsync, {
+  Url = "https://example.com/", Method = "GET", Headers = { Accept = "text/html" }
+})
+if not ok then warn(tostring(r)) return end
+if r.Success then print(r.Body:sub(1, 80)) else warn(r.StatusCode, r.StatusMessage) end
+
+@@ HttpService.HttpGetAsync
+Services.HttpService.HttpGetAsync("https://example.com/", function(ok, text)
+  if ok then print("Received", #text, "bytes") else warn(text) end
+end)
+print("Request started")
+
+@@ HttpService.HttpGetJson
+-- Replace the empty URL with an endpoint returning {"title":"Blue hat"}.
+local http, url = Services.HttpService, ""
+local ok, data
+if url == "" then
+  ok, data = pcall(http.JSONDecode, '{"title":"Blue hat"}')
+else
+  ok, data = pcall(http.HttpGetJson, url)
+end
+if ok and type(data) == "table" then print(data.title) else warn(tostring(data)) end
+
+@@ HttpService.Post HttpService.PostAsync HttpService.PostJson
+-- Set your own test URL. Choose one helper for a single request.
+local http, url = Services.HttpService, ""
+local payload = { title = "Blue hat", scale = 1 }
+if url == "" then print("Payload preview", http.JSONEncode(payload)) return end
+local ok, r = pcall(http.Post, url, payload)
+if not ok then warn(tostring(r)) return end
+print(r.Success, r.StatusCode, r.Body)
+-- For text use pcall(http.PostAsync, url, payload).
+-- For a JSON response use pcall(http.PostJson, url, payload).
+
+@@ HttpService.SendWebhook
+-- Supply your own webhook privately. Never publish its URL.
+local url = ""
+if url == "" then print("Webhook disabled") return end
+local ok, sent, err = pcall(Services.HttpService.SendWebhook, url, { content = "Test from Luancher" })
+if not ok then warn(tostring(sent)) elseif not sent then warn(err) else print("Delivered") end
+
+@@ ServerService.GetConnectionInfo
+local info = Services.ServerService.GetConnectionInfo()
+print(info.Connected, info.Phase, info.AverageReceived, info.AverageSent)
+
+@@ ServerService.Respawned
+Services.ServerService.Respawned:Connect(function(info)
+  print(info.PreviousDimension, info.Dimension, info.DimensionChanged)
+end)
+
+@@ Blocks.GetBlockChangedSignal
+local block = Services.Blocks.GetTargetBlock()
+if not block then print("Aim at a loaded block first") return end
+local changed = Services.Blocks.GetBlockChangedSignal(block.Position, 2)
+changed:Once(function(before, after) print(before.Name, after.Name) end)
+
+@@ InventoryService.GetContainerItem InventoryService.GetPlayerSlot
+local inventory = Services.InventoryService
+local item = inventory.GetContainerItem(1)
+if item then print(item.Name, item.Empty, inventory.GetPlayerSlot(1)) end
+
+@@ WorldService.GetInfo
+local w = Services.WorldService.GetInfo()
+if w then print("Day", w.Day, w.IsRaining and "Rain" or "Clear", w.FPS, "FPS") else print("No world") end
+
+@@ ModelService.LoadAsync Model.BoundsMin Model.BoundsMax
+-- Place hat.glb in scripts/workspace. LoadAsync yields while the file is read.
+local model = Services.ModelService.LoadAsync("hat.glb")
+print(model.Name, model.BoundsMin, model.BoundsMax)
+model:Unload()
+
+@@ PlayerService.OnHealthChanged PlayerService.OnAbsorptionChanged PlayerService.OnArmorChanged
+local player = Services.PlayerService
+player.OnHealthChanged:Connect(function(before, after, maxBefore, maxAfter)
+  print("Health", after - before, "Maximum", maxBefore, maxAfter)
+end)
+player.OnAbsorptionChanged:Connect(function(old, new) print("Absorption", old, new) end)
+player.OnArmorChanged:Connect(function(old, new) print("Armor", old, new) end)
+
+@@ PlayerService.OnGamemodeChanged PlayerService.OnXPChanged
+Services.PlayerService.OnGamemodeChanged:Connect(function(old, new) print(old, new) end)
+Services.PlayerService.OnXPChanged:Connect(function(oldLevel, level, oldProgress, progress)
+  print("Level", oldLevel, level, "Progress", oldProgress, progress)
+end)
+
+@@ PlayerService.OnHungerChanged PlayerService.OnSaturationChanged
+local player = Services.PlayerService
+player.OnHungerChanged:Connect(function(old, new) print("Food", old, new) end)
+player.OnSaturationChanged:Connect(function(old, new) print("Saturation", old, new) end)
+
+@@ WorldService.OnDayChanged WorldService.OnWeatherChanged
+local world = Services.WorldService
+world.OnDayChanged:Connect(function(old, new) print("Day", old, new) end)
+world.OnWeatherChanged:Connect(function(wetBefore, wet, thunderBefore, thunder)
+  if wetBefore ~= wet then print("Rain", wet) end
+  if thunderBefore ~= thunder then print("Thunder", thunder) end
+end)
+
+@@ WorldService.OnDimensionChanged WorldService.OnBiomeChanged
+local world = Services.WorldService
+world.OnDimensionChanged:Connect(function(old, new) print("Dimension", old, new) end)
+world.OnBiomeChanged:Connect(function(old, new) print("Biome", old, new) end)
+
+@@ InventoryService.OnSlotChanged
+local inventory = Services.InventoryService
+local function describe(item)
+  if item.Empty then return "empty" end
+  return item.Name .. " x" .. item.Count
+end
+inventory.OnSlotChanged:Connect(function(slot, before, after)
+  if slot == 1 then print(describe(before), "->", describe(after)) end
+end)
+
+@@ InventoryService.OnContainerSlotChanged
+Services.InventoryService.OnContainerSlotChanged:Connect(function(slot, before, after, menuId)
+  print("Menu", menuId, "Slot", slot, before.Empty, after.Empty)
+end)
+
+@@ HttpService.Request HttpRequest:Poll HttpRequest:Await HttpRequest:Cancel HttpRequest.Status HttpResponse.Encoding HttpResponse.ByteLength HttpResponse.Cancelled HttpResponse:ReadBytes
+local http = Services.HttpService
+local request = http.Request({Url = "https://example.com/", Binary = true})
+print("Initial state", request.Status)
+local response = request:Poll()
+if not response then
+  wait(2)
+  if not request:Poll() then request:Cancel() end
+  response = request:Await()
+end
+if response.Cancelled then print("Cancelled") return end
+if not response.Success then warn(response.StatusMessage) return end
+local first = response:ReadBytes(1, 16)
+print(response.Encoding, response.ByteLength, "Preview length", #first)
+
+@@ WorldService.IsChunkLoaded WorldService.GetColumn WorldService.GetBounds
+local world = Services.WorldService
+local bounds = world.GetBounds()
+if not bounds then print("Join a world first") return end
+print("Height range", bounds.MinY, bounds.MaxY, bounds.SeaLevel)
+local p = Services.PlayerService.GetBlockPosition()
+if world.IsChunkLoaded(p.X, p.Z) then
+  local column = world.GetColumn(p.X, p.Z)
+  if column then print(column.ChunkX, column.ChunkZ, column.SurfaceY) end
+end
+
+@@ WorldService.GetBlockCollisions WorldService.ClipAxis
+-- Measure a small box without moving the player.
+local world = Services.WorldService
+local p = Services.PlayerService.GetPosition()
+if not p then print("Join a world first") return end
+local low, high = p - Vector3.new(0.25, 0, 0.25), p + Vector3.new(0.25, 1, 0.25)
+local boxes, reason = world.GetBlockCollisions(low, high)
+if not boxes then print(reason) return end
+local allowed, errorMessage = world.ClipAxis(low, high, "X", 2)
+if not allowed then print(errorMessage) return end
+print("Overlaps", #boxes, "Allowed travel", allowed)
+
+@@ WorldService.Trace
+-- Cast straight down for up to eight blocks, including fluid surfaces.
+local p = Services.PlayerService.GetPosition()
+if not p then print("Join a world first") return end
+local origin = p + Vector3.new(0, 1, 0)
+local hit, reason = Services.WorldService.Trace(origin, Vector3.new(0, -8, 0), {
+  Fluid = "Any", Entities = "None"
+})
+if hit then print(hit.Kind, hit.Distance, hit.Position) else print(reason) end
+
+@@ Blocks.GetBoxes Blocks.GetFluid Blocks.GetSignals
+local blocks = Services.Blocks
+local block = blocks.GetTargetBlock()
+if not block then print("Aim at a block first") return end
+for _, box in ipairs(blocks.GetBoxes(block.Position, "Outline") or {}) do
+  print(box.Min, box.Max)
+end
+local fluid = blocks.GetFluid(block.Position)
+if fluid then print(fluid.Id, fluid.Empty, fluid.Height) end
+local power = blocks.GetSignals(block.Position)
+if not power then print("Missing neighbors") return end
+for side, value in pairs(power) do print(side, value.Signal, value.Direct) end
+
+@@ Blocks.WatchBlock
+local block = Services.Blocks.GetTargetBlock()
+if not block then print("Aim at a block first") return end
+local watch = Services.Blocks.WatchBlock(block.Position, function(before, after)
+  print(before and before.Id, after and after.Id)
+end)
+wait(10)
+watch:Disconnect()
+
+@@ Blocks.InteractAt
+-- Preview a point on the top face. Enable only in a private test world.
+local block = Services.Blocks.GetTargetBlock()
+if not block then print("Aim at a block first") return end
+local point = Vector3.new(0.5, 1, 0.5)
+print(block.Name, block.Position + point)
+local apply = false
+if apply then print(Services.Blocks.InteractAt(block.Position, "up", point, {Swing = false})) end
+
+@@ EntityService.GetEntityByUUID EntityService.GetDetails EntityService.GetAttributes
+local entities = Services.EntityService
+local near = entities.GetNearest(12)
+if not near then print("No nearby living entity") return end
+local entity = entities.GetEntityByUUID(near.UUID)
+if not entity then return end
+local details = entities.GetDetails(entity)
+if details then print(entity.Name, details.Pose, details.Air, details.MaxAir) end
+for id, attribute in pairs(entities.GetAttributes(entity) or {}) do
+  print(id, attribute.Base, attribute.Value)
+end
+
+@@ Model:GetAnimations Model:PlayAnimation Model:SetAnimationSpeed Model:StopAnimation
+-- Use an animated GLB and switch to third person.
+local ok, model = pcall(Services.ModelService.Load, "hat.glb")
+if not ok then warn(tostring(model)) return end
+local ready, clips = pcall(function() return model:GetAnimations() end)
+if not ready then warn(tostring(clips)) model:Unload() return end
+local clip = clips[1]
+if not clip then print("Static model") model:Unload() return end
+local hat = model:AttachTo(Services.Players.LocalPlayer, Enum.BodyPart.Head, {})
+print(clip.Name, clip.Duration)
+model:PlayAnimation(clip.Name, true, 1)
+wait(2)
+model:SetAnimationSpeed(0)
+wait(1)
+model:StopAnimation()
+wait(1)
+hat:Remove()
+model:Unload()
+
+@@ Recipe.ToggleMenu
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local function row(label, y)
+  local toggle = create("Toggle", gui)
+  toggle.Text = label
+  toggle.Position = UDim2.fromOffset(16, y)
+  toggle.Size = UDim2.fromOffset(170, 24)
+  toggle.Toggled:Connect(function(on) print(label, on) end)
+  return toggle
+end
+local details = row("Show options", 16)
+local extra = row("Show coordinates", 44)
+extra.Visible = details.Value
+details.Toggled:Connect(function(on) extra.Visible = on end)
+extra.Toggled:Connect(function(on)
+  if on then print(Services.PlayerService.GetPosition()) end
+end)
+Services.CursorService.Unlock()
+
+@@ Recipe.Settings
+local files = Services.FileService
+local settings = files.LoadConfig("docs-menu", { enabled = true })
+local gui = Services.InstanceService.Create("LocalGui")
+local toggle = Services.InstanceService.Create("Toggle", gui)
+toggle.Text = "Remember this switch"
+toggle.Size = UDim2.fromOffset(190, 24)
+toggle.Value = settings.enabled == true
+toggle.Toggled:Connect(function(on)
+  settings.enabled = on
+  files.SaveConfig("docs-menu", settings)
+  print("Saved", on)
+end)
+Services.CursorService.Unlock()
+
+@@ Recipe.Hud
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local label = create("TextLabel", gui)
+label.Position = UDim2.fromOffset(12, 12)
+label.Size = UDim2.fromOffset(220, 22)
+local run = Services.RunService
+run.Heartbeat:Connect(function()
+  if not run.IsInGame() then label.Text = "Waiting for a world" return end
+  local p = Services.PlayerService.GetBlockPosition()
+  label.Text = string.format("X %d   Y %d   Z %d", p.X, p.Y, p.Z)
+end)
+
+@@ Recipe.Chat
+local seen = 0
+Services.ChatService.MessageReceived:Connect(function(text)
+  if string.find(string.lower(text), "hello", 1, true) then
+    seen = seen + 1
+    print("Greetings", seen, text)
+  end
+end)
+
+@@ EntityService.GetVariants EntityService.GetState EntityService.GetStateChangedSignal
+local entities = Services.EntityService
+local mob = entities.GetNearest(12)
+if not mob then print("No nearby mob") return end
+local state = entities.GetState(mob)
+if state then print(state.Pose, state.Alive) end
+for id, value in pairs(entities.GetVariants(mob) or {}) do print(id, value) end
+entities.GetStateChangedSignal(mob.UUID, 5):Once(function(before, after)
+  print("Pose", before and before.Pose, after and after.Pose)
+end)
+
+@@ WorldService.GetTags WorldService.GetTagMembers
+local world = Services.WorldService
+local tags, reason = world.GetTags("Item", "minecraft:oak_log")
+if not tags then print(reason) return end
+for _, tag in ipairs(tags) do print(tag) end
+local logs = world.GetTagMembers("Block", "#minecraft:logs")
+if logs then print("Log types", #logs) end
+
+@@ ItemService.GetComponents ItemService.CompareSlots
+local items = Services.ItemService
+local sameType, sameData, sameStack = items.CompareSlots(1, 2)
+print("Same type, components, stack", sameType, sameData, sameStack)
+local data, missing = items.GetComponents(1)
+if data then
+  print("Unavailable", #missing)
+  for id, value in pairs(data) do print(id, value) end
+end
+
+@@ ItemService.GetCooldownChangedSignal
+Services.ItemService.GetCooldownChangedSignal(1):Once(function(before, after)
+  print("First slot cooldown", before, after)
+end)
+
+@@ InventoryService.GetStation InventoryService.ChooseStationOption InventoryService.RenameAnvilItem InventoryService.SetBeaconEffects InventoryService.SetLecternPage
+-- Observe the open station. Only enable changes in your own test world.
+local inventory = Services.InventoryService
+local station = inventory.GetStation()
+if not station then print("Open a workstation first") return end
+print(station.Type, station.MenuId)
+local apply = false
+if not apply then return end
+if station.Type == "Anvil" then
+  print(inventory.RenameAnvilItem(station, "Sample"))
+elseif station.Type == "Lectern" and station.PageCount > 0 then
+  print(inventory.SetLecternPage(station, 1))
+elseif station.Type == "Beacon" then
+  -- Submitting this consumes a payment.
+  print(inventory.SetBeaconEffects(station, "minecraft:speed"))
+elseif station.Choices and #station.Choices > 0 then
+  print(inventory.ChooseStationOption(station, 1))
+end
+
+@@ Blocks.GetBlockEntity
+local block = Services.Blocks.GetTargetBlock()
+if not block then print("Aim at a sign or banner first") return end
+local data, reason = Services.Blocks.GetBlockEntity(block.Position)
+if data then print(data.Type) else print(reason) end
+
+@@ Blocks.OnSignEditorChanged
+local blocks = Services.Blocks
+local function preview(editor)
+  if not editor then print("Sign editor closed") return end
+  print(editor.Side, editor.MaxWidth, editor.Lines[1])
+end
+preview(blocks.GetSignEditor())
+blocks.OnSignEditorChanged:Connect(function(_, current)
+  preview(current)
+end)
+
+@@ Blocks.GetSignEditor Blocks.SubmitSign
+local blocks = Services.Blocks
+local editor = blocks.GetSignEditor()
+if not editor then print("Open a sign editor first") return end
+print(editor.Position, editor.Side, editor.Lines[1])
+local apply = false
+if apply then print(blocks.SubmitSign(editor, {"Line one", "", "", ""})) end
+
+@@ ServerService.Ping
+local address = "" -- Use a Minecraft server you administer.
+if address == "" then print("Set a server address first") return end
+local reply = Services.ServerService.Ping(address)
+if reply.Success then print(reply.Ping, reply.Online, reply.Version) else warn(reply.Error) end
+
+@@ Inst:GetVisibleRows Inst.CanvasHeight
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local list = create("ScrollingFrame", gui)
+list.Size = UDim2.fromOffset(180, 90)
+list.CanvasHeight = 20 * 100
+waitTicks(2)
+local first, last = list:GetVisibleRows(20, 100, 1)
+print("Visible rows with one extra", first, last)
+gui:Destroy()
+
+@@ Blocks.GetBlockEntityChangedSignal
+-- Look at a chest, furnace or sign, then run this.
+local block = Services.Blocks.GetTarget()
+if not block then return end
+Services.Blocks.GetBlockEntityChangedSignal(block.Position):Connect(function(before, after)
+  print("Block data changed", before ~= nil, after ~= nil)
+end)
+
+@@ CameraService.ScreenRay RenderService.GetDisplayInfo
+-- A ray through the middle of the screen.
+local screen = Services.RenderService.GetDisplayInfo()
+local origin, direction = Services.CameraService.ScreenRay(screen.UiWidth / 2, screen.UiHeight / 2)
+if origin then print(origin, direction) end
+
+@@ CameraService.GetMatrices
+local camera = Services.CameraService.GetMatrices()
+if camera then print(camera.Position, #camera.ViewProjection) end
+
+@@ RunService.GetDroppedEventCount
+local missed = Services.RunService.GetDroppedEventCount()
+print(missed == 0 and "Queue healthy" or ("Missed " .. missed .. " events. Reduce listeners."))
+
+@@ NotificationService.Narrate
+if not Services.NotificationService.Narrate("Your items are ready") then print("The narrator is off") end
+
+@@ SoundService.PlayAt LocalEffect:Remove
+-- Loop a sound where you stand for two seconds. Only you hear it.
+if not Services.PlayerService.InGame() then return end
+local bell = Services.SoundService.PlayAt("minecraft:block.note_block.bell", Services.PlayerService.GetPosition(), 0.4, 1, true)
+wait(2)
+if bell then bell:Remove() end
+
+@@ RenderService.SpawnParticle
+-- A flame that rises above your head. Only you see it.
+if not Services.PlayerService.InGame() then return end
+local above = Services.PlayerService.GetPosition() + Vector3.new(0, 2.2, 0)
+local render = Services.RenderService
+render.SpawnParticle("minecraft:flame", above, Vector3.new(0, 0.05, 0))
+render.SpawnParticle("dust_color_transition", above, nil, {
+  Color = Color3.fromRGB(0, 200, 255), TargetColor = 0xFF8800, Scale = 1.5
+})
+render.SpawnParticle("block", above, nil, {Block = "minecraft:oak_planks"})
+
+@@ RenderService.GetTextLayout
+local layout = Services.RenderService.GetTextLayout("A long line that has to fit in a small window", 80)
+for i, line in ipairs(layout.Lines) do print(line, layout.Widths[i]) end
+
+@@ ScoreboardService.GetScoresChangedSignal
+local goal = Services.ScoreboardService.GetObjectives()[1]
+if not goal then return end
+Services.ScoreboardService.GetScoresChangedSignal(goal.Name):Connect(function(_, scores)
+  print("Scores changed", #scores)
+end)
+
+@@ WorldService.GetWeatherAt WorldService.GetPrecipitationChangedSignal
+if not Services.PlayerService.InGame() then return end
+local here = Services.PlayerService.GetPosition()
+local weather = Services.WorldService.GetWeatherAt(here)
+if weather then print(weather.Precipitation, weather.Rain) end
+Services.WorldService.GetPrecipitationChangedSignal(here):Connect(function(_, now)
+  if now then print("Weather here: " .. now.Precipitation) end
+end)
+
+@@ InventoryService.GetMenuState InventoryService.OnMenuStateChanged
+local inv = Services.InventoryService
+local menu = inv.GetMenuState()
+if menu then print(menu.MenuId, menu.StateId, #menu.Slots) end
+inv.OnMenuStateChanged:Connect(function(_, now)
+  if now then print("On cursor", now.Carried.Id, now.Carried.Count) end
+end)
+
+@@ EntityService.GetEntityIndex
+local offset, cows = 0, {}
+repeat
+  local rows, nextOffset = Services.EntityService.GetEntityIndex(offset, 128)
+  if not rows then return end
+  for _, row in ipairs(rows) do
+    if row.Type == "minecraft:cow" then cows[row.UUID] = row.Id end
+  end
+  offset = nextOffset
+  if offset then waitTicks(1) end
+until not offset
+local uuid, id = next(cows)
+if uuid then print("Loaded cow", uuid, id) end
+
+@@ WorldService.GetLoadedChunks
+local chunks, nextOffset = Services.WorldService.GetLoadedChunks(0, 64)
+for _, chunk in ipairs(chunks or {}) do print(chunk.ChunkX, chunk.ChunkZ) end
+if nextOffset then print("Next page starts at", nextOffset) end
+
+@@ WorldService.GetSimulationDistance WorldService.OnSimulationDistanceChanged
+local world = Services.WorldService
+print("Simulation distance", world.GetSimulationDistance())
+world.OnSimulationDistanceChanged:Connect(function(before, after)
+  print("Chunks", before, after)
+end)
+
+@@ ItemService.GetUseState ItemService.OnUseStateChanged
+local items = Services.ItemService
+local use = items.GetUseState()
+if use then print(use.Hand or "idle", use.RemainingTicks) end
+items.OnUseStateChanged:Connect(function(_, now)
+  if now and now.Hand then print(now.CooldownGroup, now.RemainingTicks) end
+end)
+
+@@ Players.GetOnlinePlayers Players.OnRosterChanged
+local players = Services.Players
+local function show()
+  for _, p in ipairs(players.GetOnlinePlayers(0, 64) or {}) do print(p.Name, p.Listed, p.Ping) end
+end
+show()
+players.OnRosterChanged:Connect(show)
+
+@@ CraftingService.GetRecipeBook CraftingService.GetRecipeDetails
+local book = Services.CraftingService
+local page = book.GetRecipeBook(0, 32)
+if not page or not page[1] then return end
+local recipe = book.GetRecipeDetails(page[1].Id)
+if not recipe then return end
+print(recipe.Name, recipe.Station)
+for _, choices in ipairs(recipe.Ingredients or {}) do print(table.concat(choices, " or ")) end
+
+@@ CraftingService.GetRecipeBookState CraftingService.OnRecipeBookChanged
+local book = Services.CraftingService
+local state = book.GetRecipeBookState()
+if state then print(state.Count, state.Settings.CRAFTING.Open) end
+book.OnRecipeBookChanged:Connect(function(_, now)
+  if now then print("Known displays", now.Count) end
+end)
+
+@@ PlayerService.GetAdvancements PlayerService.GetAdvancement PlayerService.GetAdvancementChangedSignal
+local player = Services.PlayerService
+local page = player.GetAdvancements()
+if not page or not page[1] then return end
+local id = page[1].Id
+local function show()
+  local data = player.GetAdvancement(id)
+  if not data then return end
+  for name, state in pairs(data.Criteria) do print(name, state.Done, state.ObtainedAt) end
+end
+show()
+player.GetAdvancementChangedSignal(id):Connect(show)
+
+@@ ItemService.GetMapData ItemService.GetMapChangedSignal
+local items = Services.ItemService
+local function sample()
+  local map = items.GetMapData()
+  if not map then return end
+  local center = map.Colors[1 + 64 + 64 * 128]
+  print("Center ARGB", map.Palette[center + 1], "Markers", #map.Decorations)
+end
+sample()
+items.GetMapChangedSignal():Connect(sample)
+
+@@ ChatService.GetCommandSuggestions ChatService.OnCommandSuggestionsChanged
+local chat = Services.ChatService
+chat.OnCommandSuggestionsChanged:Connect(function()
+  local popup = chat.GetCommandSuggestions()
+  if not popup then return end
+  local choice = popup.Items[popup.Selected - popup.First + 1]
+  if choice then print(choice.Text, choice.Start, choice.End) end
+end)
+
+@@ WaypointService.GetLegacy
+local points = Services.WaypointService
+for _, old in ipairs(points.GetLegacy()) do
+  print("Shared point", old.Name, old.Position)
+  -- After checking which save it belongs to, use points.Add(old.Name, old.Position).
+end
+
+@@ InventoryService.SetCrafterSlot
+local inventory = Services.InventoryService
+local station = inventory.GetStation()
+if station and station.Type == "Crafter" and station.Grid[1].Empty then
+  -- Enable the first slot if disabled, or disable it if enabled.
+  print(inventory.SetCrafterSlot(station, 1, station.Disabled[1]))
+end
+
+@@ InventoryService.GetBundle InventoryService.SelectBundleItem
+local inventory = Services.InventoryService
+local slot = inventory.GetContainerSlot(1) -- first hotbar slot in this menu
+if not slot then return end
+local bundle = inventory.GetBundle(slot)
+if bundle and bundle.SelectableCount > 0 then
+  print(bundle.Items[1].Id, inventory.SelectBundleItem(bundle, 1))
+end
+
+@@ CraftingService.SetRecipeBookSettings
+local book = Services.CraftingService
+local state = book.GetRecipeBookState()
+if state then
+  local crafting = state.Settings.CRAFTING
+  print(book.SetRecipeBookSettings(state, "CRAFTING", crafting.Open, not crafting.Filtering))
+end
+
+@@ CraftingService.GetRecipeGrid
+local book = Services.CraftingService
+for _, entry in ipairs(book.GetRecipeBook(0, 16) or {}) do
+  local grid = book.GetRecipeGrid(entry.Id)
+  if grid and grid.Shaped then
+    print(entry.Name, grid.Width, grid.Height)
+    for _, cell in ipairs(grid.Slots) do
+      print(cell.Row, cell.Column, cell.Empty and "-" or table.concat(cell.Choices, " or "))
+    end
+    break
+  end
+end
+
+@@ Blocks.PickBlock
+-- Look at a block in Creative before executing.
+local blocks = Services.Blocks
+local target = blocks.GetTargetBlock()
+if target then print(blocks.PickBlock(target)) end
+
+@@ EntityService.PickEntity
+-- Look at an entity in Creative before executing.
+local entities = Services.EntityService
+local target = entities.GetTarget()
+if target then print(entities.PickEntity(target, false)) end
+
+@@ EntityService.GetEquipmentIndex
+local offset = 0
+repeat
+  local rows, nextOffset = Services.EntityService.GetEquipmentIndex(offset, 32)
+  if not rows then return end
+  for _, row in ipairs(rows) do
+    local helmet = row.Equipment.head
+    if helmet then print(row.UUID, helmet.Id) end
+  end
+  offset = nextOffset
+  if offset then waitTicks(1) end
+until not offset
+
+@@ ItemService.GetActiveCooldowns
+local groups = Services.ItemService.GetActiveCooldowns()
+for _, group in ipairs(groups or {}) do
+  print(group.CooldownGroup, group.RemainingTicks, group.Fraction)
+end
+
+@@ WorldService.GetHeights
+local pos = Services.PlayerService.GetBlockPosition()
+if not pos then return end
+local area = Services.WorldService.GetHeights(pos.X - 1, pos.Z - 1, 3, 3)
+for _, column in ipairs(area or {}) do
+  if column.Loaded then print(column.X, column.Z, column.SurfaceY) end
+end
+
+@@ WorldService.GetTickRate WorldService.OnTickRateChanged
+local world = Services.WorldService
+print("Configured tick rate", world.GetTickRate())
+world.OnTickRateChanged:Connect(function(before, after)
+  print("Tick rate changed", before, after)
+end)
+
+@@ RunService.GetScriptProfile
+-- Use Shift+F5 to collect callback timings.
+local profile = Services.RunService.GetScriptProfile()
+print(profile.Name, profile.Status, profile.MemoryKiB, profile.EventsDropped)
+for _, row in ipairs(profile.Callbacks) do
+  print(row.Callback, row.Resumes, row.TotalMs, row.MaxMs)
+end
+
+@@ SoundService.PlayOn SoundService.OnEnded LocalEffect.Handle
+local sounds = Services.SoundService
+local sound, why = sounds.PlayOn("entity.player.levelup", Services.Players.LocalPlayer, 0.5)
+if not sound then warn(why) return end
+local connection
+connection = sounds.OnEnded:Connect(function(handle, reason)
+  if handle == sound.Handle then
+    print("Playback ended", reason)
+    connection:Disconnect()
+  end
+end)
+
+@@ ChatService.GetCommandChildren
+local nodes, cursor = Services.ChatService.GetCommandChildren("help", 0, 32)
+for _, node in ipairs(nodes or {}) do
+  print(node.Name, node.Kind, node.ArgumentType, node.Children)
+end
+
+@@ ChatService.RequestCommandSuggestions
+-- This can send the input to the server for completion. It does not execute the command.
+local result, reason = Services.ChatService.RequestCommandSuggestions("/he", 40)
+if result then
+  for _, suggestion in ipairs(result.Items) do print(suggestion.Text) end
+else
+  print(reason)
+end
+
+@@ ChatService.OnMessageDeleted
+Services.ChatService.OnMessageDeleted:Connect(function(message)
+  print("Removed signed line", message.AddedTick, message.Id)
+end)
+
+@@ PlayerService.OnAdvancementsChanged
+Services.PlayerService.OnAdvancementsChanged:Connect(function(changes)
+  for _, id in ipairs(changes.Updated) do
+    local entry = Services.PlayerService.GetAdvancement(id)
+    if entry then print(id, entry.Progress) end
+  end
+end)
+
+@@ CraftingService.OnRecipesChanged
+Services.CraftingService.OnRecipesChanged:Connect(function(changes)
+  print("Recipes added", #changes.Added, "removed", #changes.Removed)
+  if changes.Truncated then print("Read the recipe book again") end
+end)
+
+@@ WorldService.GetRegistries
+local ids, cursor = Services.WorldService.GetRegistries(0, 32)
+for _, id in ipairs(ids or {}) do print(id) end
+
+@@ WorldService.GetRegistryEntries
+local biomes, cursor = Services.WorldService.GetRegistryEntries("minecraft:worldgen/biome", 0, 64)
+for _, biome in ipairs(biomes or {}) do print(biome) end
+
+@@ WorldService.GetRegistryTags
+local tags = Services.WorldService.GetRegistryTags("minecraft:item", 0, 16)
+for _, tag in ipairs(tags or {}) do print("#" .. tag) end
+
+@@ WorldService.GetRegistryTagMembers
+local logs = Services.WorldService.GetRegistryTagMembers("minecraft:block", "#minecraft:logs")
+for _, id in ipairs(logs or {}) do print(id) end
+
+@@ GameService.GetDisconnectReason
+local reason = Services.GameService.GetDisconnectReason()
+if reason then print(reason) end
+Services.ServerService.ConnectionChanged:Connect(function(info)
+  if info.Kind == "Disconnected" then print(info.Reason) end
+end)
+
+@@ Inst.Tooltip Inst.TabIndex Inst.SelectionStart Inst.CursorPosition
+local create = Services.InstanceService.Create
+local root = create("LocalGui")
+local panel = create("Frame", root)
+panel.Size = UDim2.fromOffset(240, 108)
+panel.Position = UDim2.fromOffset(20, 20)
+panel.Draggable = true
+panel.RememberPosition = "rename-panel"
+local box = create("TextBox", panel)
+box.Size = UDim2.fromOffset(216, 26)
+box.Position = UDim2.fromOffset(12, 28)
+box.Text = "Blue hat"
+box.ClearTextOnFocus = false
+box.Tooltip = "Select the color word"
+box.TabIndex = 1
+local button = create("TextButton", panel)
+button.Size = box.Size
+button.Position = UDim2.fromOffset(12, 64)
+button.Text = "Select color"
+button.TabIndex = 2
+button.Activated:Connect(function()
+  box:CaptureFocus()
+  box:SelectText(1, 5)
+  local _, _, text = box:GetSelection()
+  print(box.SelectionStart, box.CursorPosition, text)
+end)
+Services.CursorService.Unlock()
+
+@@ Inst:IsFocused Inst:GetSelection Inst:SelectText
+local gui = Services.InstanceService.Create("LocalGui")
+local box = Services.InstanceService.Create("TextBox", gui)
+box.Text = "Blue hat"
+box.ClearTextOnFocus = false
+box:CaptureFocus()
+box:SelectText(1, 5)
+local anchor, cursor, selected = box:GetSelection()
+print(box:IsFocused(), anchor, cursor, selected) -- true, 1, 5, Blue
+gui:Destroy()
+
+@@ EntityService.GetAttributeIndex
+local rows, cursor = Services.EntityService.GetAttributeIndex(0, 16)
+for _, row in ipairs(rows or {}) do
+  local health = row.Attributes["minecraft:max_health"]
+  if health then print(row.UUID, health.Base, health.Value) end
+end
+
+@@ EntityService.GetEffectIndex
+local rows = Services.EntityService.GetEffectIndex(0, 16)
+for _, row in ipairs(rows or {}) do
+  for _, effect in ipairs(row.Effects) do print(row.Id, effect.Id, effect.Level) end
+end
+
+@@ WorldService.GetRespawnPoint WorldService.OnRespawnPointChanged
+local world = Services.WorldService
+local point = world.GetRespawnPoint()
+if point then print(point.Dimension, point.Position) end
+world.OnRespawnPointChanged:Connect(function(before, after)
+  if after then print("World spawn changed", after.Position) end
+end)
+
+@@ WorldService.GetTickState WorldService.OnTickStateChanged
+local world = Services.WorldService
+local state = world.GetTickState()
+if state then print(state.Frozen, state.StepsRemaining) end
+world.OnTickStateChanged:Connect(function(before, after)
+  if after then print(after.TickRate, after.Frozen, after.RunsNormally) end
+end)
+
+@@ EntityService.GetLastDamageSource
+if Services.RunService.IsInGame() then
+  local source = Services.EntityService.GetLastDamageSource(Services.Players.LocalPlayer, 40)
+  if source then print(source.DamageType, source.CauseId, source.DirectId) end
+end
+
+@@ EntityService.OnHurtPacket
+Services.EntityService.OnHurtPacket:Connect(function(event)
+  print("Victim", event.EntityId, "Attacker", event.CauseId, "Direct", event.DirectId)
+end)
+
+@@ EntityService.OnItemPickup
+Services.EntityService.OnItemPickup:Connect(function(event)
+  print("Collector", event.CollectorId, "Picked up entity", event.ItemEntityId, event.Count)
+end)
+
+@@ Blocks.OnBlockUpdates
+Services.Blocks.OnBlockUpdates:Connect(function(batch)
+  print(batch.Tick, #batch.Positions, batch.Truncated)
+  local block = Services.Blocks.GetBlock(batch.Positions[1])
+  if block then print("Current client block", block.Id) end
+end)
+
+@@ WorldService.LevelChanged
+Services.WorldService.LevelChanged:Once(function(level) print("Entered", level.Dimension) end)
+
+@@ WorldService.ChunkChanged
+Services.WorldService.ChunkChanged:Once(function(chunk) print(chunk.ChunkX, chunk.ChunkZ, chunk.Loaded) end)
+
+@@ EntityService.EntityChanged
+Services.EntityService.EntityChanged:Once(function(entity) print(entity.UUID, entity.Type, entity.Loaded) end)
+
+@@ Blocks.BlockEntityChanged
+Services.Blocks.BlockEntityChanged:Once(function(block) print(block.Type, block.X, block.Y, block.Z, block.Loaded) end)
+
+@@ SoundService.OnSound
+Services.SoundService.OnSound:Once(function(sound) print(sound.Id, sound.Volume, sound.Distance) end)
+
+@@ RunService.HudFrames
+Services.RunService.HudFrames:Once(function(count, partial) print("HUD frames", count, partial) end)
+
+@@ RenderService.OnParticles
+Services.RenderService.OnParticles:Once(function(batch, skipped) print("Spawns", #batch, "Skipped", skipped) end)
+
+@@ RenderService.OnDisplayChanged
+Services.RenderService.OnDisplayChanged:Once(function(before, after) print("Width", before.Width, after.Width) end)
+
+@@ RunService.OnFrame
+-- Measure one rendered frame, even when the HUD is hidden.
+Services.RunService.OnFrame:Once(function(dt)
+  print("Frame time (ms)", dt * 1000)
+end)
+
+@@ RunService.ResourcesReloaded
+-- Execute, then reload the resource packs.
+Services.RunService.ResourcesReloaded:Connect(function(generation)
+  print("Resources ready", generation)
+end)
+
+@@ Model:GetAnimationProgress Model:GetAnimationEndedSignal
+-- Put an animated hat.glb in scripts/workspace. Play its first clip once.
+local ok, model = pcall(Services.ModelService.LoadAsync, "hat.glb")
+if not ok then warn(tostring(model)) return end
+local clips = model:GetAnimations()
+if #clips == 0 then print("Static model") model:Unload() return end
+if Services.RunService.IsInGame() then
+  model:AttachTo(Services.Players.LocalPlayer, Enum.BodyPart.Head, {})
+end
+model:GetAnimationEndedSignal():Once(function(name)
+  local state = model:GetAnimationProgress()
+  if state then print(name, state.Time, state.Progress) end
+  model:Unload()
+end)
+model:PlayAnimation(clips[1].Name, false)
+
+@@ EntityService.GetAttributeModifierIndex
+local rows, cursor = Services.EntityService.GetAttributeModifierIndex(0, 16)
+for _, entity in ipairs(rows or {}) do
+  for _, modifier in ipairs(entity.Modifiers) do
+    print(entity.UUID, modifier.Attribute, modifier.Id, modifier.Amount, modifier.Operation)
+  end
+end
+if cursor ~= nil then print("Next offset", cursor) end
+
+@@ WorldService.GetChunkSections
+local pos = Services.PlayerService.GetBlockPosition()
+if not pos then return end
+local sections, reason = Services.WorldService.GetChunkSections(math.floor(pos.X / 16), math.floor(pos.Z / 16))
+if not sections then print(reason) return end
+for _, section in ipairs(sections) do
+  print(section.MinY, section.MaxY, section.HasFluid, table.concat(section.Biomes, ", "))
+end
+
+@@ WorldService.GetEntityCollisions
+local pos = Services.PlayerService.GetPosition()
+if not pos then return end
+local boxes, reason = Services.WorldService.GetEntityCollisions(pos - Vector3.new(2, 0, 2), pos + Vector3.new(2, 2, 2))
+if not boxes then print(reason) return end
+print("Solid entities near you", #boxes)
+for _, box in ipairs(boxes) do print(box.Id, box.Type, box.Min, box.Max) end
+
+@@ Inst.RememberPosition
+local create = Services.InstanceService.Create
+local panel = create("Frame", create("LocalGui"))
+panel.Position = UDim2.fromOffset(10, 10)
+panel.Size = UDim2.fromOffset(130, 42)
+panel.Draggable = true
+panel.RememberPosition = "notes"
+panel.Tooltip = "Drag to move. Execute again to restore the position."
+
+@@ ActionService.Try ActionService.GetActionStatus
+-- Use a block you can interact with in your own world. Keep an existing capture running.
+local action, packets = Services.ActionService, Services.PacketService
+local block = Services.Blocks.GetTargetBlock()
+if not block then return end
+local started = not packets.GetCaptureInfo().Recording
+if started then packets.StartCapture() end
+local result = action.Try("BlockInteract", block)
+if result.Sequence then waitTicks(10) end
+local status, reason = action.GetActionStatus(result)
+if started then packets.StopCapture() end
+print(status, reason, result.Error or "")
+-- Confirmed means the server processed the sequence. Check the actual block or menu separately.
+
+@@ Packet:Cancel PacketHook:Unhook
+-- Stop your hits for ten seconds. The mob takes no damage. Test in singleplayer.
+local hook = hookfunction(Enum.Packet.Attack, function(packet)
+  packet:Cancel()
+end)
+wait(10)
+hook:Unhook()
+
+@@ Packet:Delay
+-- Swing at empty air. Only the punch waits. A separate attack would still go out now.
+hookfunction(Enum.Packet.Punch, function(packet)
+  packet:Delay(0.5)
+  print("Swing held for half a second")
+end)
+
+@@ Packet:Hold Packet:Send
+-- Singleplayer. Swing at empty air. Send releases the swing, Cancel discards it.
+-- An attack is a separate packet. A released punch resets the server attack cooldown.
+local create = Services.InstanceService.Create
+local gui = create("LocalGui")
+local held
+local function button(text, x, release)
+  local b = create("TextButton", gui)
+  b.Text = text
+  b.Size = UDim2.fromOffset(84, 26)
+  b.Position = UDim2.fromOffset(x, 16)
+  b.MouseButton1Click:Connect(function()
+    if not held then return end
+    local p = held
+    held = nil
+    if release then print("Sent", p:Send()) else p:Cancel() print("Discarded") end
+    Services.CursorService.Lock()
+  end)
+end
+button("Send", 12, true)
+button("Cancel", 102, false)
+hookfunction(Enum.Packet.Punch, function(p)
+  if held then p:Cancel() return end
+  held = p:Hold()
+  Services.RunService.Delay(0.05, function()
+    if held then Services.CursorService.Unlock() end
+  end)
+end)
+
+@@ Packet:Get Packet.Name Packet.Direction Packet.Class Packet.Id
+-- Print your health when the server changes it.
+hookfunction(Enum.Packet.Set_Health, function(packet)
+  print(packet.Name, packet.Direction, packet:Get("health"))
+end)
+
+@@ Packet:Set
+-- In a test world stand still and turn. Round the yaw sent to the server to 15 degrees.
+-- Your view stays smooth. Clear removes the hook.
+hookfunction(Enum.Packet.Move_Player_Rot, function(packet)
+  local yaw = packet:Get("yRot")
+  local rounded = math.floor(yaw / 15 + 0.5) * 15
+  packet:Set("yRot", rounded)
+  print("Sent yaw", rounded)
+end)
+
+@@ Packet.Fields Packet:ToString
+-- Show everything inside the next slot click.
+local hook
+hook = hookfunction(Enum.Packet.Container_Click, function(packet)
+  print(packet:ToString())
+  for name, value in pairs(packet.Fields) do print(name, value) end
+  hook:Unhook()
+end)
+
+@@ Packet:IsCancelled
+hookfunction(Enum.Packet.Punch, function(packet)
+  packet:Cancel()
+  print("stopped", packet:IsCancelled())
+end)
+
+@@ PacketHook:SetEnabled PacketHook.Enabled PacketHook.Count PacketHook.Cancelled PacketHook.Filter PacketHook.Direction PacketHook.Id
+-- Press G to pause and resume the hook.
+local hook = hookfunction(Enum.Packet.Attack, function(packet) packet:Cancel() end)
+Services.BindService.CreateBind({ bind = Enum.KeyCode.G, bindstart = function()
+  hook:SetEnabled(not hook.Enabled)
+  print("Stopping hits:", hook.Enabled, "stopped so far:", hook.Cancelled)
+end })
+
+@@ PacketService.Send PacketService.InventoryPackets PacketService.InventoryPackets.SetHeldSlot
+-- Select hotbar slot 3 with a packet.
+local packets = Services.PacketService
+packets.Send(packets.InventoryPackets.SetHeldSlot, 3)
+Services.ItemService.SelectSlot(3) -- also update the local hotbar
+
+@@ PacketService.ActionPackets PacketService.MovementPackets
+-- A rotation updates server yaw. Your camera stays put. Keep the ground flag.
+local packets = Services.PacketService
+if Services.RunService.IsInGame() then
+  packets.Send(packets.MovementPackets.Rotation, 90, 0, Services.PlayerService.IsOnGround())
+  print("Requested yaw 90")
+end
+
+@@ PacketService.Create PacketService.Resend PacketRecord.Id PacketRecord.Name PacketRecord.Class PacketRecord.Direction PacketRecord.Time PacketRecord.Blocked PacketRecord.Modified
+-- Build any packet from its fields, then send it. Slots start at 0 here. Test in a private world.
+local packets = Services.PacketService
+local packet = packets.Create("set_carried_item", { slot = 0 }, "out")
+print(packet.Name, packet.Direction)
+packets.Resend(packet)
+Services.ItemService.SelectSlot(1) -- raw slot 0 is hotbar slot 1
+
+@@ PacketService.GetFieldTypes
+-- Which fields does this packet have?
+for name, kind in pairs(Services.PacketService.GetFieldTypes("player_action", "out")) do
+  print(name, kind)
+end
+
+@@ PacketService.PacketSent PacketService.PacketReceived PacketInfo.Name PacketInfo.Direction PacketInfo.Blocked PacketInfo.Modified PacketInfo.Id
+-- Only watch. To change or stop a packet use hookfunction.
+local count = 0
+local connection = Services.PacketService.PacketSent:Connect(function(packet) count = count + 1 end)
+wait(2)
+connection:Disconnect()
+print("Sent in two seconds:", count)
+
+@@ Global.hookfunction
+-- Stop your hits. Clear removes the hook. Test in singleplayer.
+hookfunction(Enum.Packet.Attack, function(packet)
+  packet:Cancel()
+end)
+
+@@ Global.hookmetamethod Global.getnamecallmethod
+-- Print each method called on a block.
+local block = Services.Blocks.GetTargetBlock()
+if not block then return end
+local old
+old = hookmetamethod(block, "__namecall", function(self, ...)
+  print("called", getnamecallmethod())
+  return old(self, ...)
+end)
+block:Highlight()
+wait(3)
+block:Unhighlight()

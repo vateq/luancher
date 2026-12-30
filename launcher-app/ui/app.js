@@ -18,7 +18,7 @@ let script = { name: null, dirty: false };
 let bridgeUp = false;
 let activeTab = 'overview';
 const logLines = [];
-const MAX_LOG = 5000;
+const MAX_LOG = 100000;
 
 // ---------------------------------------------------------------- helpers
 function toast(message, isError = false, action = null) {
@@ -27,15 +27,29 @@ function toast(message, isError = false, action = null) {
   t.className = 'toast' + (isError ? ' error' : '') + (action ? ' with-action' : '');
   if (action) {
     const b = el('button', 'toast-action', action.label);
-    b.onclick = () => { t.hidden = true; action.run(); };
+    b.onclick = async () => {
+      t.hidden = true;
+      try { await action.run(); } catch (e) { toast(errText(e), true); }
+    };
     t.appendChild(b);
   }
   t.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { t.hidden = true; }, action ? 12000 : isError ? 6000 : 2800);
+  t.onfocusout = null;
+  toast.timer = setTimeout(() => {
+    if (t.contains(document.activeElement)) t.onfocusout = () => { t.hidden = true; };
+    else t.hidden = true;
+  }, action ? 12000 : isError ? 6000 : 2800);
 }
 
-const errText = err => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const errText = err => {
+  const text = String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  const detail = /^((?:Java \d+\+|HTTP \d+) · )(.+)$/.exec(text);
+  if (detail) return detail[1] + T(detail[2]);
+  if (/^(?:ENOSPC|EDQUOT)\b/.test(text)) return 'Disk full. Free up space and try again.';
+  if (/^(?:EROFS|EBUSY|EPERM|EACCES)\b/.test(text)) return 'Cannot write the file. Close the game and check folder permissions.';
+  return text;
+};
 async function call(fn, ...args) {
   try { return await fn(...args); } catch (err) { toast(errText(err), true); throw err; }
 }
@@ -47,11 +61,14 @@ async function call(fn, ...args) {
 function dialog({ title, text = '', fields, ok = 'OK', validate, content = null, wide = false }) {
   return new Promise(resolve => {
     const modal = $('modal');
+    if (!modal.hidden) { resolve(null); return; }
+    const previous = document.activeElement;
     $('modalForm').classList.toggle('preview', wide);
     $('modalTitle').textContent = title;
     $('modalText').textContent = text;
     $('modalText').hidden = !text;
     $('modalOk').textContent = ok;
+    $('modalOk').disabled = false;
     $('modalError').textContent = '';
     const box = $('modalFields');
     box.innerHTML = '';
@@ -67,10 +84,12 @@ function dialog({ title, text = '', fields, ok = 'OK', validate, content = null,
       } else {
         input = el('input');
         input.autocomplete = 'off';
+        if (f.maxLength) input.maxLength = f.maxLength;
         input.value = f.value || '';
         if (f.placeholder) input.placeholder = f.placeholder;
       }
       inputs[f.name] = input;
+      if (!f.label) input.setAttribute('aria-labelledby', 'modalTitle');
       label.appendChild(input);
       if (f.note) {
         const note = el('div', 'field-note');
@@ -82,15 +101,30 @@ function dialog({ title, text = '', fields, ok = 'OK', validate, content = null,
     }
     if (content) box.appendChild(content);
     modal.hidden = false;
-    const first = box.querySelector('input,select');
-    setTimeout(() => { first && first.focus(); first && first.select && first.select(); }, 30);
-    const close = result => { modal.hidden = true; $('modalForm').onsubmit = null; $('modalCancel').onclick = null; resolve(result); };
+    const first = box.querySelector('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)');
+    (first || $('modalCancel')).focus();
+    if (first?.matches('input[type=text],input:not([type])')) first.select();
+    let closed = false, validating = false;
+    const close = result => {
+      closed = true;
+      modal.hidden = true;
+      $('modalOk').disabled = false;
+      $('modalForm').onsubmit = $('modalCancel').onclick = null;
+      if (previous?.isConnected && !previous.closest('[hidden]')) previous.focus();
+      resolve(result);
+    };
     $('modalForm').onsubmit = async e => {
       e.preventDefault();
+      if (validating || closed || $('modalOk').disabled) return;
       const values = {};
       for (const [k, v] of Object.entries(inputs)) values[k] = v.value.trim();
-      const error = validate ? await validate(values) : null;
-      if (error) { $('modalError').textContent = error; return; }
+      validating = true;
+      let error;
+      try { error = validate ? await validate(values) : null; }
+      catch (err) { error = errText(err); }
+      finally { validating = false; }
+      if (closed) return;
+      if (error) { $('modalError').textContent = error; first?.focus(); return; }
       close(values);
     };
     $('modalCancel').onclick = () => close(null);
@@ -101,6 +135,21 @@ async function prompt(opts) {
   return r ? r.v : null;
 }
 function confirmBox(title, text, ok = 'OK') { return dialog({ title, text, fields: [], ok }).then(Boolean); }
+
+function modalKey(e, modal, cancel) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    cancel();
+  } else if (e.key === 'Tab') {
+    const items = [...modal.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')]
+      .filter(node => node.tabIndex >= 0 && !node.matches(':disabled, input[type=hidden]') && !node.closest('[hidden], [inert]'));
+    const index = items.indexOf(document.activeElement);
+    if (index < 0 || index === (e.shiftKey ? 0 : items.length - 1)) {
+      e.preventDefault();
+      items.at(e.shiftKey ? -1 : 0)?.focus();
+    }
+  }
+}
 
 const fmtGb = mb => (mb / 1024).toFixed(mb % 1024 ? 1 : 0) + ' GB';
 const fmtNum = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
@@ -113,12 +162,9 @@ function versionColors(v) {
 }
 
 // ---------------------------------------------------------------- rendering
-function render() {
-  current = state.instances.find(i => i.id === state.selected) || state.instances[0];
-  $('appVersion').textContent = 'v' + state.version;
-  document.querySelectorAll('.lua-ver').forEach(s => { s.textContent = state.luaVersion; });
-
+function renderInstanceList() {
   const list = $('instanceList');
+  const focused = list.contains(document.activeElement) && document.activeElement.dataset.id;
   list.innerHTML = '';
   $('instanceCount').textContent = state.instances.length;
   for (const inst of state.instances) {
@@ -136,20 +182,63 @@ function render() {
     meta.appendChild(sub);
     li.append(ic, meta);
     if ((state.games || []).some(g => g.instanceId === inst.id)) { const d = el('span', 'inst-running'); d.title = 'Running'; li.appendChild(d); }
-    li.onclick = async () => {
-      if (inst.id === current.id) return;
-      if (script.dirty && !(await confirmBox('Unsaved changes', `Discard the changes in ${script.name}?`, 'Discard'))) return;
-      script.dirty = false;
-      state = await call(api.selectInstance, inst.id);
-      closeEditor();
-      render();
-      refreshTab();
-    };
+    li.dataset.id = inst.id;
+    li.setAttribute('role', 'button');
+    li.setAttribute('aria-current', String(inst.id === current.id));
+    li.title = inst.name;
+    li.tabIndex = 0;
+    li.onclick = () => selectInstance(inst.id).catch(() => {}); // call reports the error
     list.appendChild(li);
+    if (focused && focused === inst.id) li.focus({ preventScroll: true });
   }
+}
+let instanceRequest = 0, selectingInstance = false;
+async function selectInstance(id) {
+  if (id === current.id && !selectingInstance) return;
+  const owner = script, revision = owner.revision, origin = current.id;
+  if (id !== origin &&
+      script.dirty && !(await confirmBox('Unsaved changes', `Discard the changes in ${script.name}?`, 'Discard'))) return;
+  if (current.id !== origin || owner !== script || revision !== script.revision) return;
+  const serial = ++instanceRequest;
+  selectingInstance = true;
+  try {
+    const next = await call(api.selectInstance, id);
+    if (serial !== instanceRequest || current.id !== origin || id === origin || next.selected !== id) return;
+    if (script.dirty && (owner !== script || revision !== script.revision)) {
+      const discard = await confirmBox('Unsaved changes', `Discard the changes in ${script.name}?`, 'Discard');
+      if (serial !== instanceRequest || current.id !== origin) return;
+      if (!discard) { await call(api.selectInstance, origin); return; }
+    }
+    state = next;
+    closeEditor();
+    render();
+    refreshTab();
+  } finally {
+    if (serial === instanceRequest) selectingInstance = false;
+  }
+}
+
+function render(keepForm = false) {
+  const previous = current?.id;
+  current = state.instances.find(i => i.id === state.selected) || state.instances[0];
+  if (previous !== current.id) {
+    bridgeUp = false;
+    if (debugState) showDebugState(null);
+    scriptFiles = [];
+    debugToastId = 0;
+    $('bridgePill').hidden = $('gameTarget').hidden = true;
+    updateEditorButtons();
+    pollBridge();
+  }
+  $('appVersion').textContent = 'v' + state.version;
+  document.querySelectorAll('.lua-ver').forEach(s => { s.textContent = state.luaVersion; });
+
+  renderInstanceList();
 
   const name = state.account.name;
-  $('accountName').textContent = name || 'Set your name';
+  $('accountName').toggleAttribute('data-verbatim', !!name);
+  $('accountName').textContent = name || 'Add account';
+  $('accountType').parentElement.hidden = !name;
   $('accountType').textContent = state.account.type === 'msa' ? 'Microsoft account' : 'Offline account';
   $('accountCard').classList.toggle('online', state.account.type === 'msa');
   const av = $('avatar');
@@ -168,28 +257,47 @@ function render() {
     ? 'Minecraft with Lua 5.1.5 scripts, Modrinth mods and addons'
     : `Lua scripts need Minecraft ${state.luaVersion}. Mods from Modrinth still work here.`;
   $('luaNotice').hidden = current.luaSupported;
+  $('luaKeys').hidden = !current.luaSupported;
+  $('overviewFolders').classList.toggle('no-lua', !current.luaSupported);
 
   $('ovVersion').textContent = current.mcVersion;
   $('ovLoader').textContent = current.loader === 'fabric' ? `Fabric ${current.loaderVersion || '(latest stable)'}` : 'Vanilla';
   $('ovMemory').textContent = fmtGb(current.memoryMb);
 
   renderPlay();
-  fillSettings();
+  updateScriptGuide();
+  if (!keepForm || previous !== current.id) fillSettings();
   updatePrompt();
 }
 
 function gamesHere() { return (state.games || []).filter(g => g.instanceId === current.id); }
+const launchFailures = new Map();
+function renderLaunchState() {
+  const failure = launchFailures.get(current.id);
+  const account = state.accounts.find(a => a.id === failure?.accountId);
+  $('launchFailure').hidden = !failure || !account;
+  $('firstAccount').hidden = !!state.account?.name;
+  $('firstInstall').hidden = !!current.installed;
+  $('firstLaunch').hidden = state.busy || !$('launchFailure').hidden || ($('firstAccount').hidden && $('firstInstall').hidden);
+  if (!failure || !account) return;
+  $('failureInstance').textContent = current.name + ' · ' + account.name;
+  $('failureText').textContent = failure.message;
+  $('launchRetry').disabled = state.busy || state.games.some(g => g.accountId === account.id);
+}
 function renderPlay() {
+  renderLaunchState();
   const btn = $('playBtn');
   const active = state.account || {};
   const mine = (state.games || []).find(g => g.accountId === active.id && g.instanceId === current.id);
   btn.classList.toggle('running', Boolean(mine));
   btn.classList.toggle('busy', state.busy);
   const elsewhere = (state.games || []).find(g => g.accountId === active.id && g.instanceId !== current.id);
-  $('playLabel').textContent = state.busy ? 'INSTALLING…' : mine ? 'CLOSE GAME' : elsewhere ? 'PLAYING ELSEWHERE' : current.installed ? 'PLAY' : 'INSTALL & PLAY';
+  $('playLabel').textContent = state.busy ? 'INSTALLING…' : !active.name ? 'Add account' :
+    mine ? 'CLOSE GAME' : elsewhere ? 'PLAYING ELSEWHERE' : current.installed ? 'PLAY' : 'INSTALL & PLAY';
   btn.querySelector('use').setAttribute('href', mine ? '#i-stop' : '#i-play');
   btn.disabled = state.busy || Boolean(elsewhere);
   $('playMoreBtn').disabled = state.busy;
+  $('playMoreBtn').hidden = state.accounts.length < 2;
   $('progress').hidden = !state.busy;
   const box = $('gamesList');
   box.innerHTML = '';
@@ -200,40 +308,82 @@ function renderPlay() {
     chip.appendChild(el('span', null, g.name + (g.instanceId !== current.id && inst ? ' · ' + inst.name : '')));
     const x = el('button');
     x.title = 'Close this game';
+    x.setAttribute('aria-label', T(x.title) + ' · ' + g.name);
     x.appendChild(icon('close'));
-    x.onclick = () => api.stop(g.runId);
+    x.onclick = async () => {
+      try { await api.stop(g.runId); } catch (e) { toast(errText(e), true); }
+    };
     chip.appendChild(x);
     box.appendChild(chip);
   }
 }
 
 function fillSettings() {
-  const f = $('settingsForm');
+  const f = $('settingsForm').elements;
   f.name.value = current.name;
+  f.memoryMb.step = current.memoryMb % 512 ? '1' : '512';
   f.memoryMb.value = current.memoryMb;
   f.width.value = current.width;
   f.height.value = current.height;
   f.jvmArgs.value = current.jvmArgs || '';
   f.javaPath.value = current.javaPath || '';
   $('memoryValue').textContent = fmtGb(current.memoryMb);
+  if (activeTab === 'settings') window.instanceTools?.refreshMemory();
   $('closeOnLaunch').checked = state.closeOnLaunch;
   $('dataDir').textContent = 'Launcher data: ' + state.dataDir;
 }
 
 // ---------------------------------------------------------------- play
+let gameRefresh = 0;
+async function refreshGames() {
+  const serial = ++gameRefresh, before = state;
+  const next = await api.getState();
+  if (serial !== gameRefresh) return false;
+  if (!before || before !== state || next.selected !== current?.id) {
+    // Account or instance changes own their own selection and editor state.
+    if (state && current) {
+      state.games = next.games;
+      state.busy = next.busy;
+      renderPlay();
+    }
+    return false;
+  }
+  state = next;
+  render(true);
+  return true;
+}
 async function startGame(accountId) {
+  if (state.busy) return;
+  const id = current.id;
+  launchFailures.delete(id);
   state.busy = true;
   renderPlay();
   setProgress('Preparing…', 0, 1);
-  try { await call(api.play, current.id, accountId); } catch { /* toast shown */ }
-  state = await api.getState();
-  render();
+  try { await api.play(id, accountId); }
+  catch (e) {
+    const message = errText(e);
+    launchFailures.set(id, { accountId, message });
+    if (current.id !== id || !state.accounts.some(a => a.id === accountId)) toast(message, true);
+    renderLaunchState();
+  }
+  try { await refreshGames(); }
+  catch (e) { state.busy = false; renderPlay(); toast(errText(e), true); }
 }
+$('launchRetry').onclick = () => {
+  const failure = launchFailures.get(current.id);
+  if (!failure || state.busy || !state.accounts.some(a => a.id === failure.accountId) ||
+      state.games.some(g => g.accountId === failure.accountId)) return;
+  return startGame(failure.accountId);
+};
+$('launchDismiss').onclick = () => { launchFailures.delete(current.id); renderLaunchState(); };
 $('playBtn').onclick = async () => {
   const active = state.account || {};
   const mine = (state.games || []).find(g => g.accountId === active.id && g.instanceId === current.id);
-  if (mine) { await api.stop(mine.runId); return; }
-  if (!active.name && !(await openAccounts())) return;
+  if (mine) {
+    try { await api.stop(mine.runId); } catch (e) { toast(errText(e), true); }
+    return;
+  }
+  if (!active.name) return openAccounts();
   await startGame(state.account.id);
 };
 $('playMoreBtn').onclick = () => openAccounts();
@@ -241,39 +391,96 @@ $('playMoreBtn').onclick = () => openAccounts();
 const STAGE_WEIGHT = { meta: [0, 2], client: [2, 6], libraries: [6, 25], assets: [25, 70], java: [70, 95], mods: [95, 99], done: [100, 100] };
 function setProgress(label, done, total, stage) {
   const [a, b] = STAGE_WEIGHT[stage] || [0, 100];
-  const pct = a + (b - a) * (total ? done / total : 0);
+  const pct = a + (b - a) * (total ? Math.min(1, done / total) : 0);
   $('progressFill').style.width = pct.toFixed(1) + '%';
+  if (total || stage === 'done') $('progress').setAttribute('aria-valuenow', String(Math.round(pct)));
+  else $('progress').removeAttribute('aria-valuenow');
   $('progressLabel').textContent = label;
-  $('progressCount').textContent = total > 1 ? `${done} / ${total}` : '';
+  const mib = n => (n / 1048576).toFixed(1);
+  $('progressCount').textContent = total > 1 ? (stage === 'client'
+    ? `${mib(done)} / ${mib(total)} MiB` : `${done} / ${total}`) : '';
 }
 
 api.on('progress', p => setProgress(p.label, p.done, p.total, p.stage));
+function storageNotice({ scope = 'config', message, action, token }) {
+  const ai = scope === 'ai';
+  const box = $(ai ? 'aiStorageWarning' : 'storageWarning');
+  box.hidden = !message;
+  box.replaceChildren();
+  if (!message) return;
+  const note = el('span', '', message);
+  box.append(note);
+  function button(label, fn) {
+    const b = el('button', 'ghost-btn', label);
+    b.type = 'button';
+    b.onclick = async () => {
+      if (!box.contains(b)) return;
+      const buttons = box.querySelectorAll('button');
+      buttons.forEach(x => { x.disabled = true; });
+      try { await fn(); }
+      catch (e) { toast(errText(e), true); }
+      finally { buttons.forEach(x => { x.disabled = false; }); }
+    };
+    box.append(b);
+  }
+  async function recover(kind) {
+    if (!ai && kind === 'reload' && script.dirty) return toast('Save your script before reloading settings. Your edits are still in the editor.', true);
+    if (!ai && selectingInstance) return;
+    if (!ai) clearTimeout(lookSaveTimer);
+    const next = await api.recover(scope, kind, token);
+    if (ai) {
+      await window.luaAI?.reload();
+      if (note.isConnected) box.hidden = true;
+      return;
+    }
+    if (next.selected !== current.id) {
+      if (script.dirty) return toast('Save your script before reloading settings. Your edits are still in the editor.', true);
+      closeEditor();
+    }
+    state = next;
+    storageNotice({ message: state.storageWarning, action: state.storageAction });
+    if (kind === 'reload') {
+      applyLook({ ...state.look, accent: state.theme });
+      renderThemeSettings();
+    }
+    render();
+    refreshTab();
+    if (!next.storageWarning) toast('Ready');
+  }
+  button('Open folder', () => api.storageFolder(scope));
+  if (action) button('Reload', () => recover('reload'));
+  if (action === 'continue') button('Continue with recovered data', () => recover('continue'));
+  if (!action) button('Close', () => { box.hidden = true; });
+}
+api.on('storage:warning', storageNotice);
+api.on('scripts:warning', ({ id, message }) => { if (id === current?.id) toast(message, true); });
 api.on('status', async s => {
-  state = await api.getState();
+  try { if (!await refreshGames()) return; }
+  catch (e) { toast(errText(e), true); return; }
   if (s.state === 'running') toast(current.luaSupported ? 'Game started. In game: Right Shift = scripts, F9 = Lua console' : 'Game started');
   if (s.state === 'idle' && s.code && s.code !== 0) { toast('The game closed with an error. Details are in the Console tab.', true); switchTab('console'); }
-  render();
 });
 // VS Code asked the launcher to show a script ("Open in Luancher")
 api.on('link', async m => {
   if (!m || m.type !== 'open') return;
   try {
-    if (m.id && state.selected !== m.id) {
-      state = await call(api.selectInstance, m.id);
-      closeEditor();
-      render();
+    if (m.id) {
+      await selectInstance(m.id);
+      if (current.id !== m.id) return;
     }
     switchTab('scripts');
-    if (m.name) setTimeout(() => openScript(m.name).catch(() => {}), 300);
+    if (m.name) await openScript(m.name);
   } catch { /* the instance is gone */ }
 });
 api.on('window', w => { $('maxIcon').querySelector('use').setAttribute('href', w.maximized ? '#i-restore' : '#i-max'); });
 
 // ---------------------------------------------------------------- bridge (game connection)
 // With several games of this instance, Run / Reset / the Lua prompt go to the picked game or to all of them.
-async function updateTargets() {
+let bridgeRequest = 0;
+async function updateTargets(id, serial) {
   let list = [];
-  try { list = await api.bridge.list(current.id); } catch { list = []; }
+  try { list = await api.bridge.list(id); } catch { list = []; }
+  if (current.id !== id || serial !== bridgeRequest) return;
   const sel = $('gameTarget');
   const key = list.map(g => g.pid + ':' + g.player).join(',');
   if (sel.dataset.key !== key) {
@@ -290,11 +497,15 @@ async function updateTargets() {
 }
 const target = () => { const sel = $('gameTarget'); return sel.hidden || !sel.value ? null : sel.value === 'all' ? 'all' : Number(sel.value); };
 async function pollBridge() {
+  const serial = ++bridgeRequest;
+  const id = current?.id;
   let up = false;
-  if (current && state && gamesHere().length) {
-    try { up = await api.bridge.available(current.id); } catch { up = false; }
-    if (up) await updateTargets();
+  if (id && state && gamesHere().length) {
+    try { up = await api.bridge.available(id); } catch { up = false; }
+    if (up && serial === bridgeRequest) await updateTargets(id, serial);
   }
+  if (serial !== bridgeRequest || id !== current?.id) return;
+  if (!up) $('gameTarget').hidden = true;
   if (up !== bridgeUp) {
     bridgeUp = up;
     $('bridgePill').hidden = !up;
@@ -315,96 +526,106 @@ function updatePrompt() {
 }
 
 // ---------------------------------------------------------------- console
-const LEVELS = { INFO: true, WARN: true, ERROR: true };
-const isLua = entry => /\] (Luancher|LuaRuntime|Lua)\b|\[Luancher\]/.test(entry.text);
-function lineVisible(entry) {
-  const lvl = entry.level === 'FATAL' ? 'ERROR' : entry.level === 'DEBUG' ? 'INFO' : entry.level;
-  if (LEVELS[lvl] === false) return false;
-  if ($('luaOnly').checked && !isLua(entry)) return false;
-  const q = $('logSearch').value.trim().toLowerCase();
-  return !q || entry.text.toLowerCase().includes(q);
-}
-function makeLine(entry) {
-  return el('div', 'l-' + (entry.level === 'INPUT' ? 'INPUT' : isLua(entry) && entry.level === 'INFO' ? 'LUA' : entry.level), entry.text);
-}
-function redrawLog() {
-  const log = $('log');
-  log.innerHTML = '';
-  const frag = document.createDocumentFragment();
-  for (const e of logLines) if (lineVisible(e)) frag.appendChild(makeLine(e));
-  if (!logLines.length) log.appendChild(el('div', 'empty', 'Game logs appear here after you click Play.'));
-  log.appendChild(frag);
-  log.scrollTop = log.scrollHeight;
-}
-function pushLog(entry) {
-  if (typeof entry === 'string') entry = { level: 'INFO', text: entry };
-  logLines.push(entry);
-  const log = $('log');
-  if (logLines.length === 1) log.innerHTML = '';
-  if (logLines.length > MAX_LOG) { logLines.splice(0, 1000); redrawLog(); return; }
-  if ((entry.level === 'ERROR' || entry.level === 'FATAL') && activeTab !== 'console') $('consoleDot').hidden = false;
-  if (!lineVisible(entry)) return;
-  const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
-  log.appendChild(makeLine(entry));
-  if (stick) log.scrollTop = log.scrollHeight;
-}
-api.on('log', pushLog);
-document.querySelectorAll('.filters input[data-level]').forEach(cb => {
-  cb.onchange = () => { LEVELS[cb.dataset.level] = cb.checked; redrawLog(); };
-});
-$('luaOnly').onchange = redrawLog;
-$('logSearch').oninput = redrawLog;
-$('clearLogBtn').onclick = () => { logLines.length = 0; redrawLog(); };
-$('copyLogBtn').onclick = async () => {
-  await api.copy(logLines.filter(lineVisible).map(e => e.text).join('\n'));
-  toast('Logs copied');
-};
-const history = [];
-let historyPos = 0;
-$('promptForm').onsubmit = async e => {
-  e.preventDefault();
-  const input = $('promptInput');
-  const code = input.value.trim();
-  if (!code) return;
-  if (!bridgeUp) { toast(current.luaSupported ? 'Start the game first' : `Lua needs Minecraft ${state.luaVersion}`, true); return; }
-  history.push(code);
-  historyPos = history.length;
-  input.value = '';
-  try { await api.bridge.eval(current.id, code, target()); } catch (err) { toast(errText(err), true); }
-};
-$('promptInput').addEventListener('keydown', e => {
-  if (e.key === 'ArrowUp' && historyPos > 0) { e.preventDefault(); $('promptInput').value = history[--historyPos]; }
-  if (e.key === 'ArrowDown') { e.preventDefault(); historyPos = Math.min(history.length, historyPos + 1); $('promptInput').value = history[historyPos] || ''; }
-});
+const { pushLog, redrawLog } = initConsole();
 
 // ---------------------------------------------------------------- tabs
 function switchTab(name) {
   activeTab = name;
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach(t => {
+    const selected = t.dataset.tab === name;
+    t.classList.toggle('active', selected);
+    t.setAttribute('aria-selected', String(selected));
+    t.tabIndex = selected ? 0 : -1;
+    if (selected) t.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  });
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
-  if (name === 'console') { $('consoleDot').hidden = true; const log = $('log'); log.scrollTop = log.scrollHeight; }
+  if (name === 'console') { $('consoleDot').hidden = true; redrawLog(); }
   refreshTab();
 }
 function refreshTab() {
+  window.galleryView?.refresh(activeTab === 'overview');
+  if (activeTab === 'settings') {
+    window.instanceTools?.refreshMemory();
+    window.luaAI?.loadSettings();
+    previousVersion();
+  }
+  if (activeTab === 'console') window.instanceTools?.loadCrashes();
+  if (activeTab === 'ai') window.luaAI?.load();
   if (activeTab === 'scripts' || activeTab === 'overview') loadScripts();
   if (activeTab === 'mods' || activeTab === 'overview') loadInstalledMods();
-  if (activeTab === 'mods' && modSub === 'browse' && (!modState.loaded || modState.instance !== current.id)) searchMods(true);
+  if (activeTab === 'mods') refreshBrowse();
   if (activeTab === 'addons') loadAddons();
   if (activeTab === 'docs') loadDocs();
 }
-document.querySelectorAll('.tab').forEach(t => { t.onclick = () => switchTab(t.dataset.tab); });
+document.querySelectorAll('.tab').forEach(t => {
+  const panel = $('tab-' + t.dataset.tab);
+  t.id = 'nav-' + t.dataset.tab;
+  t.setAttribute('role', 'tab');
+  t.setAttribute('aria-controls', panel.id);
+  t.setAttribute('aria-selected', String(t.dataset.tab === activeTab));
+  t.tabIndex = t.dataset.tab === activeTab ? 0 : -1;
+  panel.setAttribute('role', 'tabpanel');
+  panel.setAttribute('aria-labelledby', t.id);
+  t.onclick = () => switchTab(t.dataset.tab);
+});
+
+document.addEventListener('keydown', e => {
+  if (!$('modal').hidden) return modalKey(e, $('modal'), () => $('modalCancel').click());
+  if (!$('accountsModal').hidden) return modalKey(e, $('accountsModal'), () => closeAccounts(false));
+  if (e.defaultPrevented) return;
+  if (e.key === 'Escape' && e.target === $('codeArea')) {
+    e.preventDefault();
+    $('nav-scripts').focus();
+    return;
+  }
+  if (['Enter', ' '].includes(e.key) && e.target.matches('#scriptList li[tabindex], #instanceList li[tabindex]')) {
+    e.preventDefault();
+    if (!e.repeat) e.target.click();
+  }
+  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) && e.target.matches('#scriptList li[tabindex], #instanceList li[tabindex]')) {
+    if (e.key === 'End' || (e.key === 'ArrowDown' && !e.target.nextElementSibling)) e.target.parentElement.finishRows?.();
+    const items = [...e.target.parentElement.querySelectorAll('li[tabindex]')];
+    const i = items.indexOf(e.target);
+    e.preventDefault();
+    items[e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : i + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
+  }
+  if (e.target.matches('.tab') && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) {
+    e.preventDefault();
+    const tabs = [...document.querySelectorAll('.tab')];
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 :
+      (tabs.indexOf(e.target) + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[next].focus();
+    tabs[next].click();
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+    const input = activeTab === 'console' ? $('logSearch') : activeTab === 'mods'
+      ? modFilter() : activeTab === 'ai' ? $('aiSearch') : null;
+    if (input) { e.preventDefault(); input.focus(); input.select(); }
+  }
+});
+
+const canDiscard = () => !script.dirty || confirmBox('Unsaved changes', `Discard the changes in ${script.name}?`, 'Discard');
 
 // ---------------------------------------------------------------- scripts
 const editor = new window.LuaEditor({
   textarea: $('codeArea'), highlight: $('highlight'), gutter: $('gutter'), popup: $('completions'), minimap: $('minimap'),
   onChange: () => {
     if (!script.name) return;
+    script.revision = (script.revision || 0) + 1;
     if (!script.dirty) { script.dirty = true; markDirty(); }
     $('savedHint').textContent = '';
     checkSyntaxSoon();
   },
-  onRun: () => runScript(),
-  onBreakpoints: lines => { saveBreakpoints(lines); sendBreakpoints(); },
+  onRun: profile => profile ? runWithProfile() : runScript(),
+  onCondition: line => window.scriptDebug.edit(line),
+  onBreakpoints: (lines, line) => {
+    if (line) {
+      const state = editor.conditions.get(line) || T(editor.breakpoints.has(line) ? 'On' : 'Off');
+      $('breakpointStatus').textContent = T('Breakpoint') + ' ' + line + ' · ' + state;
+    }
+    saveBreakpoints(lines);
+    sendBreakpoints();
+  },
 });
 
 // the icon of a script file: Lua, Python or blocks (by extension, .m* too)
@@ -414,18 +635,89 @@ function fileIcon(name) {
   return icon('lang-' + kind, 'lang-icon');
 }
 
-let scriptFiles = [];
+let scriptFiles = [], listSerial = 0;
+function syncScriptRows() {
+  const list = $('scriptList');
+  const next = list.byName?.get(script.name);
+  const old = list.selectedRow;
+  if (old && old !== next) {
+    old.classList.remove('active', 'dirty');
+    old.setAttribute('aria-current', 'false');
+  }
+  if (next) {
+    next.classList.add('active');
+    next.setAttribute('aria-current', 'true');
+    next.classList.toggle('dirty', !!script.dirty);
+  }
+  list.selectedRow = next;
+}
+function updateScriptGuide() {
+  const available = current.luaSupported && scriptFiles.some(f => f.name === 'hello.lua');
+  $('openHello').hidden = !available;
+  $('scriptCountHint').hidden = !!available;
+  $('editorHello').hidden = !available || !!script.name;
+  const hint = $('helloHint');
+  hint.hidden = !available || script.name !== 'hello.lua';
+  if (hint.hidden) return;
+  hint.textContent = bridgeUp ? 'Enter a world and click Run (F5) to see coordinates and health. Reset stops all scripts.'
+    : gamesHere().length ? 'Waiting for the Lua mod to connect. If Run stays disabled, check the Console.'
+    : !state.account.name ? 'Choose Microsoft for online play or an offline name for singleplayer.'
+    : 'Start the game first, then Run sends the script to it';
+}
+$('openHello').onclick = $('editorHello').onclick = async () => {
+  const id = current.id;
+  if (!current.luaSupported || !scriptFiles.some(f => f.name === 'hello.lua')) return;
+  if (activeTab !== 'scripts') switchTab('scripts');
+  if (script.name !== 'hello.lua') {
+    try { await openScript('hello.lua'); }
+    catch { if (id === current.id) await loadScripts(); return; }
+  }
+  if (id === current.id && script.name === 'hello.lua' && activeTab === 'scripts') $('codeArea').focus();
+};
 async function loadScripts() {
-  await refreshAddonState();
+  const id = current.id, serial = ++listSerial, ul = $('scriptList');
+  if (ul.instance !== id) {
+    ul.instance = id;
+    ul.byName = ul.selectedRow = ul.finishRows = null;
+    ul.replaceChildren();
+    scriptFiles = [];
+  }
+  let files;
+  try { [files] = await Promise.all([api.listScripts(id), refreshAddonState()]); }
+  catch (e) { if (current.id === id && serial === listSerial) toast(errText(e), true); return; }
+  if (current.id !== id || serial !== listSerial) return;
   refreshScriptTools();
-  let files = [];
-  try { files = await api.listScripts(current.id); } catch { files = []; }
   scriptFiles = files;
+  window.scriptDebug?.filesChanged(id, files);
   $('ovScripts').textContent = files.length;
-  const ul = $('scriptList');
-  ul.innerHTML = '';
-  let folder = null;
-  for (const f of files) {
+  const focused = ul.contains(document.activeElement) && document.activeElement.dataset.name;
+  // The list can finish refreshing while the user is typing a new name.
+  const draft = ul.querySelector('.new-row');
+  if (!script.dirty && script.name && !files.some(f => f.name === script.name)) closeEditor();
+  updateScriptGuide();
+  if (!draft && files.length && activeTab === 'overview') return;
+  const listKey = JSON.stringify([id, current.luaSupported, files.map(f => f.name)]);
+  if (!draft && files.length && ul.childElementCount && ul.listKey === listKey) return syncScriptRows();
+  ul.listKey = listKey;
+  const rows = ul.byName = new Map();
+  ul.selectedRow = null;
+  const editing = draft && draft.dataset.instance === id;
+  if (editing) {
+    for (const item of [...ul.children]) if (item !== draft && !item.classList.contains('new-hint')) item.remove();
+  } else ul.replaceChildren();
+  // Paint a usable first page. End and keyboard navigation can request the
+  // rest immediately. A newer list owns a different map and cancels this one.
+  let folder = null, offset = 0;
+  function appendRows(limit) {
+    if (ul.byName !== rows || offset === files.length) return;
+    if (current.id !== id) { ul.listKey = ul.finishRows = null; return; }
+    const end = Math.min(offset + limit, files.length);
+    while (offset < end) appendFile(files[offset++]);
+    syncScriptRows();
+    if (offset < files.length) requestAnimationFrame(() => appendRows(64));
+    else ul.finishRows = null;
+  }
+  function appendFile(f) {
     const slash = f.name.lastIndexOf('/');
     const dir = slash < 0 ? '' : f.name.slice(0, slash);
     if (dir !== (folder || '') && dir) {
@@ -438,13 +730,33 @@ async function loadScripts() {
     li.append(fileIcon(f.name), el('span', null, f.name.slice(slash + 1)));
     li.title = f.name;
     li.dataset.name = f.name;
-    if (f.name === script.name) li.classList.add('active');
-    if (f.name === script.name && script.dirty) li.classList.add('dirty');
-    li.onclick = () => openScript(f.name);
+    li.setAttribute('role', 'button');
+    li.setAttribute('aria-current', String(f.name === script.name));
+    rows.set(f.name, li);
+    li.tabIndex = 0;
+    li.onclick = () => {
+      if (current.id !== id) return;
+      if (script.name === f.name) { readSerial++; return; }
+      return openScript(f.name).catch(() => {}); // call reports read errors
+    };
     ul.appendChild(li);
+    if (focused === f.name) li.focus({ preventScroll: true });
   }
-  if (!files.length) ul.appendChild(el('li', 'folder', current.luaSupported ? 'No scripts yet' : 'Lua needs ' + state.luaVersion));
-  if (script.name && !files.some(f => f.name === script.name)) closeEditor();
+  ul.finishRows = null;
+  if (files.length > 100 && !focused && !editing && !ul.scrollTop) {
+    ul.finishRows = () => appendRows(files.length);
+    appendRows(40);
+  } else appendRows(files.length);
+  if (!files.length) {
+    const empty = el('li', 'empty-state', current.luaSupported ? 'No scripts yet' : 'Lua needs ' + state.luaVersion);
+    empty.hidden = !!editing;
+    if (current.luaSupported) {
+      const add = el('button', 'ghost-btn small', 'New script');
+      add.onclick = () => $('newScriptBtn').onclick();
+      empty.append(add);
+    }
+    ul.appendChild(empty);
+  }
 }
 // ---------------------------------------------------------------- live syntax check (Lua with luaparse, Python with the translator's parser)
 let syntaxTimer = null;
@@ -468,17 +780,31 @@ function checkSyntax() {
   box.hidden = false;
   box.className = 'syntax-status ' + (msg ? 'bad' : 'ok');
   box.textContent = msg ? (line ? `Line ${line}: ` : '') + msg : '✓ No syntax errors';
-  box.title = msg ? 'Click to go to the line' : (lang === 'python' ? 'Python' : 'Lua 5.1') + ' syntax is fine';
+  box.title = msg ? 'Click to go to the line' : '✓ No syntax errors';
   box.onclick = line ? () => editor.gotoLine(line) : null;
+  box.setAttribute('role', line ? 'button' : 'status');
+  box.tabIndex = line ? 0 : -1;
+  box.onkeydown = line ? event => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); box.click(); }
+  } : null;
   editor.setError(line, msg);
 }
 
 function markDirty() {
-  document.querySelectorAll('#scriptList li').forEach(li => li.classList.toggle('dirty', li.dataset.name === script.name && script.dirty));
+  window.scriptReview?.refresh();
+  syncScriptRows();
 }
 
 function updateEditorButtons() {
   const has = Boolean(script.name);
+  if (current) updateScriptGuide();
+  const lua = has && langOf(script.name) === 'lua' && !script.blocks;
+  $('conditionBtn').hidden = $('profileBtn').hidden = !lua;
+  $('profileBtn').disabled = !bridgeUp || profiling;
+  window.scriptDebug?.refreshOwner();
+  window.scriptReview?.refresh();
+  $('scriptHistoryBtn').hidden = !has;
+  $('langSwitch').hidden = $('deleteScriptBtn').hidden = $('saveScriptBtn').hidden = !has;
   $('saveScriptBtn').disabled = !has;
   $('deleteScriptBtn').disabled = !has;
   $('runScriptBtn').disabled = !has || !bridgeUp;
@@ -488,6 +814,7 @@ function updateEditorButtons() {
 }
 
 function closeEditor() {
+  readSerial++;
   setBlockMode(false);
   script = { name: null, dirty: false };
   editor.value = '';
@@ -498,11 +825,21 @@ function closeEditor() {
   updateEditorButtons();
 }
 
+let readSerial = 0;
 async function openScript(name) {
+  if (script.dirty && name === script.name) return;
+  const previous = script, revision = script.revision, id = current.id;
   if (script.dirty && name !== script.name && !(await confirmBox('Unsaved changes', `Discard the changes in ${script.name}?`, 'Discard'))) return;
-  const content = await call(api.readScript, current.id, name);
+  if (previous !== script || revision !== script.revision || id !== current.id) return;
+  const serial = ++readSerial;
+  const content = await call(api.readScript, id, name);
+  if (serial !== readSerial || id !== current.id || previous !== script || revision !== script.revision) return;
+  if (addonOn.scratchcode && langOf(name) === 'blocks') {
+    await call(window.loadBlockTools);
+    if (serial !== readSerial || id !== current.id || previous !== script || revision !== script.revision) return;
+  }
   const blocks = blockEditorFor(name);
-  script = { name, dirty: false, blocks };
+  script = { name, dirty: false, blocks, base: content };
   editor.disabled = false;
   editor.lang = langOf(name) === 'python' ? 'python' : 'lua';
   editor.value = content;
@@ -520,36 +857,101 @@ async function openScript(name) {
   $('editorName').textContent = name;
   $('savedHint').textContent = '';
   updateEditorButtons();
-  document.querySelectorAll('#scriptList li').forEach(li => li.classList.toggle('active', li.dataset.name === name));
   markDirty();
 }
 
 async function saveScript() {
-  if (!script.name) return false;
+  if (!script.name || script.reviewing) return false;
   if (script.blocks) {
     editor.value = window.ScratchCode.serialize(script.name);
     if (!$('blockLua').hidden) showBlockLua();
   }
-  await call(api.writeScript, current.id, script.name, editor.value);
+  const saving = script, text = editor.value, revision = script.revision, id = current.id;
+  const queued = saving.pending;
+  const work = (async () => {
+    if (queued) await queued;
+    if (saving !== script || current.id !== id) return;
+    const bytes = scriptLineEndings(saving.base, text);
+    await api.writeScript(id, saving.name, bytes, false, saving.base);
+    saving.base = bytes;
+  })();
+  saving.pending = work;
+  try { await work; }
+  catch (e) {
+    if (saving.pending === work) {
+      const message = errText(e);
+      const copy = message.startsWith('The script changed on disk.') && saving === script && saving.dirty;
+      toast(message, true, copy ? { label: 'Save as script', run: () => saveConflictCopy(id, saving) } : null);
+    }
+    return false;
+  } finally { if (saving.pending === work) delete saving.pending; }
+  if (saving !== script || id !== current.id || revision !== script.revision || text !== editor.value) return false;
   script.dirty = false;
   markDirty();
   $('savedHint').textContent = bridgeUp ? 'Saved' : 'Saved. In game: Right Shift, then Run';
   return true;
 }
+async function saveConflictCopy(id, owner) {
+  const active = () => current.id === id && owner === script && !owner.pending && owner.dirty;
+  if (!active()) return;
+  const leaf = owner.name.split('/').pop();
+  const suffix = leaf.match(SCRIPT_EXT)[0];
+  const stem = leaf.slice(0, -suffix.length).slice(0, 50);
+  const value = await prompt({ title: 'Save as script', value: stem + '-copy' + suffix, ok: 'Save',
+    validate: v => {
+      if (!v.toLowerCase().endsWith(suffix.toLowerCase()) || /[\\/:*?"<>|]/.test(v) || v.startsWith('.')) return 'This file name is not allowed';
+      return scriptFiles.some(f => f.name.toLowerCase() === v.toLowerCase()) ? 'Choose a different file name.' : null;
+    } });
+  if (!value || !active()) return;
+  const revision = owner.revision;
+  try {
+    const text = owner.blocks ? window.ScratchCode.serialize(value) : editor.value;
+    await api.writeScript(id, value, scriptLineEndings(owner.base, text), true);
+    if (current.id !== id) return;
+    await loadScripts();
+    if (!active() || revision !== owner.revision) return;
+    owner.dirty = false;
+    await openScript(value);
+    toast('Saved');
+  } catch (e) { toast(errText(e), true); }
+}
+function scriptLineEndings(base, text) {
+  if (base?.includes('\r\n') && !/(^|[^\r])\n/.test(base)) return text.replace(/\r?\n/g, '\r\n');
+  if (base?.includes('\n') && !base.includes('\r')) return text.replace(/\r\n/g, '\n');
+  return text;
+}
 async function runScript() {
+  return executeScript(false);
+}
+let profiling = false;
+async function runWithProfile() {
+  if (profiling || !script.name || langOf(script.name) !== 'lua' || script.blocks) return;
+  profiling = true;
+  $('profileBtn').disabled = true;
+  try { await executeScript(true); }
+  finally { profiling = false; $('profileBtn').disabled = !bridgeUp; }
+}
+async function executeScript(profile) {
   if (!script.name) return;
   if (!bridgeUp) { toast('Start the game first, then Run sends the script to it', true); return; }
-  await saveScript();
-  await sendBreakpoints();
+  const executing = script, id = current.id, pid = target();
+  if (profile && pid === 'all') return toast('Choose one game to profile.', true);
+  const valid = () => executing === script && id === current.id && !script.dirty && pid === target();
+  if (!await saveScript()) return;
+  if (!valid() || !await sendBreakpoints(pid) || !valid()) return;
   try {
-    const r = await api.bridge.run(current.id, script.name, target());
+    if (profile) return await window.scriptDebug.run(id, executing, pid);
+    const r = await api.bridge.run(id, script.name, pid);
+    if (!valid()) return;
     if (r && r.ok === false) toast(r.error || 'Could not run the script', true);
-    else { $('savedHint').textContent = 'Running'; toast(`${script.name} is running in game`); }
-  } catch (err) { toast(errText(err), true); }
+    else { $('savedHint').textContent = 'Running'; toast(T('Running') + ' · ' + script.name); }
+  } catch (err) { if (executing === script && id === current.id) toast(errText(err), true); }
 }
 
 document.addEventListener('keydown', e => {
+  if (!$('modal').hidden || !$('accountsModal').hidden || e.defaultPrevented) return;
   if (e.ctrlKey && e.key.toLowerCase() === 's' && activeTab === 'scripts') { e.preventDefault(); saveScript(); }
+  if (e.key === 'End' && activeTab === 'scripts' && bridgeUp && !e.ctrlKey && !e.shiftKey && !e.target.closest?.('input, textarea, select, [contenteditable]')) { e.preventDefault(); stopAllScripts(); }
   if (debugState && activeTab === 'scripts' && (e.key === 'F8' || e.key === 'F10')) { e.preventDefault(); debugCommand(e.key === 'F8' ? 'continue' : 'step'); }
 });
 
@@ -557,11 +959,22 @@ document.addEventListener('keydown', e => {
 // code shows its variables and call stack, and Continue / Step / Stop answer it. Breakpoints are kept per script.
 const bpKey = name => `luancher.bp.${current.id}.${name}`;
 function loadBreakpoints(name) {
-  try { return (JSON.parse(localStorage.getItem(bpKey(name))) || []).filter(n => Number.isInteger(n) && n > 0); } catch { return []; }
+  try {
+    const points = JSON.parse(localStorage.getItem(bpKey(name)));
+    if (!Array.isArray(points)) return [];
+    return points.filter(point => {
+      const line = point?.line ?? point;
+      if (!Number.isInteger(line) || line < 1 || line > editor.lineCount) return false;
+      return typeof point === 'number' || (typeof point.condition === 'string' &&
+        !!point.condition.trim() && window.scriptDebug.validCondition(point.condition));
+    });
+  } catch { return []; }
 }
 function saveBreakpoints(lines) {
   if (!script.name) return;
-  if (lines.length) localStorage.setItem(bpKey(script.name), JSON.stringify(lines)); else localStorage.removeItem(bpKey(script.name));
+  try {
+    if (lines.length) localStorage.setItem(bpKey(script.name), JSON.stringify(lines)); else localStorage.removeItem(bpKey(script.name));
+  } catch (err) { toast(T('Breakpoint') + ' · ' + errText(err), true); }
   showBreakpointCount();
 }
 function showBreakpointCount() {
@@ -569,10 +982,19 @@ function showBreakpointCount() {
   box.hidden = !n || !script.name;
   box.textContent = n;
 }
-async function sendBreakpoints() {
+let sendingPoints = Promise.resolve();
+async function sendBreakpoints(pid = 'all') {
   showBreakpointCount();
-  if (!bridgeUp || !script.name || langOf(script.name) !== 'lua') return;
-  try { await api.bridge.debugBreakpoints(current.id, script.name, [...editor.breakpoints].sort((a, b) => a - b), 'all'); } catch { /* the game may be closing */ }
+  if (!bridgeUp || !script.name || langOf(script.name) !== 'lua') return true;
+  const id = current.id, owner = script, points = editor.points();
+  const work = sendingPoints.then(() => api.bridge.debugBreakpoints(id, owner.name, points, pid));
+  sendingPoints = work.catch(() => {});
+  try { await work; return true; }
+  catch (e) {
+    if (!points.some(p => p.condition)) return true;
+    if (current.id === id && script === owner) toast(errText(e), true);
+    return false;
+  }
 }
 let debugState = null, debugBusy = false, debugToastId = 0;
 async function pollDebugger() {
@@ -580,10 +1002,11 @@ async function pollDebugger() {
   if (!bridgeUp) { if (debugState) showDebugState(null); return; }
   debugBusy = true;
   try {
-    const st = await api.bridge.debugState(current.id, 'all');
+    const id = current.id, st = await api.bridge.debugState(id, 'all');
+    if (current.id !== id) return;
     showDebugState(st && st.paused ? st : null);
   } catch { showDebugState(null); }
-  debugBusy = false;
+  finally { debugBusy = false; }
 }
 setInterval(pollDebugger, 400);
 function showDebugState(st) {
@@ -606,9 +1029,10 @@ function showDebugState(st) {
   const stack = $('dbgStack');
   stack.innerHTML = '';
   for (const fr of st.stack || []) {
-    const d = el('div', null, fr);
     const m = String(fr).match(/:(\d+)$/);
-    if (m && st.script === script.name) d.onclick = () => editor.gotoLine(Number(m[1]));
+    const link = m && st.script === script.name;
+    const d = el(link ? 'button' : 'div', null, fr);
+    if (link) d.onclick = () => { if (st.script === script.name) editor.gotoLine(Number(m[1])); };
     stack.appendChild(d);
   }
   if (st.id !== debugToastId) {
@@ -630,8 +1054,12 @@ $('dbgStop').onclick = () => debugCommand('stop');
 $('saveScriptBtn').onclick = saveScript;
 $('runScriptBtn').onclick = runScript;
 $('resetGameBtn').onclick = async () => {
-  try { await api.bridge.reset(current.id, target()); $('savedHint').textContent = 'Reset: code ended, game changes undone'; } catch (err) { toast(errText(err), true); }
+  if (!script.name) return;
+  try { await api.bridge.reset(current.id, target(), script.name); $('savedHint').textContent = 'Stopped, game changes undone'; } catch (err) { toast(errText(err), true); }
 };
+async function stopAllScripts() {
+  try { await api.bridge.reset(current.id, target()); toast('Stopped, game changes undone'); } catch (err) { toast(errText(err), true); }
+}
 // New script, like VS Code: an empty row at the top of the list; type the name (the icon follows the extension:
 // .lua / .mlua, .py / .mpy, .mblock / .block), Enter makes it, Esc or an empty name cancels.
 const NAME_OK = /^([^\/:*?"<>|.][^\/:*?"<>|]{0,40}\/){0,3}[^\/:*?"<>|.][^\/:*?"<>|]{0,59}$/;
@@ -640,22 +1068,34 @@ function scriptFileName(typed) {
   return /\.(lua|mlua|py|mpy|mblock|block)$/i.test(t) ? t : t + '.lua';
 }
 $('newScriptBtn').onclick = () => {
+  const instance = current.id;
   const ul = $('scriptList');
   const old = ul.querySelector('.new-row');
   if (old) { old.querySelector('input').focus(); return; }
   const li = el('li', 'new-row');
+  li.dataset.instance = instance;
   let ico = fileIcon('x.lua');
   const input = el('input', 'new-name');
+  input.setAttribute('aria-label', 'New script');
   input.placeholder = 'name.lua, .py, .mblock...';
   input.spellcheck = false;
   const hint = el('li', 'new-hint');
+  hint.setAttribute('role', 'status');
   hint.hidden = true;
   li.append(ico, input);
   ul.prepend(li);
   li.after(hint);
   input.focus();
   let done = false;
-  const close = () => { done = true; li.remove(); hint.remove(); };
+  const empty = ul.querySelector('.empty-state');
+  if (empty) empty.hidden = true;
+  const close = () => {
+    done = true;
+    li.remove();
+    hint.remove();
+    const placeholder = ul.querySelector('.empty-state');
+    if (placeholder && instance === current.id) placeholder.hidden = false;
+  };
   const check = () => {
     const t = input.value.trim();
     const next = fileIcon(t ? scriptFileName(t) : 'x.lua');
@@ -668,12 +1108,14 @@ $('newScriptBtn').onclick = () => {
       if (scriptFiles.some(f => f.name === file)) msg = `${file} already exists: Enter opens it`;
       else if (k === 'python' && !addonOn.pycode) msg = 'Python scripts need the PyCode addon (Addons tab)';
       else if (k === 'blocks' && !addonOn.scratchcode) msg = 'Block scripts need the ScratchCode addon (Addons tab)';
+      else msg = 'Press Enter to create the script.';
     }
     hint.hidden = !msg; hint.textContent = msg; hint.classList.toggle('bad', bad);
     li.classList.toggle('bad', bad);
     return !bad;
   };
   const create = async () => {
+    if (done || instance !== current.id) return;
     const t = input.value.trim();
     if (!t) { close(); return; }
     if (!check()) return;
@@ -681,20 +1123,25 @@ $('newScriptBtn').onclick = () => {
     close();
     if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
     const k = langOf(file);
+    if (k === 'blocks') {
+      await call(window.loadBlockTools);
+      if (instance !== current.id) return;
+    }
     const template = k === 'python' ? PY_TEMPLATE(file)
       : k === 'blocks' ? (window.ScratchCode ? window.ScratchCode.starterFile(file) : `-- ${file}\n`)
       : `-- ${file}\n-- Run it in game (Right Shift) or with "Run" here. Reset (End in game) ends all code and undoes its changes.\n\nlocal ps = Services.PlayerService\n\nprint("Hello from " .. script.name)\n\nServices.RunService.Heartbeat:Connect(function()\n  if ps.InGame() then\n    -- runs every tick (20 times a second) until Reset\n  end\nend)\n`;
-    await call(api.writeScript, current.id, file, template);
-    script.dirty = false;
-    await loadScripts();
-    await openScript(file);
+    await createEditorFile(file, template);
   };
   input.addEventListener('input', check);
   input.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); create(); }
-    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    if (e.key === 'Enter') { e.preventDefault(); create().catch(e => toast(errText(e), true)); }
+    if (e.key === 'Escape') { e.preventDefault(); close(); $('newScriptBtn').focus(); }
   });
-  input.addEventListener('blur', () => setTimeout(() => { if (!done) { if (input.value.trim() && check()) create(); else close(); } }, 120));
+  input.addEventListener('blur', () => setTimeout(() => {
+    if (done) return;
+    if (input.value.trim() && check()) create().catch(e => toast(errText(e), true));
+    else close();
+  }, 120));
 };
 
 // ---- PyCode and ScratchCode in the Scripts tab
@@ -713,7 +1160,7 @@ Services.RunService.Heartbeat.Connect(on_tick)
 `;
 
 function blockEditorFor(name) {
-  return Boolean(addonOn.scratchcode && window.ScratchCode && window.ScratchCode.isBlockFile(name));
+  return Boolean(addonOn.scratchcode && langOf(name) === 'blocks');
 }
 
 let blockMounted = false;
@@ -725,6 +1172,7 @@ function setBlockMode(on) {
   if (!blockMounted) {
     window.ScratchCode.mount($('blocklyDiv'), () => {
       if (!script.name || !script.blocks) return;
+      script.revision = (script.revision || 0) + 1;
       if (!script.dirty) { script.dirty = true; markDirty(); }
       $('savedHint').textContent = '';
       if (!$('blockLua').hidden) showBlockLua();
@@ -750,21 +1198,31 @@ function refreshScriptTools() {
   $('newBlockBtn').hidden = !addonOn.scratchcode;
   if (typeof updateLangSwitch === 'function') updateLangSwitch();
   // a block file that is open while ScratchCode is turned off (or on) opens again in the right editor
-  if (script.name && !script.dirty && Boolean(script.blocks) !== blockEditorFor(script.name)) openScript(script.name);
+  if (script.name && !script.dirty && Boolean(script.blocks) !== blockEditorFor(script.name)) openScript(script.name).catch(() => {});
+}
+
+async function createEditorFile(file, template) {
+  const id = current.id, previous = script;
+  await call(api.writeScript, id, file, template, true);
+  if (current.id !== id) return;
+  await loadScripts();
+  if (current.id === id && previous === script) await openScript(file);
 }
 
 $('newBlockBtn').onclick = async () => {
+  const instance = current.id;
+  try { await call(window.loadBlockTools); } catch { return; }
+  if (current.id !== instance) return;
   const name = await prompt({
     title: 'New block script', text: 'Name of the block script (ScratchCode). It is saved as name.mblock', value: 'my_blocks', ok: 'Create',
     validate: v => (/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,40}\/)?[^\\/:*?"<>|.][^\\/:*?"<>|]{0,59}$/.test(v) ? null : 'This file name is not allowed'),
   });
-  if (!name) return;
+  if (!name || current.id !== instance) return;
   const file = name.replace(/\.(blocks\.lua|mblock|block)$/i, '') + '.mblock';
-  if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
-  await call(api.writeScript, current.id, file, window.ScratchCode.starterFile(file));
-  script.dirty = false;
-  await loadScripts();
-  await openScript(file);
+  try {
+    if (scriptFiles.some(f => f.name === file)) { await openScript(file); return; }
+    await createEditorFile(file, window.ScratchCode.starterFile(file));
+  } catch (e) { toast(errText(e), true); }
 };
 
 // ---- language switch (top right of the editor): mBlock / mLua / mPy. Picking another language translates the script.
@@ -790,20 +1248,30 @@ function updateLangSwitch() {
 }
 async function ensureAddon(id, label) {
   if (addonOn[id]) return true;
-  if (!(await confirmBox(`${label} is off`, `${label} is an addon. Turn it on for this instance and translate the script?`, 'Turn on'))) return false;
-  await call(api.addons.set, current.id, id, true);
+  const instance = current.id;
+  if (!(await confirmBox(label + ' · ' + T('Off'), 'Enable the addon for this instance and translate the script?', 'Turn on'))) return false;
+  if (current.id !== instance) return false;
+  await call(api.addons.set, instance, id, true);
+  if (current.id !== instance) return false;
   await refreshAddonState();
+  if (current.id !== instance) return false;
   refreshScriptTools();
   return Boolean(addonOn[id]);
 }
 async function switchLanguage(to) {
   if (!script.name) return;
+  const id = current.id, original = script, revision = script.revision;
+  const unchanged = () => current.id === id && script === original && revision === original.revision;
   const from = langOf(script.name);
   if (to === from) return;
   if (to === 'blocks' && !(await ensureAddon('scratchcode', 'ScratchCode'))) return;
+  if (to === 'blocks' || from === 'blocks') await call(window.loadBlockTools);
+  if (!unchanged()) return;
   if (to === 'python' && !(await ensureAddon('pycode', 'PyCode'))) return;
+  if (!unchanged()) return;
   const T = window.CodeTranslate;
-  if (from === 'blocks') oldBlocksText = window.ScratchCode.serialize(script.name);
+  const old = script.name;
+  const oldText = from === 'blocks' ? window.ScratchCode.serialize(old) : editor.value;
   // the code as it is now in the editor, as Lua (blocks and Python first become Lua)
   let text, raw = 0;
   try {
@@ -826,46 +1294,61 @@ async function switchLanguage(to) {
   }
   const base = script.name.replace(SCRIPT_EXT, '');
   const file = base + (/\.m(lua|py|block)$/i.test(script.name) ? M_EXT : LANG_EXT)[to];
-  if (scriptFiles.some(f => f.name === file) && !(await confirmBox('Replace file', `${file} already exists. Replace it with the translated script?`, 'Replace'))) {
+  const replacing = scriptFiles.some(f => f.name === file);
+  if (replacing && !(await confirmBox('Replace file', file + '\n' + window.I18N.t('Replace the existing file with the translated script?'), 'Replace'))) {
     if (to === 'blocks') { setBlockMode(Boolean(script.blocks)); if (script.blocks) await openScript(script.name); }
     return;
   }
-  const old = script.name;
-  const oldText = from === 'blocks' ? oldBlocksText : editor.value;
+  if (!unchanged()) return;
   if (to === 'blocks') text = window.ScratchCode.serialize(file);
   // look before changing: the old code next to the new one
   const shown = to === 'blocks' ? T.cleanBlocksLua(text) : text;
   const ok = await dialog({
     title: `Translate to ${LANG_NAME[to]}?`, wide: true, ok: 'Change',
-    text: `${old} becomes ${file}. The old file goes to the Recycle Bin, and "Undo" brings it back.`
-      + (to === 'blocks' ? ` Right: the Lua the blocks make${raw ? ` (${raw} part${raw === 1 ? '' : 's'} stay as Lua code blocks)` : ''}.` : ''),
+    text: old + ' → ' + file + '\n' + window.I18N.t('The old file will go to the Recycle Bin. Use Undo to restore it.')
+      + (to === 'blocks' && raw ? '\n' + window.I18N.t('Lua blocks kept') + ' · ' + raw : ''),
     fields: [], content: previewPanes(old, from, oldText, file, to, shown),
   });
-  if (!ok) {
+  if (!ok || !unchanged()) {
     if (to === 'blocks') setBlockMode(false);
     return;
   }
   $('langSwitch').classList.add('busy');
+  let replaced;
   try {
-    await call(api.writeScript, current.id, file, text);
-    await call(api.deleteScript, current.id, old);
+    if (replacing) replaced = await call(api.readScript, id, file);
+    if (!unchanged()) return;
+    await call(api.writeScript, id, file, text, !replacing, replaced);
+    if (!unchanged()) return;
+    await call(api.deleteScript, id, old);
+    if (!unchanged()) return;
     script.dirty = false;
     await loadScripts();
+    if (current.id !== id) return;
     await openScript(file);
-  } finally { $('langSwitch').classList.remove('busy'); }
+  } finally {
+    $('langSwitch').classList.remove('busy');
+    if (to === 'blocks' && script === original) setBlockMode(false);
+  }
   toast(`Translated to ${LANG_NAME[to]}: ${file}. The old ${old} is in the Recycle Bin`, false, {
     label: 'Undo',
     run: async () => {
-      await call(api.writeScript, current.id, old, oldText);
-      if (file !== old) await call(api.deleteScript, current.id, file);
-      script.dirty = false;
+      if (current.id !== id || script.name !== file || script.dirty) { toast('Undo unavailable. The open script changed.', true); return; }
+      const translated = script;
+      const onDisk = await call(api.readScript, id, file);
+      if (onDisk !== text || script !== translated || script.dirty) { toast('Undo unavailable. The open script changed.', true); return; }
+      await call(api.writeScript, id, old, oldText, true);
+      if (script !== translated || script.dirty) return;
+      if (replacing) await call(api.writeScript, id, file, replaced, false, text);
+      else await call(api.deleteScript, id, file);
+      if (current.id !== id || script !== translated || script.dirty) return;
       await loadScripts();
+      if (current.id !== id) return;
       await openScript(old);
       toast(`Back to ${old}`);
     },
   });
 }
-let oldBlocksText = '';
 
 function previewPanes(oldName, from, oldText, newName, to, newText) {
   const pane = (name, lang, code) => {
@@ -881,163 +1364,54 @@ function previewPanes(oldName, from, oldText, newName, to, newText) {
   wrap.append(pane(oldName, from, from === 'blocks' ? window.CodeTranslate.cleanBlocksLua(oldText) : oldText), pane(newName, to, newText));
   return wrap;
 }
-document.querySelectorAll('#langSwitch button').forEach(b => { b.onclick = () => switchLanguage(b.dataset.lang); });
+document.querySelectorAll('#langSwitch button').forEach(b => {
+  b.onclick = () => switchLanguage(b.dataset.lang).catch(e => toast(errText(e), true));
+});
 
 $('deleteScriptBtn').onclick = async () => {
+  const id = current.id, previous = script, revision = script.revision;
   if (!script.name || !(await confirmBox('Move to Recycle Bin', `Move ${script.name} to the Recycle Bin?`, 'Move'))) return;
-  await call(api.deleteScript, current.id, script.name);
+  if (previous !== script || revision !== script.revision) return;
+  try { await call(api.deleteScript, id, previous.name); } catch { return; }
+  if (previous !== script || revision !== script.revision) return;
   closeEditor();
   loadScripts();
   toast('Moved to the Recycle Bin');
 };
 
 // ---------------------------------------------------------------- mods
-let modSub = 'browse';
-const modState = { query: '', offset: 0, total: 0, loaded: false, instance: null, installedIds: new Set(), busy: new Set() };
-
-document.querySelectorAll('.subtab').forEach(b => {
-  b.onclick = () => {
-    modSub = b.dataset.sub;
-    document.querySelectorAll('.subtab').forEach(x => x.classList.toggle('active', x === b));
-    $('modBrowse').hidden = modSub !== 'browse';
-    $('modMore').hidden = modSub !== 'browse' || modState.offset >= modState.total;
-    $('modInstalled').hidden = modSub !== 'installed';
-    $('modSearchWrap').hidden = modSub !== 'browse';
-    $('modSort').hidden = modSub !== 'browse';
-    if (modSub === 'installed') loadInstalledMods(); else if (!modState.loaded) searchMods(true);
-  };
-});
-let searchTimer = null;
-$('modSearch').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => searchMods(true), 350); };
-$('modSort').onchange = () => searchMods(true);
-$('modMore').onclick = () => searchMods(false);
-
-function modNotice(text) { const n = $('modNotice'); n.hidden = !text; n.textContent = text || ''; }
-
-async function loadInstalledMods() {
-  let mods = [];
-  try { mods = await api.mods.list(current.id); } catch { mods = []; }
-  $('ovMods').textContent = mods.length;
-  $('modCount').textContent = mods.length;
-  modState.installedIds = new Set(mods.filter(m => m.projectId).map(m => m.projectId));
-  const box = $('modInstalled');
-  box.innerHTML = '';
-  if (!mods.length) box.appendChild(el('div', 'empty-state', 'No mods yet. Fabric API and the Lua mod are added when you press Play.'));
-  for (const m of mods) {
-    const row = el('div', 'mod-row' + (m.enabled ? '' : ' off'));
-    const ic = el('div', 'mod-icon');
-    if (m.icon) { const img = el('img'); img.src = m.icon; img.alt = ''; ic.appendChild(img); } else ic.appendChild(icon('box'));
-    const meta = el('div', 'meta');
-    const t = el('div', 'mod-title', m.title);
-    if (m.builtIn) t.appendChild(el('small', null, 'added by Luancher'));
-    else if (m.dependency) t.appendChild(el('small', null, 'dependency'));
-    meta.append(t, el('div', null, m.file + (m.version ? '  ·  ' + m.version : '')));
-    row.append(ic, meta);
-    if (!m.builtIn) {
-      const sw = el('label', 'switch');
-      const cb = el('input'); cb.type = 'checkbox'; cb.checked = m.enabled;
-      cb.onchange = async () => { try { await api.mods.toggle(current.id, m.file, cb.checked); loadInstalledMods(); } catch (err) { toast(errText(err), true); cb.checked = !cb.checked; } };
-      sw.append(cb, el('span'));
-      sw.title = m.enabled ? 'Enabled' : 'Disabled';
-      const del = el('button', 'icon-btn'); del.title = 'Move to Recycle Bin'; del.appendChild(icon('trash'));
-      del.onclick = async () => {
-        if (!(await confirmBox('Remove mod', `Move ${m.title} to the Recycle Bin?`, 'Remove'))) return;
-        try { await api.mods.remove(current.id, m.file); loadInstalledMods(); renderModHits(); } catch (err) { toast(errText(err), true); }
-      };
-      row.append(sw, del);
-    }
-    box.appendChild(row);
-  }
-}
-
-let modHits = [];
-async function searchMods(reset) {
-  if (current.loader !== 'fabric') {
-    modNotice('This is a Vanilla instance. Mods need a Fabric instance.');
-    $('modBrowse').innerHTML = '';
-    $('modMore').hidden = true;
-    return;
-  }
-  modNotice('');
-  if (reset) { modState.offset = 0; modHits = []; }
-  modState.instance = current.id;
-  const q = $('modSearch').value.trim();
-  const box = $('modBrowse');
-  if (reset) { box.innerHTML = ''; box.appendChild(el('div', 'empty-state', 'Searching Modrinth…')); }
-  try {
-    const res = await api.mods.search(current.id, q, modState.offset, $('modSort').value);
-    modState.total = res.total;
-    modState.offset += res.hits.length;
-    modState.loaded = true;
-    modHits = modHits.concat(res.hits);
-    renderModHits();
-  } catch (err) {
-    box.innerHTML = '';
-    modNotice('Could not reach Modrinth: ' + errText(err));
-  }
-}
-
-function renderModHits() {
-  const box = $('modBrowse');
-  box.innerHTML = '';
-  if (!modHits.length && modState.loaded) box.appendChild(el('div', 'empty-state', `No mods found for Minecraft ${current.mcVersion}.`));
-  for (const h of modHits) {
-    const card = el('div', 'mod-card');
-    const ic = el('div', 'mod-icon');
-    if (h.icon) { const img = el('img'); img.src = h.icon; img.alt = ''; img.loading = 'lazy'; ic.appendChild(img); } else ic.appendChild(icon('box'));
-    const body = el('div', 'mod-body');
-    const title = el('div', 'mod-title', h.title);
-    title.appendChild(el('small', null, 'by ' + h.author));
-    body.append(title, el('div', 'mod-desc', h.description));
-    const foot = el('div', 'mod-foot');
-    const dl = el('span', 'stat'); dl.append(icon('download'), document.createTextNode(fmtNum(h.downloads)));
-    foot.appendChild(dl);
-    for (const c of h.categories.slice(0, 2)) foot.appendChild(el('span', 'tag', c));
-    if (modState.installedIds.has(h.id)) {
-      const mark = el('span', 'installed-mark'); mark.append(icon('check'), document.createTextNode('Installed'));
-      foot.appendChild(mark);
-    } else {
-      const b = el('button', 'primary-btn');
-      const busy = modState.busy.has(h.id);
-      b.append(icon('download'), document.createTextNode(busy ? 'Installing…' : 'Install'));
-      b.disabled = busy;
-      b.onclick = () => installMod(h);
-      foot.appendChild(b);
-    }
-    body.appendChild(foot);
-    card.append(ic, body);
-    box.appendChild(card);
-  }
-  $('modMore').hidden = modSub !== 'browse' || modState.offset >= modState.total;
-}
-
-async function installMod(h) {
-  modState.busy.add(h.id);
-  renderModHits();
-  try {
-    const titles = await api.mods.install(current.id, h.id);
-    toast(titles.length > 1 ? `Installed ${titles[0]} and ${titles.length - 1} dependencies` : `Installed ${h.title}`);
-  } catch (err) { toast(errText(err), true); }
-  modState.busy.delete(h.id);
-  await loadInstalledMods();
-  renderModHits();
-}
+const { loadInstalledMods, refreshBrowse, modFilter } = initMods();
 
 // ---------------------------------------------------------------- addons and imports
 // Addons (ScratchCode, PyCode) are switched on per instance. Imports are Lua modules copied to scripts/libraries.
-let addonOn = {};
+let addonOn = {}, addonRead = 0;
 async function refreshAddonState() {
+  const id = current.id, serial = ++addonRead;
   try {
-    const list = await api.addons.list(current.id);
-    addonOn = Object.fromEntries(list.map(a => [a.id, a.enabled]));
+    const list = await api.addons.list(id);
+    if (id !== current.id) return [];
+    if (serial === addonRead) addonOn = Object.fromEntries(list.map(a => [a.id, a.enabled]));
     return list;
-  } catch { addonOn = {}; return []; }
+  } catch (e) {
+    if (id === current.id && serial === addonRead) { addonOn = {}; toast(errText(e), true); }
+    return [];
+  }
 }
 
 async function loadAddons() {
+  const id = current.id;
   const box = $('addonList');
+  const request = box.pending = {};
+  if (box.instance !== id) {
+    box.instance = id;
+    box.replaceChildren();
+    $('importList').pending = null;
+    $('importList').replaceChildren();
+  }
   const list = await refreshAddonState();
+  if (id !== current.id || request !== box.pending) return;
   box.innerHTML = '';
+  if (!list.length) box.appendChild(el('div', 'empty-state', 'No addons available for this instance.'));
   for (const a of list) {
     const card = el('div', 'addon');
     const head = el('div', 'addon-head');
@@ -1052,23 +1426,41 @@ async function loadAddons() {
     const btn = el('button', a.enabled ? 'ghost-btn' : 'primary-btn');
     btn.append(icon(a.enabled ? 'close' : 'check'), document.createTextNode(a.enabled ? 'Turn off' : 'Turn on'));
     btn.onclick = async () => {
-      await call(api.addons.set, current.id, a.id, !a.enabled);
-      toast(`${a.name} ${a.enabled ? 'turned off' : 'turned on'}`);
+      if (id !== current.id || btn.disabled || request !== box.pending) return;
+      btn.disabled = true;
+      try { await call(api.addons.set, id, a.id, !a.enabled); }
+      catch { return; }
+      finally { btn.disabled = false; }
+      if (id !== current.id) return;
+      toast(a.name + ' · ' + T(a.enabled ? 'Disabled' : 'Enabled'));
       await loadAddons();
-      if (typeof refreshScriptTools === 'function') refreshScriptTools();
+      if (id === current.id && typeof refreshScriptTools === 'function') refreshScriptTools();
     };
     actions.appendChild(btn);
     card.append(head, el('p', null, a.description), actions);
     box.appendChild(card);
   }
+  if (!current.luaSupported) {
+    const notice = el('div', 'notice');
+    notice.append(icon('info'), el('div', null, `Addons and imports work in a Minecraft ${state.luaVersion} instance, where the Lua mod runs.`));
+    box.prepend(notice);
+  }
   await loadImports();
 }
 
 async function loadImports() {
+  const id = current.id;
   const box = $('importList');
-  let list = [];
-  try { list = await api.imports.list(current.id); } catch (err) { toast(errText(err), true); }
+  const request = box.pending = {};
+  let list;
+  try { list = await api.imports.list(id); }
+  catch (err) {
+    if (id === current.id && request === box.pending) toast(errText(err), true);
+    return;
+  }
+  if (id !== current.id || request !== box.pending) return;
   box.innerHTML = '';
+  if (!list.length) box.appendChild(el('div', 'empty-state', 'No libraries available for this instance.'));
   for (const a of list) {
     const card = el('div', 'addon');
     const head = el('div', 'addon-head');
@@ -1080,331 +1472,89 @@ async function loadImports() {
     pre.innerHTML = window.highlightLua(a.example).replace(/\n$/, '');
     const actions = el('div', 'addon-actions');
     const st = el('span', 'state' + (a.installed ? '' : ' off'));
-    st.append(icon(a.installed ? 'check' : 'info'), document.createTextNode(a.installed ? (a.outdated ? 'Installed (update available)' : 'Installed') : 'Not installed'));
+    st.append(icon(a.installed ? 'check' : 'info'), document.createTextNode(a.unavailable ? 'File unavailable' :
+      a.modified ? 'Local changes kept. Rename the file in the scripts folder before reinstalling.' :
+      a.installed ? (a.outdated ? 'Installed (update available)' : 'Installed') : 'Not installed'));
     actions.appendChild(st);
     const copy = el('button', 'ghost-btn'); copy.append(icon('copy'), document.createTextNode('Copy example'));
-    copy.onclick = async () => { await api.copy(a.example); toast('Example copied'); };
+    copy.onclick = async () => {
+      try { await api.copy(a.example); toast('Example copied'); }
+      catch (e) { toast(errText(e), true); }
+    };
     actions.appendChild(copy);
     if (a.installed) {
       const rm = el('button', 'ghost-btn danger'); rm.append(icon('trash'), document.createTextNode('Remove'));
-      rm.onclick = async () => { await call(api.imports.remove, current.id, a.id); toast(`${a.name} moved to the Recycle Bin`); loadImports(); };
+      rm.onclick = async () => {
+        if (id !== current.id || !await confirmBox('Remove', `Move ${a.file} to the Recycle Bin?`, 'Remove') || id !== current.id) return;
+        try {
+          await call(api.imports.remove, id, a.id);
+          if (id === current.id) { toast(`${a.name} moved to the Recycle Bin`); await loadImports(); }
+        }
+        catch { /* call already shows the error */ }
+      };
       actions.appendChild(rm);
     }
-    if (!a.installed || a.outdated) {
-      const ins = el('button', 'primary-btn'); ins.append(icon('download'), document.createTextNode(a.outdated ? 'Update' : 'Install'));
-      ins.onclick = async () => { await call(api.imports.install, current.id, a.id); toast(`${a.name} installed in scripts/libraries`); loadImports(); };
+    if (!a.unavailable && (!a.installed || a.outdated)) {
+      const ins = el('button', 'primary-btn');
+      ins.append(icon('download'), document.createTextNode(a.outdated ? 'Update' : 'Install'));
+      ins.onclick = async () => {
+        if (id !== current.id || ins.disabled) return;
+        ins.disabled = true;
+        try {
+          await api.imports.install(id, a.id);
+          if (id === current.id) toast(`${a.name} installed in scripts/libraries`);
+          if (id === current.id) await loadImports();
+        } catch (e) { if (id === current.id) toast(errText(e), true); }
+        finally { ins.disabled = false; }
+      };
       actions.appendChild(ins);
     }
     card.append(head, el('p', null, a.description), pre, actions);
     box.appendChild(card);
   }
-  if (!current.luaSupported) {
-    const n = el('div', 'notice');
-    n.append(icon('info'), el('div', null, `Addons and imports work in a Minecraft ${state.luaVersion} instance, where the Lua mod runs.`));
-    $('addonList').prepend(n);
-  }
 }
 
 // ---------------------------------------------------------------- docs
-// Two views: Reference (every function from api.json as a card with an example you can run, edit or copy)
-// and Guide (the hand-written markdown reference, the same text the "Copy for AI" button copies).
-let docText = null;
-let docToc = [];
-let docApi = null;
-let docMode = 'ref';
-const docCards = [];      // {card, hay, group}
-const docGroups = [];     // {id, title, kind, section, count}
-async function loadDocs() {
-  if (docMode === 'ref') await loadRef();
-  else if (docText === null || !docToc.length) {
-    if (docText === null) { try { docText = await api.docs.get(); } catch { docText = '# Docs not found'; } }
-    const { html, toc } = window.renderMarkdown(docText);
-    $('docBody').innerHTML = html;
-    docToc = toc.filter(t => t.level <= 3);
-  }
-  renderToc();
-}
-function setDocMode(mode) {
-  docMode = mode;
-  for (const b of document.querySelectorAll('.doc-mode')) b.classList.toggle('active', b.dataset.mode === mode);
-  $('docRef').classList.toggle('hidden', mode !== 'ref');
-  $('docBody').classList.toggle('hidden', mode !== 'guide');
-  $('docSearch').placeholder = mode === 'ref' ? 'Search functions…' : 'Search the guide…';
-  $('docHint').textContent = mode === 'ref'
-    ? 'Every function with an example. Run an example in the game or copy it into a script.'
-    : 'The whole reference is written so you can paste it into an AI and ask it to write scripts.';
-  loadDocs();
-}
-for (const b of document.querySelectorAll('.doc-mode')) b.onclick = () => setDocMode(b.dataset.mode);
-
-const cleanAbout = t => String(t || '').split('\n').map(l => l.replace(/^-{3,}\s*/, '')).filter(l => l.trim()).join(' ');
-function exampleBlock(code) {
-  const wrap = el('div', 'ref-ex');
-  const pre = el('pre', 'ref-code');
-  pre.innerHTML = window.highlightLua(code);
-  const ta = el('textarea', 'ref-edit hidden');
-  ta.value = code;
-  ta.spellcheck = false;
-  ta.rows = Math.min(14, code.split('\n').length + 1);
-  const bar = el('div', 'ref-actions');
-  const btn = (name, label, title) => { const b = el('button', 'ghost-btn small'); b.type = 'button'; b.title = title; b.append(icon(name), label); bar.appendChild(b); return b; };
-  const run = btn('play', 'Run', 'Run this example in the game (the output goes to the Console tab)');
-  const edit = btn('pencil', 'Edit', 'Change the example before you run it');
-  const copy = btn('copy', 'Copy', 'Copy the example');
-  const current = () => ta.classList.contains('hidden') ? code : ta.value;
-  run.onclick = async () => {
-    if (!bridgeUp) { toast('Start the game first, then the examples run in it', true); return; }
-    try { await api.bridge.eval(current.id, current(), target()); toast('Sent to the game. The output is in the Console tab.'); }
-    catch (err) { toast(errText(err), true); }
-  };
-  edit.onclick = () => {
-    const editing = ta.classList.toggle('hidden') === false;
-    pre.classList.toggle('hidden', editing);
-    edit.lastChild.textContent = editing ? 'Done' : 'Edit';
-    if (editing) ta.focus(); else pre.innerHTML = window.highlightLua(ta.value);
-  };
-  ta.addEventListener('keydown', e => {
-    if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); }
-    if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); run.onclick(); }
-  });
-  copy.onclick = async () => { await api.copy(current()); toast('Example copied'); };
-  wrap.append(pre, ta, bar);
-  return wrap;
-}
-function refCard(sig, kind, desc, example, handwritten, group) {
-  const card = el('div', 'ref-card');
-  const head = el('div', 'ref-head');
-  const name = el('code', 'ref-sig');
-  name.innerHTML = window.highlightLua(sig);
-  head.appendChild(name);
-  const badge = el('span', 'ref-badge ' + kind, kind === 'fn' ? 'function' : kind);
-  head.appendChild(badge);
-  if (handwritten) head.appendChild(el('span', 'ref-badge hand', 'hand-written'));
-  card.appendChild(head);
-  if (desc) card.appendChild(el('p', 'ref-desc', desc));
-  if (example) card.appendChild(exampleBlock(example));
-  docCards.push({ card, hay: (sig + ' ' + (desc || '') + ' ' + (example || '')).toLowerCase(), name: sig.toLowerCase(), group });
-  return card;
-}
-async function loadRef() {
-  if (docApi) return;
-  try { docApi = await api.docs.api(); } catch { docApi = { services: [], classes: [], enums: [] }; }
-  const root = $('docRef');
-  root.innerHTML = '';
-  const addGroup = (id, title, kind, about) => {
-    const sec = el('section', 'ref-group');
-    sec.id = 'ref-' + id;
-    const h = el('h2', null, title);
-    h.appendChild(el('span', 'ref-kind', kind));
-    sec.appendChild(h);
-    if (about) sec.appendChild(el('p', 'ref-about', about));
-    root.appendChild(sec);
-    const g = { id: sec.id, title, kind, section: sec, count: 0 };
-    docGroups.push(g);
-    return g;
-  };
-  for (const s of docApi.services) {
-    const g = addGroup(s.name, s.name, 'service', cleanAbout(s.about));
-    for (const it of s.items) {
-      const sig = it.kind === 'fn' ? `Services.${s.name}.${it.name}(${it.params || ''})` : `Services.${s.name}.${it.name}`;
-      g.section.appendChild(refCard(sig, it.kind, it.desc, it.example, it.handwritten, g));
-      g.count++;
-    }
-  }
-  for (const c of docApi.classes) {
-    const g = addGroup(c.name, c.name, 'object');
-    for (const it of c.items) {
-      const lower = c.name.charAt(0).toLowerCase() + c.name.slice(1);
-      if (it.kind === 'field') {
-        const desc = it.type ? `(${it.type}) ${it.desc || ''}` : it.desc;
-        g.section.appendChild(refCard(`${lower}.${it.name}`, 'field', desc, it.example, it.handwritten, g));
-        g.count++;
-        continue;
-      }
-      const owner = it.sep === ':' ? lower : c.name;
-      g.section.appendChild(refCard(`${owner}${it.sep}${it.name}(${it.params || ''})`, 'method', it.desc, it.example, it.handwritten, g));
-      g.count++;
-    }
-  }
-  if (docApi.enums && docApi.enums.length) {
-    const g = addGroup('Enums', 'Enum', 'enums', 'Fixed lists of values. Type Enum.Name. in the editor to see every value.');
-    const list = el('div', 'ref-enums');
-    for (const e of docApi.enums) {
-      const name = typeof e === 'string' ? e : e.name;
-      const chip = el('code', 'ref-enum', 'Enum.' + name);
-      list.appendChild(chip);
-      docCards.push({ card: chip, hay: ('enum.' + name).toLowerCase(), name: ('enum.' + name).toLowerCase(), group: g });
-    }
-    g.section.appendChild(list);
-  }
-  root.appendChild(el('p', 'ref-empty hidden', 'Nothing found. Try another word, for example "break", "attack" or "hook".'));
-}
-function renderToc() {
-  const q = $('docSearch').value.trim().toLowerCase();
-  const ul = $('docToc');
-  ul.innerHTML = '';
-  if (docMode === 'ref') return renderRefToc(q, ul);
-  let items = docToc;
-  if (q) {
-    // search headings and the text below each heading
-    const body = $('docBody');
-    items = docToc.filter(t => {
-      if (t.text.toLowerCase().includes(q)) return true;
-      const h = body.querySelector('#' + CSS.escape(t.id));
-      let n = h && h.nextElementSibling, text = '';
-      while (n && !/^H[1-3]$/.test(n.tagName)) { text += n.textContent; n = n.nextElementSibling; }
-      return text.toLowerCase().includes(q);
-    });
-  }
-  for (const t of items) {
-    const li = el('li', 'h' + t.level + (q ? ' hit' : ''), t.text);
-    li.onclick = () => { const target = $('docBody').querySelector('#' + CSS.escape(t.id)); target && target.scrollIntoView({ block: 'start' }); };
-    ul.appendChild(li);
-  }
-  if (!items.length) ul.appendChild(el('li', null, 'Nothing found'));
-}
-function renderRefToc(q, ul) {
-  // filter the cards: every word must appear; a word with ":" or "." also matches the signature (":Destroy")
-  const words = q.split(/\s+/).filter(Boolean);
-  const hits = new Map();
-  for (const c of docCards) {
-    const show = !words.length || words.every(w => (/^[:.]/.test(w) ? c.name : c.hay).includes(w));
-    c.card.classList.toggle('hidden', !show);
-    if (show) hits.set(c.group, (hits.get(c.group) || 0) + 1);
-  }
-  let any = false, lastKind = null;
-  for (const g of docGroups) {
-    const n = hits.get(g) || 0;
-    g.section.classList.toggle('hidden', n === 0);
-    if (!n) continue;
-    any = true;
-    if (g.kind !== lastKind) { ul.appendChild(el('li', 'h1', g.kind === 'service' ? 'Services' : g.kind === 'object' ? 'Objects' : 'Enums')); lastKind = g.kind; }
-    const li = el('li', 'h2' + (words.length ? ' hit' : ''));
-    li.append(el('span', null, g.title), el('span', 'toc-count', String(n)));
-    li.onclick = () => g.section.scrollIntoView({ block: 'start' });
-    ul.appendChild(li);
-  }
-  const empty = $('docRef').querySelector('.ref-empty');
-  if (empty) empty.classList.toggle('hidden', any);
-  if (!any) ul.appendChild(el('li', null, 'Nothing found'));
-  if (words.length) $('docRef').scrollTop = 0;
-}
-let docSearchTimer = 0;
-$('docSearch').oninput = () => { clearTimeout(docSearchTimer); docSearchTimer = setTimeout(renderToc, 120); };
-$('docBody').addEventListener('click', e => {
-  const a = e.target.closest('a[data-anchor]');
-  if (!a) return;
-  const target = $('docBody').querySelector('#' + CSS.escape(a.dataset.anchor));
-  target && target.scrollIntoView({ block: 'start' });
+const loadDocs = window.createDocsView({
+  api, el, $, icon, toast, errText, confirmBox,
+  isActive: () => activeTab === 'docs',
+  game: () => ({ id: current?.id, up: bridgeUp, pid: target() }),
 });
-$('docCopy').onclick = async () => {
-  if (docText === null) { try { docText = await api.docs.get(); } catch { docText = ''; } }
-  await api.copy(docText);
-  toast('The whole API reference is in the clipboard. Paste it into your AI chat.');
-};
-$('docOpen').onclick = () => api.docs.open();
 
 // ---------------------------------------------------------------- settings
-$('settingsForm').memoryMb.oninput = e => { $('memoryValue').textContent = fmtGb(Number(e.target.value)); };
+$('settingsForm').elements.memoryMb.oninput = e => { $('memoryValue').textContent = fmtGb(Number(e.target.value)); };
 $('settingsForm').onsubmit = async e => {
   e.preventDefault();
-  const f = e.target;
-  state = await call(api.saveInstance, {
-    id: current.id, name: f.name.value, memoryMb: f.memoryMb.value, width: f.width.value, height: f.height.value,
-    jvmArgs: f.jvmArgs.value, javaPath: f.javaPath.value,
-  });
-  state = await call(api.setOption, 'closeOnLaunch', $('closeOnLaunch').checked);
+  const form = e.target, f = form.elements, id = current.id;
+  const request = form.saveRequest = {};
+  let next;
+  try {
+    next = await call(api.saveInstance, {
+      id, name: f.name.value, memoryMb: f.memoryMb.value, width: f.width.value, height: f.height.value,
+      jvmArgs: f.jvmArgs.value, javaPath: f.javaPath.value, closeOnLaunch: $('closeOnLaunch').checked,
+    });
+  } catch { return; }
+  if (form.saveRequest !== request || id !== current.id || next.selected !== id) return;
+  state = next;
   render();
   toast('Settings saved');
 };
 $('deleteInstanceBtn').onclick = async () => {
+  const id = current.id;
   if (!(await confirmBox('Remove instance', `Remove "${current.name}" from the list? Its files (worlds, scripts, mods) stay on disk.`, 'Remove'))) return;
-  state = await call(api.deleteInstance, current.id);
+  if (id !== current.id || !await canDiscard() || id !== current.id) return;
+  let next;
+  try { next = await call(api.deleteInstance, id); } catch { return; }
+  launchFailures.delete(id);
+  if (current.id !== id) return;
+  state = next;
   closeEditor();
   render();
   refreshTab();
 };
 
 // ---------------------------------------------------------------- account & instances
-// Account manager: several Microsoft and offline accounts; the active one is used by PLAY, ▶ starts one more game.
-function renderAccounts() {
-  const box = $('accountList');
-  box.innerHTML = '';
-  if (!state.accounts.length) { box.appendChild(el('div', 'empty-accounts', 'No accounts yet. Add a Microsoft account or an offline name.')); return; }
-  for (const a of state.accounts) {
-    const row = el('div', 'account-row' + (a.active ? ' active' : ''));
-    const av = el('div', 'avatar', a.name.slice(0, 2).toUpperCase());
-    row.appendChild(av);
-    const who = el('div', 'who');
-    who.appendChild(el('b', null, a.name));
-    const playing = a.playing.length ? ' · playing' : '';
-    who.appendChild(el('small', null, (a.type === 'msa' ? 'Microsoft account' : 'Offline') + playing));
-    row.appendChild(who);
-    if (a.active) row.appendChild(el('span', 'tag', 'used by PLAY'));
-    else {
-      const use = el('button', 'ghost-btn', 'Use');
-      use.type = 'button';
-      use.title = 'Use this account for PLAY';
-      use.onclick = async () => { state = await call(api.selectAccount, a.id); render(); renderAccounts(); };
-      row.appendChild(use);
-    }
-    const play = el('button', 'icon-btn');
-    play.type = 'button';
-    play.title = a.playing.length ? 'Already playing' : 'Start a game with this account now (more games can run at once)';
-    play.disabled = a.playing.length > 0 || state.busy;
-    play.appendChild(icon('play'));
-    play.onclick = async () => { $('accountsModal').hidden = true; await startGame(a.id); };
-    row.appendChild(play);
-    const del = el('button', 'icon-btn');
-    del.type = 'button';
-    del.title = 'Remove this account from Luancher';
-    del.appendChild(icon('trash'));
-    del.onclick = async () => {
-      $('accountsModal').hidden = true;
-      if (!(await confirmBox('Remove account', `Remove ${a.name} from Luancher? You can add it again later.`, 'Remove'))) { $('accountsModal').hidden = false; return; }
-      state = await call(api.removeAccount, a.id);
-      render();
-      $('accountsModal').hidden = false;
-      renderAccounts();
-    };
-    row.appendChild(del);
-    box.appendChild(row);
-  }
-}
-let accountsDone = null;
-function openAccounts() {
-  renderAccounts();
-  $('accountsModal').hidden = false;
-  return new Promise(resolve => { accountsDone = resolve; });
-}
-function closeAccounts() {
-  $('accountsModal').hidden = true;
-  if (accountsDone) { accountsDone(Boolean(state.account && state.account.name)); accountsDone = null; }
-}
-$('accountsClose').onclick = closeAccounts;
-$('accountsModal').onclick = e => { if (e.target === $('accountsModal')) closeAccounts(); };
-$('addMsaBtn').onclick = async () => {
-  toast('Sign in in the Microsoft window');
-  try {
-    state = await api.loginMicrosoft();
-    toast('Signed in as ' + state.account.name);
-  } catch (err) { toast(errText(err), true); }
-  render();
-  renderAccounts();
-};
-$('addOfflineBtn').onclick = async () => {
-  $('accountsModal').hidden = true;
-  const name = await prompt({
-    title: 'Offline name', text: 'Any name for singleplayer and offline servers. 3-16 characters: letters, digits or _.', value: '', ok: 'Add',
-    validate: v => (/^[A-Za-z0-9_]{3,16}$/.test(v) ? null : 'The name must have 3-16 characters: letters, digits or _'),
-  });
-  if (name) { state = await call(api.setAccount, name); render(); }
-  $('accountsModal').hidden = false;
-  renderAccounts();
-};
-const editAccount = openAccounts;
-$('editAccountBtn').onclick = editAccount;
-$('accountCard').ondblclick = editAccount;
+const { openAccounts, closeAccounts } = initAccounts();
 
 let versionCache = null;
 $('newInstanceBtn').onclick = async () => {
@@ -1427,14 +1577,23 @@ $('newInstanceBtn').onclick = async () => {
     validate: v => (v.name ? null : 'Give it a name'),
   });
   if (!r) return;
-  state = await call(api.createInstance, r);
+  if (!await canDiscard()) return;
+  const id = current.id;
+  let next;
+  try { next = await call(api.createInstance, r); } catch { return; }
+  if (id !== current.id) return;
+  state = next;
   closeEditor();
   render();
   refreshTab();
 };
 
-document.querySelectorAll('[data-folder]').forEach(b => { b.onclick = () => call(api.openFolder, current.id, b.dataset.folder); });
-document.querySelectorAll('[data-win]').forEach(b => { b.onclick = () => api.window(b.dataset.win); });
+document.querySelectorAll('[data-folder]').forEach(b => {
+  b.onclick = () => call(api.openFolder, current.id, b.dataset.folder).catch(() => {});
+});
+document.querySelectorAll('[data-win]').forEach(b => {
+  b.onclick = () => call(api.window, b.dataset.win).catch(() => {});
+});
 window.addEventListener('beforeunload', e => { if (script.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------------------------------------------------------------- look (theme) and language (whole launcher)
@@ -1462,6 +1621,30 @@ function rgbHex(r, g, b) { return '#' + [r, g, b].map(v => Math.max(0, Math.min(
 function mix(hex, to, t) { const a = hexRgb(hex), b = hexRgb(to); return rgbHex(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t); }
 const okHex = h => /^#[0-9a-f]{6}$/i.test(h || '');
 
+function luminance(hex) {
+  const [r, g, b] = hexRgb(hex).map(byte => {
+    const c = byte / 255;
+    return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+  });
+  return .2126 * r + .7152 * g + .0722 * b;
+}
+
+// Keep the chosen colour. Clamp the button gradient only at its low-contrast end.
+function accentColors(hex) {
+  const dark = luminance(hex) >= .175;
+  const ink = dark ? '#000000' : '#ffffff';
+  const stop = (to, amount) => {
+    for (let i = 9; i > 0; i--) {
+      const shade = mix(hex, to, amount * i / 9);
+      if (dark ? luminance(shade) >= .175 : luminance(shade) <= .183) return shade;
+    }
+    return hex;
+  };
+  let text = hex;
+  for (let n = 1; n <= 10 && luminance(text) < .43; n++) text = mix(hex, '#ffffff', n / 10);
+  return { ink, text, light: stop('#ffffff', .18), shade: stop('#000000', .18) };
+}
+
 let look = Object.assign({}, LOOK_DEFAULT, (() => { try { return JSON.parse(localStorage.getItem('luancher.look') || '{}'); } catch { return {}; } })());
 
 // The background image of a pattern, with alpha a (0-1) and the size in pixels.
@@ -1479,20 +1662,29 @@ function patternCss(kind, a, size, rgb) {
 
 // Applies the whole look: colours, background tone, pattern, corners, size, glow and animations.
 function applyLook(l) {
-  l = Object.assign({}, LOOK_DEFAULT, l || {});
+  const source = l;
+  l = { ...LOOK_DEFAULT };
+  for (const [key, fallback] of Object.entries(LOOK_DEFAULT)) {
+    const value = source?.[key];
+    if (typeof value === typeof fallback && (typeof value !== 'number' || Number.isFinite(value))) l[key] = value;
+  }
+  if (l.scale < 80 || l.scale > 200) l.scale = LOOK_DEFAULT.scale;
   if (!okHex(l.accent)) l.accent = LOOK_DEFAULT.accent;
   if (!okHex(l.secondary)) l.secondary = LOOK_DEFAULT.secondary;
   look = l;
   const r = document.documentElement.style, hex = l.accent;
   r.setProperty('--accent', hex);
   r.setProperty('--accent-rgb', hexRgb(hex).join(', '));
-  r.setProperty('--accent-light', mix(hex, '#ffffff', 0.18));
-  r.setProperty('--accent-2', mix(hex, '#000000', 0.18));
+  const colors = accentColors(hex);
+  r.setProperty('--accent-light', colors.light);
+  r.setProperty('--accent-2', colors.shade);
+  r.setProperty('--accent-text', colors.text);
   r.setProperty('--accent-dark', mix(hex, '#000000', 0.45));
-  r.setProperty('--on-accent', mix(hex, '#000000', 0.86));
+  r.setProperty('--on-accent', colors.ink);
   r.setProperty('--second', l.secondary);
   r.setProperty('--second-rgb', hexRgb(l.secondary).join(', '));
-  let t = (TONES[l.tone] || TONES.midnight)[1];
+  if (!Object.hasOwn(TONES, l.tone)) l.tone = LOOK_DEFAULT.tone;
+  let t = TONES[l.tone][1];
   if (!t) t = TONES.midnight[1].map((c, i) => mix(c, hex, i < 2 ? 0.05 : i < 5 ? 0.07 : 0.1));
   const names = ['--bg', '--bg-2', '--panel', '--panel-2', '--panel-3', '--border', '--border-2', '--line', '--code-bg', '--hover'];
   names.forEach((n, i) => r.setProperty(n, t[i]));
@@ -1508,29 +1700,48 @@ function applyLook(l) {
   r.setProperty('--pattern-size', sz);
   r.setProperty('--radius', l.radius + 'px');
   document.body && applyBodyLook(l);
-  localStorage.setItem('luancher.look', JSON.stringify(l));
-  localStorage.setItem('luancher.theme', hex);
+  try {
+    localStorage.setItem('luancher.look', JSON.stringify(l));
+    localStorage.setItem('luancher.theme', hex);
+  } catch { /* The main process also keeps the appearance settings. */ }
   try { editor.refresh(); } catch { /* the editor is not made yet */ }
 }
+function fitWindow() {
+  const zoom = Number(document.body.style.zoom) || 1;
+  const width = window.innerWidth / zoom, height = window.innerHeight / zoom;
+  document.body.classList.toggle('compact-window', width < 880 || height < 540);
+  document.body.classList.toggle('stacked-window', width < 680 || height < 450);
+  document.body.style.setProperty('--client-height', height + 'px');
+}
+window.addEventListener('resize', fitWindow);
 function applyBodyLook(l) {
   document.body.classList.toggle('no-glow', !l.glow);
   document.body.classList.toggle('no-motion', !l.motion);
   document.body.classList.toggle('grid-cards', !!l.gridCards);
   document.body.style.zoom = String(l.scale / 100);
+  fitWindow();
 }
 applyLook(look);
 
-let lookSaveTimer = null;
+let lookSaveTimer = null, lookRevision = 0, pendingTheme = null;
 async function setLook(change, rerender = true) {
-  const accentBefore = look.accent;
+  const revision = ++lookRevision;
   applyLook(Object.assign({}, look, change));
   if (rerender) renderThemeSettings();
   clearTimeout(lookSaveTimer);
   lookSaveTimer = setTimeout(async () => {
+    const snapshot = { ...look };
     try {
-      if (look.accent !== (state.theme || '').toLowerCase() || accentBefore !== look.accent) state = await call(api.setOption, 'theme', look.accent);
-      state = await call(api.setOption, 'look', look);
-    } catch { /* shown by call */ }
+      if (pendingTheme !== null || snapshot.accent !== (state.theme || '').toLowerCase()) {
+        pendingTheme = revision;
+        const theme = await call(api.setOption, 'theme', snapshot.accent);
+        if (revision !== lookRevision) return;
+        state.theme = theme.theme;
+        pendingTheme = null;
+      }
+      const saved = await call(api.setOption, 'look', snapshot);
+      if (revision === lookRevision) state.look = saved.look;
+    } catch { /* shown by call, retry the accent on the next change */ }
   }, 200);
 }
 
@@ -1539,7 +1750,9 @@ function swatchRow(box, list, cur, onPick, withCustom) {
   for (const [name, hex] of list) {
     const b = el('button', 'swatch' + (box.id === 'secondSwatches' ? ' small' : '') + (hex === cur ? ' active' : ''));
     b.type = 'button';
-    b.title = name;
+    b.title = name + ' accent';
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', String(hex === cur));
     b.style.background = `linear-gradient(160deg, ${mix(hex, '#ffffff', 0.15)}, ${mix(hex, '#000000', 0.2)})`;
     b.onclick = () => onPick(hex);
     box.appendChild(b);
@@ -1549,6 +1762,7 @@ function swatchRow(box, list, cur, onPick, withCustom) {
     custom.title = 'Custom colour';
     const input = el('input');
     input.type = 'color';
+    input.setAttribute('aria-label', custom.title);
     input.value = cur;
     input.oninput = () => applyLook(Object.assign({}, look, box.id === 'secondSwatches' ? { secondary: input.value } : { accent: input.value }));
     input.onchange = () => onPick(input.value.toLowerCase());
@@ -1558,6 +1772,9 @@ function swatchRow(box, list, cur, onPick, withCustom) {
 }
 
 function renderThemeSettings() {
+  const prior = document.activeElement;
+  const group = prior?.closest('#themeSwatches, #secondSwatches, #toneTiles, #patternTiles');
+  const index = group ? [...group.querySelectorAll('input,button')].indexOf(prior) : -1;
   swatchRow($('themeSwatches'), THEMES, look.accent, hex => setLook({ accent: hex }), true);
   swatchRow($('secondSwatches'), SECONDS, look.secondary, hex => setLook({ secondary: hex }), true);
 
@@ -1572,6 +1789,7 @@ function renderThemeSettings() {
     sw.style.boxShadow = `inset 0 -10px 0 ${cols[2]}`;
     b.append(sw, el('span', null, name));
     b.onclick = () => setLook({ tone: id });
+    b.setAttribute('aria-pressed', String(look.tone === id));
     tones.appendChild(b);
   }
 
@@ -1587,6 +1805,7 @@ function renderThemeSettings() {
     sw.style.backgroundSize = sz;
     b.append(sw, el('span', null, name));
     b.onclick = () => setLook({ pattern: id });
+    b.setAttribute('aria-pressed', String(look.pattern === id));
     pats.appendChild(b);
   }
 
@@ -1607,7 +1826,7 @@ function renderThemeSettings() {
   slider('Pattern strength', 'patternStrength', 0, 100, 5, v => v + '%');
   slider('Pattern size', 'patternSize', 16, 64, 4, v => v + ' px');
   slider('Corner roundness', 'radius', 0, 20, 1, v => v + ' px');
-  slider('Launcher size', 'scale', 80, 130, 5, v => v + '%');
+  slider('Launcher size', 'scale', 80, 200, 5, v => v + '%');
 
   const toggles = $('lookToggles');
   toggles.innerHTML = '';
@@ -1635,13 +1854,30 @@ function renderThemeSettings() {
     sel.onchange = () => window.I18N.setLang(sel.value);
   }
   sel.value = window.I18N.lang;
+  if (index >= 0) group.querySelectorAll('input,button')[index]?.focus({ preventScroll: true });
 }
 
 // ---------------------------------------------------------------- launcher updates (GitHub Releases)
 const T = s => (window.I18N && window.I18N.t ? window.I18N.t(s) : s);
-let updateInfo = null;
+async function previousVersion() {
+  const b = $('updatePrevious');
+  if (!api.update?.previous) return;
+  try {
+    const version = await api.update.previous(false);
+    b.hidden = !version;
+    if (version) b.replaceChildren(el('span', '', 'Show previous version'), ' · v' + version);
+  } catch { b.hidden = true; }
+}
+$('updatePrevious').onclick = async () => {
+  const b = $('updatePrevious');
+  b.disabled = true;
+  try {
+    await api.update.previous(true);
+    toast('Close this launcher, then open the selected Luancher.exe to use the previous version.');
+  } catch (e) { toast(errText(e), true); }
+  finally { b.disabled = false; }
+};
 function showUpdate(info) {
-  updateInfo = info;
   const st = $('updateStatus');
   st.className = 'update-status' + (info && info.available ? ' new' : '');
   // separate text nodes, so the language switch translates the words and leaves the numbers alone
@@ -1663,10 +1899,15 @@ async function checkUpdate(manual) {
   }
 }
 async function installUpdate() {
+  if ($('updateInstall').disabled) return;
   if (state.games && state.games.length) { toast(T('Close the game first'), true); return; }
+  if (script.dirty) { toast(T('Unsaved changes'), true); switchTab('scripts'); return; }
   $('updateInstall').disabled = true;
   toast(T('Downloading the update...'));
-  try { await api.update.install(); } catch (err) { toast(errText(err), true); } finally { $('updateInstall').disabled = false; }
+  let restarting = false;
+  try { restarting = (await api.update.install()) === 'restart'; }
+  catch (err) { toast(errText(err), true); }
+  finally { $('updateInstall').disabled = restarting; }
 }
 $('updateCheck').onclick = () => checkUpdate(true);
 $('updateInstall').onclick = installUpdate;
@@ -1674,6 +1915,7 @@ $('updateInstall').onclick = installUpdate;
 // ---------------------------------------------------------------- start
 (async () => {
   state = await api.getState();
+  if (state.storageWarning) storageNotice({ message: state.storageWarning, action: state.storageAction });
   // the saved look (config) wins over this window's copy; an older config only has the theme colour
   applyLook(Object.assign({}, look, state.look || {}, okHex(state.theme) ? { accent: state.theme } : {}));
   applyBodyLook(look);
@@ -1683,10 +1925,13 @@ $('updateInstall').onclick = installUpdate;
   updateEditorButtons();
   editor.disabled = true;
   editor.refresh();
-  api.docs.completions().then(t => editor.setCompletions(t)).catch(() => {});
+  requestIdleCallback(async () => {
+    const [text, data] = await Promise.all([api.docs.completions().catch(() => ''), api.docs.api().catch(() => null)]);
+    editor.setCompletions(text, data);
+  }, { timeout: 800 });
   loadScripts();
   loadInstalledMods();
   showUpdate(null);
+  api.update?.ready?.().catch(() => {});
   setTimeout(() => checkUpdate(false), 4000);
-  if (!state.account.name) setTimeout(editAccount, 400);
-})();
+})().catch(err => toast(errText(err), true));

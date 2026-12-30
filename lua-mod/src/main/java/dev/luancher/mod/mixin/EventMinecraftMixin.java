@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.Events;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
@@ -15,31 +16,43 @@ public abstract class EventMinecraftMixin {
 
     @Inject(method = "startAttack", at = @At("HEAD"), cancellable = true)
     private void luancher$left(CallbackInfoReturnable<Boolean> cir) {
-        Minecraft mc = (Minecraft) (Object) this;
-        if (mc.player == null || !Events.active()) return;
-        if (Events.fire("click", true, () -> acc().luancher$startAttack(), Events.target(mc.hitResult, "button", "Left"))) {
-            Events.leftHeldCancelled = true;   // holding the button after a cancelled click does not mine or hit either
-            cir.setReturnValue(false);
-        }
+        if (ClientFeature.CLICK.disabled()) return;
+        try {
+            Minecraft mc = (Minecraft) (Object) this;
+            if (mc.player == null || !Events.active()) return;
+            if (Events.fire("click", true, () -> acc().luancher$startAttack(), Events.target(mc.hitResult, "button", "Left"))) {
+                Events.leftHeldCancelled = true;   // holding the button after a cancelled click does not mine or hit either
+                cir.setReturnValue(false);
+            }
+        } catch (Throwable failure) { ClientFeature.CLICK.fail(failure); }
     }
 
     @Inject(method = "continueAttack", at = @At("HEAD"), cancellable = true)
     private void luancher$holdLeft(boolean down, CallbackInfo ci) {
-        if (!down) Events.leftHeldCancelled = false;
-        else if (Events.leftHeldCancelled) ci.cancel();
+        if (ClientFeature.CLICK.disabled()) return;
+        try {
+            if (!down) Events.leftHeldCancelled = false;
+            else if (Events.leftHeldCancelled) ci.cancel();
+        } catch (Throwable failure) { ClientFeature.CLICK.fail(failure); }
     }
 
     @Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
     private void luancher$right(CallbackInfo ci) {
-        Minecraft mc = (Minecraft) (Object) this;
-        if (mc.player == null || !Events.active()) return;
-        if (Events.fire("click", true, () -> acc().luancher$startUseItem(), Events.target(mc.hitResult, "button", "Right"))) ci.cancel();
+        if (ClientFeature.CLICK.disabled()) return;
+        try {
+            Minecraft mc = (Minecraft) (Object) this;
+            if (mc.player == null || !Events.active()) return;
+            if (Events.fire("click", true, () -> acc().luancher$startUseItem(), Events.target(mc.hitResult, "button", "Right"))) ci.cancel();
+        } catch (Throwable failure) { ClientFeature.CLICK.fail(failure); }
     }
 
     @Inject(method = "pickBlockOrEntity", at = @At("HEAD"), cancellable = true)
     private void luancher$middle(CallbackInfo ci) {
-        Minecraft mc = (Minecraft) (Object) this;
-        if (mc.player == null || !Events.active()) return;
-        if (Events.fire("click", true, () -> acc().luancher$pickBlockOrEntity(), Events.target(mc.hitResult, "button", "Middle"))) ci.cancel();
+        if (ClientFeature.CLICK.disabled()) return;
+        try {
+            Minecraft mc = (Minecraft) (Object) this;
+            if (mc.player == null || !Events.active()) return;
+            if (Events.fire("click", true, () -> acc().luancher$pickBlockOrEntity(), Events.target(mc.hitResult, "button", "Middle"))) ci.cancel();
+        } catch (Throwable failure) { ClientFeature.CLICK.fail(failure); }
     }
 }

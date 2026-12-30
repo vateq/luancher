@@ -5,6 +5,16 @@
 (function (root) {
   const T = root.CodeTranslate = root.CodeTranslate || {};
 
+  // These calls return a page plus a continuation, even on the last page.
+  const pageReads = new Set(['GetEntityIndex', 'GetLoadedChunks', 'GetOnlinePlayers', 'GetRecipeBook', 'GetAdvancements',
+    'GetEquipmentIndex', 'GetActiveCooldowns', 'GetAttributeIndex', 'GetAttributeModifierIndex', 'GetEffectIndex', 'GetCommandChildren',
+    'GetRegistries', 'GetRegistryEntries', 'GetRegistryTags', 'GetRegistryTagMembers']);
+  const multiReturns = new Set([...pageReads, 'Trace', 'RequestCommandSuggestions', 'GetChunkSections', 'GetEntityCollisions', 'GetActionStatus']);
+  // A trailing s is also common in the name of a record or scalar.
+  const nonLists = new Set(['GetRecipeDetails', 'GetCommandSuggestions', 'GetAddress', 'GetClass', 'GetDetails',
+    'GetBounds', 'GetComponents', 'GetSignals', 'GetVariants', 'GetMatrices', 'GetAttributes', 'GetEventStats',
+    'GetMovementModes', 'GetStatus', 'GetImageStatus', 'GetTimes']);
+
   class PyError extends Error { constructor(line, msg) { super(`line ${line}: ${msg}`); this.line = line; } }
 
   // ------------------------------------------------------------------ tokenizer
@@ -605,7 +615,7 @@
   const SIGNAL_METHODS = new Set(['Connect', 'Once', 'Wait', 'ConnectParallel']);
   const LIST_METHODS = new Set(['append', 'extend', 'insert', 'remove', 'pop', 'sort', 'reverse', 'index', 'copy', 'clear', 'count']);
   const STR_METHODS = new Set(['upper', 'lower', 'strip', 'lstrip', 'rstrip', 'split', 'join', 'startswith', 'endswith', 'replace', 'find',
-    'format', 'isdigit', 'isalpha', 'title', 'capitalize', 'zfill', 'center', 'ljust', 'rjust']);
+    'format', 'count', 'isdigit', 'isalpha', 'title', 'capitalize', 'zfill', 'center', 'ljust', 'rjust']);
   const DICT_METHODS = new Set(['get', 'keys', 'values', 'items', 'setdefault', 'update']);
 
   class Scope {
@@ -741,7 +751,8 @@
             const m = n.func.attr;
             const ot = this.typeOf(n.func.value, scope);
             if (['upper', 'lower', 'strip', 'lstrip', 'rstrip', 'replace', 'join', 'format', 'title', 'capitalize', 'zfill'].includes(m) && (ot === 'str' || m === 'join' || m === 'format')) return 'str';
-            if (m === 'split') return 'list';
+            if (m === 'split' || m === 'GetAnimations' || m === 'GetEnumItems') return 'list';
+            if (ot === 'service' && (nonLists.has(m) || pageReads.has(m))) return null;
             if (ot === 'service' && /^Get[A-Za-z]*s$|^GetEntities$|^GetLiving$/.test(m) && !/(Is|Has)$/.test(m)) return 'list';
             if (['keys', 'values'].includes(m)) return 'list';
           }
@@ -779,6 +790,34 @@
       }
     }
 
+    // A large Lua file can turn into hundreds of Python callback definitions. Scope private
+    // callbacks with their registration so Lua 5.1 can reuse those locals after each call.
+    callbackGroups(body, scope) {
+      const first = new Map(), last = new Map(), groups = new Map();
+      const visit = (n, index) => {
+        if (!n || typeof n !== 'object') return;
+        const names = n.type === 'Name' ? [n.id] : n.type === 'FunctionDef' || n.type === 'ClassDef' ? [n.name]
+          : n.type === 'Global' || n.type === 'Nonlocal' ? n.names : [];
+        for (const name of names) {
+          if (!first.has(name)) first.set(name, index);
+          last.set(name, index);
+        }
+        for (const key of Object.keys(n)) visit(n[key], index);
+      };
+      body.forEach(visit);
+      for (let i = 0; i < body.length; i++) {
+        if (body[i].type !== 'FunctionDef') continue;
+        const start = i;
+        while (i + 1 < body.length && body[i + 1].type === 'FunctionDef') i++;
+        const end = i + 1;
+        if (!body[end] || body[end].type !== 'Expr' || body[end].value.type !== 'Call') continue;
+        const defs = body.slice(start, end);
+        if (defs.every(f => !f.decorators.length && !scope.predeclare.has(f.name) && scope.locals.has(f.name)
+          && first.get(f.name) >= start && last.get(f.name) === end)) groups.set(start, end);
+      }
+      return groups;
+    }
+
     block(body, ind, scope, endLine) {
       if (scope.predeclare.size && !scope.predeclaredOut) {
         scope.predeclaredOut = true;
@@ -786,9 +825,19 @@
         names.forEach(n => scope.declared.add(n));
         if (names.length) this.out(ind, 'local ' + names.map(luaName).join(', '));
       }
-      for (const s of body) {
+      const groups = ind === 0 && scope.locals.size > 170 ? this.callbackGroups(body, scope) : null;
+      for (let i = 0; i < body.length; i++) {
+        const s = body[i];
         this.flushComments(s.line, ind);
         this.gap(s.line);
+        if (groups && groups.has(i)) {
+          const end = groups.get(i);
+          this.out(ind, 'do');
+          this.block(body.slice(i, end + 1), ind + 1, scope, body[end].line + 1);
+          this.out(ind, 'end');
+          i = end;
+          continue;
+        }
         this.stmt(s, ind, scope);
         this.lastSrc = s.end || s.line;
       }
@@ -943,19 +992,18 @@
       const call = it.type === 'Call' && it.func.type === 'Name' ? it.func.id : null;
       const meth = it.type === 'Call' && it.func.type === 'Attribute' ? it.func.attr : null;
       if (call === 'range' && simple && names.length === 1 && !it.keywords.length) {
-        const a = it.args;
-        const v = luaName(names[0]);
-        if (a.length === 1) head = `for ${v} = 0, ${this.plusCode(a[0], -1, scope)} do`;
-        else if (a.length === 2) head = `for ${v} = ${E(a[0])}, ${this.plusCode(a[1], -1, scope)} do`;
-        else {
-          const neg = a[2].type === 'UnaryOp' && a[2].op === '-';
-          head = `for ${v} = ${E(a[0])}, ${this.plusCode(a[1], neg ? 1 : -1, scope)}, ${E(a[2])} do`;
-        }
+        head = this.rangeHead(luaName(names[0]), it.args, scope);
         idxVar = names[0];
       } else if (call === 'enumerate' && simple && names.length === 2) {
         const start = it.args[1] ? it.args[1] : it.keywords.find(k => k.arg === 'start') ? it.keywords.find(k => k.arg === 'start').value : null;
         head = `for ${luaName(names[0])}, ${luaName(names[1])} in ipairs(${E(it.args[0])}) do`;
         if (!start || (start.type === 'Num' && start.raw === '0')) shifted = names[0];
+        else if (start.type !== 'Num' || start.raw !== '1') {
+          const offset = this.temp('start');
+          this.out(ind, `local ${offset} = ${E(start)}`);
+          pre = [`${luaName(names[0])} = ${luaName(names[0])} + ${offset} - 1`];
+          idxVar = names[0];
+        } else idxVar = names[0];
       } else if (meth === 'items' && simple && names.length === 2) {
         head = `for ${luaName(names[0])}, ${luaName(names[1])} in pairs(${E(it.func.value)}) do`;
       } else if (meth === 'keys' && simple && names.length === 1) {
@@ -1131,10 +1179,29 @@
           // x = lambda ... reads better as a function
           this.emitLines(ind, this.assignName(t.id, scope, this.ex(v, scope), ind, v), s.line);
         } else if (t.type === 'Tuple' || t.type === 'List') {
-          const vals = v.type === 'Tuple' && v.elts.length === t.elts.length ? v.elts.map(e => this.ex(e, scope)).join(', ') : `unpack(${this.ex(v, scope)})`;
+          const protectedCall = v.type === 'Call' && v.func.type === 'Name'
+            && ['pcall', 'xpcall'].includes(v.func.id) && !this.lookup(scope, v.func.id);
+          const serviceTuple = v.type === 'Call' && v.func.type === 'Attribute' && multiReturns.has(v.func.attr)
+            && this.typeOf(v.func.value, scope) === 'service';
+          const vals = v.type === 'Tuple' && v.elts.length === t.elts.length ? v.elts.map(e => this.ex(e, scope)).join(', ')
+            : protectedCall || serviceTuple ? this.ex(v, scope) : `unpack(${this.ex(v, scope)})`;
           const names = t.elts.map(e => this.target(e, scope));
-          const allNew = t.elts.every(e => e.type === 'Name' && scope.locals.has(e.id) && !scope.declared.has(e.id));
-          if (allNew) t.elts.forEach(e => scope.declared.add(e.id));
+          // A block procedure may have captured just one of these locals before
+          // the assignment. Keep that binding and declare the remaining names.
+          const fresh = new Set(t.elts.filter(e => e.type === 'Name' && scope.locals.has(e.id) &&
+            !scope.declared.has(e.id)).map(e => e.id));
+          const allNew = fresh.size === t.elts.length;
+          if (!allNew && fresh.size) this.out(ind, 'local ' + [...fresh].map(luaName).join(', '));
+          fresh.forEach(id => scope.declared.add(id));
+          if (protectedCall && v.func.id === 'pcall' && v.args[0]?.type === 'Name' && v.args[0].id === 'require'
+              && !this.lookup(scope, 'require') && t.elts[1]?.type === 'Name')
+            scope.types.set(t.elts[1].id, 'library');
+          if (v.type === 'Tuple') {
+            const types = v.elts.map(e => this.typeOf(e, scope));
+            t.elts.forEach((e, i) => {
+              if (e.type === 'Name' && types[i] && !scope.types.has(e.id)) scope.types.set(e.id, types[i]);
+            });
+          }
           this.emitLines(ind, `${allNew ? 'local ' : ''}${names.join(', ')} = ${vals}`, s.line);
         } else this.emitLines(ind, `${this.target(t, scope)} = ${this.ex(v, scope)}`, s.line);
       }
@@ -1160,9 +1227,28 @@
     truth(n, scope, negate = false, min = 0) {
       const t = this.typeOf(n, scope);
       const wrap = (c, p) => (p < min ? `(${c})` : c);
+      if (n.type === 'Paren') return this.truth(n.value, scope, negate, min);
       if (n.type === 'UnaryOp' && n.op === 'not') return this.truth(n.operand, scope, !negate, min);
-      if (t === 'list' || t === 'dict' && n.type === 'Name') return wrap(t === 'list' ? `#${this.ex(n, scope, L.unary)} ${negate ? '==' : '>'} 0` : `next(${this.ex(n, scope)}) ${negate ? '==' : '~='} nil`, L.cmp);
-      if (t === 'str' && n.type === 'Name') return wrap(`${this.ex(n, scope)} ${negate ? '==' : '~='} ""`, L.cmp);
+      // Undo the explicit Lua truth check only in a condition, where a value
+      // and its boolean equivalent have the same meaning.
+      const fn = n.type === 'Call' && n.func.type === 'Paren' && n.func.value;
+      const single = fn && fn.type === 'Lambda' && fn.args.names.length === 1 && !fn.args.defaults[0] &&
+        !fn.args.vararg && !fn.args.kwarg && n.args.length === 1 && !n.keywords.length;
+      const body = single ? fn.body : n;
+      if (body.type === 'BoolOp' && body.op === 'and') {
+        const [a, b] = body.values;
+        const test = (e, k) => e.type === 'Compare' && e.ops.length === 1 && e.ops[0] === 'is not' &&
+          e.left.type === 'Name' && e.comparators[0].type === 'Const' && e.comparators[0].value === k;
+        if (test(a, 'nil') && test(b, 'false') && a.left.id === b.left.id && (!single || a.left.id === fn.args.names[0])) {
+          const value = single ? n.args[0] : a.left;
+          return negate ? wrap('not ' + this.ex(value, scope, L.unary), L.unary) : this.ex(value, scope, min);
+        }
+      }
+      // A list-returning world read can be nil in menus. Evaluate the expression exactly once.
+      if (t === 'list') return wrap(`#(${this.ex(n, scope, L.or)} or {}) ${negate ? '==' : '>'} 0`, L.cmp);
+      if (t === 'dict' && n.type === 'Name') return wrap(`next(${this.ex(n, scope)} or {}) ${negate ? '==' : '~='} nil`, L.cmp);
+      if (t === 'num') return wrap(`${this.ex(n, scope, L.cmp + 1)} ${negate ? '==' : '~='} 0`, L.cmp);
+      if (t === 'str') return wrap(`${this.ex(n, scope)} ${negate ? '==' : '~='} ""`, L.cmp);
       if (n.type === 'BoolOp' && !negate) {
         const p = n.op === 'and' ? L.and : L.or;
         return wrap(`${this.truth(n.values[0], scope, false, p)} ${n.op} ${this.truth(n.values[1], scope, false, p + 1)}`, p);
@@ -1181,6 +1267,18 @@
     ex(n, scope, min = 0) {
       const r = this.e(n, scope);
       return r.p < min ? `(${r.c})` : r.c;
+    }
+    // range() always excludes the stop value. Evaluate a non-literal step once and reject zero.
+    rangeHead(name, args, scope) {
+      if (!args.length || args.length > 3) throw new Error('range() needs one to three arguments');
+      const from = args.length === 1 ? '0' : this.ex(args[0], scope);
+      const stop = args.length === 1 ? args[0] : args[1];
+      const step = args[2] && this.ex(args[2], scope);
+      if (!step || (/^-?\d+$/.test(step) && Number(step) !== 0)) {
+        const to = this.plusCode(stop, Number(step) < 0 ? 1 : -1, scope);
+        return `for ${name} = ${from}, ${to}${step ? ', ' + step : ''} do`;
+      }
+      return `for ${name} in (function(i, stop, step) assert(step ~= 0, "range() step cannot be zero") assert(type(step) == "number" and step % 1 == 0, "range() step must be an integer") return function() if (step > 0 and i < stop) or (step < 0 and i > stop) then local v = i i = i + step return v end end end)(${from}, ${this.ex(stop, scope)}, ${step}) do`;
     }
     plusCode(n, k, scope) {
       if (n.type === 'Num' && /^\d+$/.test(n.raw)) return String(+n.raw + k);
@@ -1201,7 +1299,9 @@
     chainHas(scope, key, id) { for (let s = scope; s; s = s.parent) if (s[key].includes(id)) return true; return false; }
 
     subscript(n, scope) {
-      const base = this.ex(n.value, scope, L.atom);
+      const raw = this.ex(n.value, scope, L.atom);
+      const base = ['List', 'Tuple', 'Str', 'Dict'].includes(n.value.type) ? `(${raw})` : raw;
+      const kind = this.typeOf(n.value, scope);
       const sl = n.slice;
       if (sl.type === 'Slice') {
         const isStr = this.typeOf(n.value, scope) !== 'list';
@@ -1217,6 +1317,15 @@
         return `{unpack(${base}, ${lo}${hi ? ', ' + hi : ''})}`;
       }
       if (sl.type === 'Str') return isIdent(sl.value) ? `${base}.${sl.value}` : `${base}[${luaStr(sl.value)}]`;
+      if (kind === 'dict') return `${base}[${this.ex(sl, scope)}]`;
+      if (kind === 'str') {
+        const i = this.ex(sl, scope);
+        if (/^-?\d+$/.test(i)) {
+          const pos = Number(i) < 0 ? i : String(Number(i) + 1);
+          return `${base}:sub(${pos}, ${pos})`;
+        }
+        return `(function(s, i) if i >= 0 then i = i + 1 end return s:sub(i, i) end)(${base}, ${i})`;
+      }
       if (sl.type === 'Num' && /^\d+$/.test(sl.raw)) return `${base}[${+sl.raw + 1}]`;
       if (sl.type === 'UnaryOp' && sl.op === '-' && sl.operand.type === 'Num') {
         const k = +sl.operand.raw - 1;
@@ -1224,6 +1333,11 @@
       }
       if (sl.type === 'Name' && this.chainHas(scope, 'shifted', sl.id)) return `${base}[${luaName(sl.id)}]`;
       if (this.isIdxExpr(sl, scope) || (sl.type === 'Call' && sl.func.type === 'Name' && sl.func.id === 'len')) return `${base}[${this.plusCode(sl, 1, scope)}]`;
+      if (kind === 'list' && sl.type === 'Name') {
+        const i = this.ex(sl, scope);
+        return `${base}[(${i} < 0 and #${base} or 0) + ${i} + 1]`;
+      }
+      if (kind === 'list') return `${base}[${this.plusCode(sl, 1, scope)}]`;
       return `${base}[${this.ex(sl, scope)}]`;
     }
 
@@ -1268,9 +1382,9 @@
         }
         case 'IfExp': {
           const body = n.body;
-          if (body.type === 'Const' && body.value === 'nil') return { c: `${this.truth(n.test, scope, true, L.and + 1)} and ${E(n.orelse, L.and + 1)} or nil`, p: L.or };
-          if (body.type === 'Const' && body.value === 'false') {
-            return atom(`(function() if ${this.truth(n.test, scope)} then return false end return ${E(n.orelse)} end)()`);
+          // 'and a or b' loses a false or nil result, e.g. a model's HideInFirstPerson setting.
+          if (!['Num', 'Str', 'List', 'Dict', 'Tuple'].includes(body.type) && !(body.type === 'Const' && body.value === 'true')) {
+            return atom(`(function() if ${this.truth(n.test, scope)} then return (${E(body)}) end return (${E(n.orelse)}) end)()`);
           }
           return { c: `${this.truth(n.test, scope, false, L.and + 1)} and ${E(body, L.and + 1)} or ${E(n.orelse, L.or + 1)}`, p: L.or };
         }
@@ -1280,7 +1394,8 @@
         }
         case 'UnaryOp':
           if (n.op === 'not') { const c = this.truth(n.operand, scope, true, 0); return { c, p: /^not /.test(c) ? L.unary : L.cmp }; }
-          if (n.op === '-') return { c: `-${E(n.operand, L.unary)}`, p: L.unary };
+          // Parenthesize nested signs. Two adjacent minus signs would start a Lua comment.
+          if (n.op === '-') return { c: `-${E(n.operand, L.unary + 1)}`, p: L.unary };
           if (n.op === '+') return this.e(n.operand, scope);
           throw new PyError(0, "the '~' operator is not supported");
         case 'BinOp': return this.binop(n, scope);
@@ -1412,9 +1527,7 @@
       const call = it.type === 'Call' && it.func.type === 'Name' ? it.func.id : null;
       const meth = it.type === 'Call' && it.func.type === 'Attribute' ? it.func.attr : null;
       if (call === 'range' && names.length === 1) {
-        const a = it.args;
-        if (a.length === 1) return `for ${names[0]} = 0, ${this.plusCode(a[0], -1, scope)} do`;
-        return `for ${names[0]} = ${this.ex(a[0], scope)}, ${this.plusCode(a[1], -1, scope)}${a[2] ? ', ' + this.ex(a[2], scope) : ''} do`;
+        return this.rangeHead(names[0], it.args, scope);
       }
       if (meth === 'items' && names.length === 2) return `for ${names[0]}, ${names[1]} in pairs(${this.ex(it.func.value, scope)}) do`;
       if (call === 'enumerate' && names.length === 2) return `for ${names[0]}, ${names[1]} in ipairs(${this.ex(it.args[0], scope)}) do`;
@@ -1461,7 +1574,7 @@
           case 'repr': return atom(this.typeOf(n.args[0], scope) === 'str' ? `string.format("%q", ${A(0)})` : `tostring(${A(0)})`);
           case 'int': return atom(this.typeOf(n.args[0], scope) === 'str' ? `math.floor(tonumber(${A(0)}))` : `math.floor(${A(0)})`);
           case 'float': return atom(`tonumber(${A(0)})`);
-          case 'bool': return { c: `${this.ex(n.args[0], scope, L.and + 1)} and true or false`, p: L.or };
+          case 'bool': return n.args.length ? { c: `${this.truth(n.args[0], scope, false, L.and + 1)} and true or false`, p: L.or } : atom('false');
           case 'abs': return atom(`math.abs(${A(0)})`);
           case 'round':
             if (n.args.length < 2) return atom(`math.round(${A(0)})`);
@@ -1498,14 +1611,15 @@
           case 'dict': return atom(n.keywords.length ? this.kwTable(n.keywords, scope) : n.args.length ? `table.clone(${A(0)})` : '{}');
           case 'set': return atom(n.args.length ? `(function() local r, seen = {}, {} for _, v in ipairs(${A(0)}) do if not seen[v] then seen[v] = true r[#r + 1] = v end end return r end)()` : '{}');
           case 'range': {
-            const a = n.args;
-            const from = a.length > 1 ? this.ex(a[0], scope) : '0';
-            const to = this.plusCode(a.length > 1 ? a[1] : a[0], -1, scope);
-            return atom(`(function() local r = {} for i = ${from}, ${to}${a[2] ? ', ' + this.ex(a[2], scope) : ''} do r[#r + 1] = i end return r end)()`);
+            const loop = this.rangeHead('i', n.args, scope);
+            return atom(`(function() local r = {} ${loop} r[#r + 1] = i end return r end)()`);
           }
           case 'isinstance': return { c: `getmetatable(${A(0)}) == ${A(1)}`, p: L.cmp };
           case 'hasattr': return { c: `${this.ex(n.args[0], scope, L.atom)}[${A(1)}] ~= nil`, p: L.cmp };
-          case 'getattr': return n.args[2] ? { c: `${this.ex(n.args[0], scope, L.atom)}[${A(1)}] or ${A(2)}`, p: L.or } : atom(`${this.ex(n.args[0], scope, L.atom)}[${A(1)}]`);
+          case 'getattr': {
+            const key = `(${A(0)})[${A(1)}]`;
+            return n.args[2] ? atom(`(function(v, default) if v == nil then return default end return v end)(${key}, ${A(2)})`) : atom(key);
+          }
           case 'setattr': return atom(`rawset(${A(0)}, ${A(1)}, ${A(2)})`);
           case 'callable': return { c: `type(${A(0)}) == "function"`, p: L.cmp };
           case 'chr': return atom(`string.char(${A(0)})`);
@@ -1556,7 +1670,7 @@
       }
       // Services / Lua libraries / imported modules: dot calls, except signal methods
       const rootType = rootName ? this.typeOfName(scope, rootName) : null;
-      if (rootType === 'service') {
+      if (rootType === 'service' || (rootType === 'library' && obj.type === 'Name')) {
         const colon = SIGNAL_METHODS.has(m) && obj.type === 'Attribute';
         return atom(`${o()}${colon ? ':' : '.'}${m}(${args()})`);
       }
@@ -1573,10 +1687,22 @@
           case 'strip': return atom(`${o()}:trim()`);
           case 'lstrip': return atom(`${o()}:gsub("^%s+", "")`);
           case 'rstrip': return atom(`${o()}:gsub("%s+$", "")`);
-          case 'split': return atom(`${o()}:split(${n.args.length ? A(0) : '" "'})`);
+          case 'split':
+            if (!n.args.length) return atom(`(function(s) local t = {} for w in s:gmatch("%S+") do t[#t + 1] = w end return t end)(${o()})`);
+            if (n.args[0].type === 'Str' && n.args[0].value) return atom(`${o()}:split(${args()})`);
+            // A nil separator means whitespace in Python. Keep trailing spaces after the last split.
+            return atom(`(function(s, sep, n) if sep ~= nil then assert(sep ~= "", "empty separator") return s:split(sep, n) end `
+              + `local t = {} for i, w in s:gmatch("()(%S+)") do if n and n >= 0 and #t >= n then t[#t + 1] = s:sub(i) break end `
+              + `t[#t + 1] = w end return t end)(${o()}, ${args()})`);
           case 'join': return atom(`table.concat(${A(0)}, ${this.ex(obj, scope)})`);
           case 'startswith': case 'endswith': return atom(`${o()}:${m}(${A(0)})`);
-          case 'replace': return atom(`(${o()}:gsub(${A(0)}, ${A(1)}))`);
+          case 'replace': {
+            // Python searches literal text. Lua patterns and replacement strings both interpret '%'.
+            const limit = n.args[2] ? `, (function(n) if n >= 0 then return n end end)(${A(2)})` : '';
+            return atom(`(${o()}:gsub(((${A(0)}):gsub("(%W)", "%%%1")), ((${A(1)}):gsub("%%", "%%%%"))${limit}))`);
+          }
+          case 'count':
+            return atom(`(function(s, p) if p == "" then return #s + 1 end local _, n = s:gsub((p:gsub("(%W)", "%%%1")), "") return n end)(${o()}, ${A(0)})`);
           case 'find': return { c: `(${o()}:find(${A(0)}, 1, true) or 0) - 1`, p: L.add };
           case 'isdigit': return { c: `${o()}:match("^%d+$") ~= nil`, p: L.cmp };
           case 'isalpha': return { c: `${o()}:match("^%a+$") ~= nil`, p: L.cmp };
@@ -1623,7 +1749,7 @@
         switch (m) {
           case 'get': {
             const key = this.subscript({ type: 'Subscript', value: obj, slice: n.args[0] }, scope);
-            return n.args.length > 1 ? { c: `${key} or ${A(1)}`, p: L.or } : atom(key);
+            return n.args.length > 1 ? atom(`(function(v, default) if v == nil then return default end return v end)(${key}, ${A(1)})`) : atom(key);
           }
           case 'keys': return atom(`table.keys(${o()})`);
           case 'values': return atom(`table.values(${o()})`);

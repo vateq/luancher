@@ -17,7 +17,7 @@ import net.minecraft.world.level.ServerExplosion;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +32,17 @@ public final class Combat {
     private Combat() {}
 
     /** Entity id -> glow outline color (RGB) set by Entity:Glow(true, color). Read by EntityGlowColorMixin. */
-    public static final Map<Integer, Integer> GLOW_COLORS = new HashMap<>();
+    public static final Map<Integer, Integer> GLOW_COLORS = new ConcurrentHashMap<>();
+
+    /** The integrated server can have the same entity IDs. Only the current client level gets overrides. */
+    public static boolean localGlow(Entity entity) {
+        return !EntityData.GLOWING.isEmpty() && entity.level().isClientSide() && entity.level() == mc().level
+            && matchesGlow(entity.getId(), entity.getUUID());
+    }
+
+    static boolean matchesGlow(int id, java.util.UUID uuid) {
+        return uuid.equals(EntityData.GLOWING.get(id));
+    }
 
     private static Minecraft mc() { return Minecraft.getInstance(); }
 
@@ -133,7 +143,7 @@ public final class Combat {
         n.put("entityGlowColor", (sc, l) -> {
             int id = (int) l.toNumber(1);
             int c = (int) l.toNumber(2);
-            if (c < 0) GLOW_COLORS.remove(id); else GLOW_COLORS.put(id, c & 0xFFFFFF);
+            EntityData.glowColor(sc, id, c);
             return NONE;
         });
     }

@@ -1,0 +1,60 @@
+# Existing calls with no declared result shape. Do not add new entries.
+# A new function must declare its result (void for no result), and a table needs named fields.
+# Keep this inventory separate from generated API data. Remove entries when adding return types.
+AccountService .GetInfo
+ActionService .Pathfind
+BindService .GetBind .WaitForKey
+Blocks .GetDeleted .PlaceBlock
+BossBarService .Find .GetBossBars
+CameraService .GetInfo .GetState .LookAt .WorldToScreen
+ChatService .CreateCommand .GetCommands .GetMessages
+CraftingService .FastCraft .GetGrid .GetRecipes .SlotCraft
+DialogService .Get .GetButtons .GetInput .WaitFor
+DiscordPresenceService .GetStatus
+EnchantService .Enchant .GetEnchantments .GetOptions .IsTableOpen
+EntityService .GetAttributes .GetDetails .GetVariants .ResetData
+EventService .GetEventTypes
+PacketService .GetFieldTypes .Resend .Send
+FileService .Delete .ListFiles .LoadConfig .ReadJSON
+FishService .GetHook
+GameService .AcceptResourcePack .Connect .GetAddress .GetDisconnectReason .GetMenuIds .GetResourcePackRequests .GetServer .GetWorlds .JoinWorld .Leave .Reconnect .Window.GetInfo
+GhostService .SpawnEntity
+HttpService .HttpGetJson .JSONDecode .PostJson
+InventoryService .GetSummary .SwapSlots
+ItemService .CanEditItems .EditItem .GetComponents .GetEnchantmentList .GetItemData .GetNbt .GetNbtTable .GiveItem .Hit .Interact .InteractStart .IsValidNbt .SetNbt .ToSnbt .UseItem .UseOffhand .WriteBook
+JavaService .Compile .ExecuteJavaCode
+Luancher .MLua.Load .MLua.Run
+MinecraftSettings .AudioSettings.Get .AudioSettings.Set .AudioSettings.get .AudioSettings.set .ChatSettings.Get .ChatSettings.Set .ChatSettings.get .ChatSettings.set .ControlSettings.Get .ControlSettings.Set .ControlSettings.get .ControlSettings.set .Get .List .VideoSettings.Get .VideoSettings.Set .VideoSettings.get .VideoSettings.set
+ModService .Call .Get .GetClass .GetEntrypoints .GetMod .GetMods .IsLoaded .New
+NotificationService .Narrate
+PlayerService .Attack .GetCritState .GetMods .GetVehicle .Info .LookAt .SetAutoSprint .SetCriticals .SetFastPlace .SetFly .SetJesus .SetNoFall .SetNoSlow
+RenderService .GetBlocks .GetEntities
+RunService .Wait
+ScoreboardService .GetDisplayed .GetObjective .GetScore .GetTeam
+ServerService .Connect .Disconnect .GetInfo .GetPlayers .Ping .Reconnect
+SidebarService .Get
+StorageService .Get
+TextureService .SetItemImage
+UserInputService .IsMouseButtonDown
+VersionService .GetVersion .GetVersionList
+VillagerService .FindTrade .FindVillagers .GetOffers .GetTrades .Trade
+WorldService .GetColumn
+BillboardMethods :Destroy
+Block :Break :Delete :GetNeighbors :PacketMine :UnDelete :Undelete
+BossBar :Destroy :Remove
+Connection :Disconnect
+Dialog :Close
+Drawing :Destroy :Remove
+Entity :LookAt :ResetData
+Face :LookAt :SilentLookAt
+Hitbox :Hide :Reset :ResetSize :SetSize :Show
+Packet :Cancel :Get :Set
+Inst :GetProperties :Remove
+Item :Drop :Equip :Hit :Interact :InteractStart :InteractStop :MoveTo :Select
+JavaObject :Call :Get :GetClassName :GetMembers :IsClass :Release :Set :ToString :ToTable
+LocalEffect :Remove
+PacketHook :SetEnabled :Unhook
+Rule :Destroy
+Signal :Wait
+Tween :Pause
+table .clone .create .deepclone .filter .keys .map .pack .reverse .values

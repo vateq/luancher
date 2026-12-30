@@ -39,6 +39,17 @@
   const any = name => ({ type: 'input_value', name });
   const drop = (name, options) => ({ type: 'field_dropdown', name, options });
   const ind = s => s.replace(/^(?=.)/gm, '  ');
+  // Preserve the supplied signed step. Blockly's standard counter reverses direction for an empty range.
+  def('lc_numeric_for', stmt('for %1 from %2 to %3 step %4 %5', [
+    { type: 'field_variable', name: 'VAR', variable: 'i' }, num('FROM'), num('TO'), num('BY'),
+    { type: 'input_statement', name: 'DO' },
+  ], '#5ba55b', 'Lua numeric loop. Use a negative step to count down. A range in the opposite direction skips the loop.'),
+  (b, g) => {
+    const name = g.getVariableName(b.getFieldValue('VAR'));
+    const step = val(b, g, 'BY', '1');
+    return 'for ' + name + ' = ' + val(b, g, 'FROM', '1') + ', ' + val(b, g, 'TO', '0')
+      + (step === '1' ? '' : ', ' + step) + ' do\n' + body(b, g) + 'end\n';
+  });
   // a name, a field, a call or a literal needs no parentheses around it
   function isAtom(c) {
     if (/^(-?\d+(\.\d+)?|"[^"\\]*"|'[^'\\]*'|nil|true|false)$/.test(c)) return true;
@@ -272,7 +283,7 @@
       { kind: 'category', name: 'Loops', categorystyle: 'loop_category', contents: [
         withNum('controls_repeat_ext', 'TIMES', 10), blk('controls_whileUntil'),
         { kind: 'block', type: 'controls_for', inputs: { FROM: { shadow: { type: 'math_number', fields: { NUM: 1 } } }, TO: { shadow: { type: 'math_number', fields: { NUM: 10 } } }, BY: { shadow: { type: 'math_number', fields: { NUM: 1 } } } } },
-        blk('controls_forEach'), blk('controls_flow_statements')] },
+        blk('lc_numeric_for'), blk('controls_forEach'), blk('controls_flow_statements')] },
       { kind: 'category', name: 'Math', categorystyle: 'math_category', contents: [
         blk('math_number'), blk('math_arithmetic'), blk('math_single'), blk('math_round'), blk('math_number_property'), blk('math_modulo'),
         { kind: 'block', type: 'math_random_int', inputs: { FROM: { shadow: { type: 'math_number', fields: { NUM: 1 } } }, TO: { shadow: { type: 'math_number', fields: { NUM: 10 } } } } },

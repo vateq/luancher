@@ -79,6 +79,56 @@ public final class Controls {
     private static volatile Track track;
     private static CameraMove camera;
 
+    private record Shot(float yaw, float pitch, CameraMove move, Track follow) {}
+    private static final LocalLayers<Shot> shots = new LocalLayers<>();
+    private static java.lang.ref.WeakReference<LocalPlayer> subject = new java.lang.ref.WeakReference<>(null);
+    private static Shot original;
+    private static float lastYaw, lastPitch;
+
+    private static boolean unchanged(LocalPlayer p) {
+        return p != null && subject.refersTo(p) && lastYaw == p.getYRot() && lastPitch == p.getXRot();
+    }
+
+    private static void beginShot(LuaScript owner, LocalPlayer p) {
+        if (!unchanged(p)) forgetCamera();
+        lastYaw = p.getYRot();
+        lastPitch = p.getXRot();
+        if (shots.empty()) {
+            subject = new java.lang.ref.WeakReference<>(p);
+            original = new Shot(lastYaw, lastPitch, null, null);
+        }
+        shots.update(new Shot(lastYaw, lastPitch, camera, track));
+        shots.put(owner, new Shot(lastYaw, lastPitch, null, null));
+    }
+
+    static void forgetCamera() {
+        original = null;
+        subject.clear();
+        shots.clear();
+        cancelCamera();
+    }
+
+    static void endShot(LuaScript owner, boolean success) {
+        if (shots.empty()) return;
+        var p = Minecraft.getInstance().player;
+        if (!unchanged(p)) { forgetCamera(); return; }
+        shots.update(new Shot(lastYaw, lastPitch, camera, track));
+        if (success) {
+            Shot shot = shots.by(owner);
+            if (shot != null && shot.move != null) shot.move.owner = null;
+            if (shot != null && shot.follow != null) shot.follow.owner = null;
+        }
+        if (!shots.end(owner, success)) return;
+        Shot previous = shots.get(original);
+        p.yRotO = lastYaw = previous.yaw;
+        p.xRotO = lastPitch = previous.pitch;
+        p.setYRot(lastYaw);
+        p.setXRot(lastPitch);
+        camera = previous.move;
+        track = previous.follow;
+        if (shots.empty()) forgetCamera();
+    }
+
     static KeyMapping mapping(String action) {
         Options o = Minecraft.getInstance().options;
         return switch (action.toLowerCase(Locale.ROOT)) {
@@ -129,10 +179,9 @@ public final class Controls {
                 it.remove();
             }
         }
-        if (camera != null && (owner == null || camera.owner == owner)) camera = null;
+        endShot(owner, false);
         if (owner == null || menuInput == owner) menuInput = null;
         if (owner == null || noMissDelay == owner) noMissDelay = null;
-        stopTrack(owner);
         if (owner != null) releaseSimulated(owner);
     }
 
@@ -234,6 +283,7 @@ public final class Controls {
         LocalPlayer p = Minecraft.getInstance().player;
         if (p == null) throw new IllegalStateException("The player is not in a world");
         pitch = Mth.clamp(pitch, -90f, 90f);
+        beginShot(owner, p);
         track = null;
         if (human && speed > 0) {
             CameraMove m = new CameraMove();
@@ -252,8 +302,8 @@ public final class Controls {
         if (speed <= 0) {
             p.setYRot(yaw);
             p.setXRot(pitch);
-            p.yRotO = yaw;
-            p.xRotO = pitch;
+            p.yRotO = lastYaw = yaw;
+            p.xRotO = lastPitch = pitch;
             camera = null;
             return;
         }
@@ -280,6 +330,12 @@ public final class Controls {
     }
 
     static boolean cameraMoving() { return camera != null || track != null; }
+
+    static void cancelCamera(LuaScript owner) {
+        var p = Minecraft.getInstance().player;
+        if (p != null && cameraMoving()) beginShot(owner, p);
+        cancelCamera();
+    }
 
     static void cancelCamera() { camera = null; track = null; }
 
@@ -325,12 +381,15 @@ public final class Controls {
         p.setXRot(p.getXRot() + dp);
         p.yRotO += dy;
         p.xRotO += dp;
+        lastYaw = p.getYRot();
+        lastPitch = p.getXRot();
     }
 
     /** Called every rendered frame (before the camera is placed), so rotations are smooth at any FPS. */
     static void frame() {
         LocalPlayer p = Minecraft.getInstance().player;
-        if (p == null) { camera = null; track = null; return; }
+        if (camera == null && track == null) return;
+        if (p == null || !subject.refersTo(p)) { forgetCamera(); return; }
         long now = System.nanoTime();
         Track tr = track;
         if (tr != null) { frameTrack(p, tr, now); return; }
@@ -339,7 +398,7 @@ public final class Controls {
         // The player moved the mouse: manual control always wins.
         if (Math.abs(Mth.wrapDegrees(p.getYRot() - m.lastYaw)) > 0.5f || Math.abs(p.getXRot() - m.lastPitch) > 0.5f) {
             camera = null;
-            m.owner.queue("camera", "cancelled");
+            if (m.owner != null) m.owner.queue("camera", "cancelled");
             return;
         }
         double dt = Math.min(0.1, (now - m.lastNs) / 1e9);
@@ -353,7 +412,7 @@ public final class Controls {
             m.lastPitch = p.getXRot();
             if (Math.abs(dyaw) <= step && Math.abs(dpitch) <= step) {
                 camera = null;
-                m.owner.queue("camera", "done");
+                if (m.owner != null) m.owner.queue("camera", "done");
             }
             return;
         }
@@ -388,13 +447,14 @@ public final class Controls {
                 return;
             }
             camera = null;
-            m.owner.queue("camera", "done");
+            if (m.owner != null) m.owner.queue("camera", "done");
         }
     }
 
     static void startTrack(LuaScript owner, int entity, double speed, boolean human) {
         LocalPlayer p = Minecraft.getInstance().player;
         if (p == null) throw new IllegalStateException("The player is not in a world");
+        beginShot(owner, p);
         Track t = new Track();
         t.owner = owner;
         t.entity = entity;
@@ -418,14 +478,14 @@ public final class Controls {
     private static void frameTrack(LocalPlayer p, Track tr, long now) {
         if (Math.abs(Mth.wrapDegrees(p.getYRot() - tr.lastYaw)) > 0.5f || Math.abs(p.getXRot() - tr.lastPitch) > 0.5f) {
             track = null;
-            tr.owner.queue("camera", "cancelled");
+            if (tr.owner != null) tr.owner.queue("camera", "cancelled");
             return;
         }
         var level = Minecraft.getInstance().level;
         var e = level == null ? null : level.getEntity(tr.entity);
         if (e == null || e.isRemoved()) {
             track = null;
-            tr.owner.queue("camera", "lost");
+            if (tr.owner != null) tr.owner.queue("camera", "lost");
             return;
         }
         double dt = Math.min(0.05, (now - tr.lastNs) / 1e9);

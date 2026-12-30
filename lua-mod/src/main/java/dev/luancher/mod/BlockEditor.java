@@ -14,9 +14,6 @@ import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -177,9 +174,9 @@ final class BlockEditor extends ScriptTab {
     BlockEditor(String relName) {
         this.fileName = relName;
         loadDefs();
-        Path file = ScriptManager.scriptsDir().resolve(relName);
         try {
-            originalText = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8).replace("\r\n", "\n") : "";
+            String content = ScriptManager.disk().readIfPresent(relName);
+            originalText = content == null ? "" : content.replace("\r\n", "\n");
         } catch (Exception e) {
             originalText = "";
             loadProblem = "Could not read the file: " + e.getMessage();
@@ -666,29 +663,32 @@ final class BlockEditor extends ScriptTab {
         // workspace
         int wx = wsX(), ww = wsW(), wh = wsH();
         g.enableScissor(wx, y0, wx + ww, y0 + wh);
-        drawGrid(g, wx, ww, wh);
-        g.pose().pushMatrix();
-        g.pose().translate((float) (wx + panX), (float) (y0 + panY));
-        g.pose().scale((float) zoom, (float) zoom);
-        for (Blk b : tops) drawStack(g, b);
-        if (candidate != null) drawCandidate(g);
-        if (dragging != null && !dragFromFlyOver(mx)) drawStack(g, dragging);
-        g.pose().popMatrix();
-        if (tops.isEmpty() && dragging == null) {
-            String hint = loadProblem != null ? loadProblem : "Drag a block from a category on the left (start with Events).";
-            Ui.text(g, font, Ui.fit(font, hint, ww - 20), wx + 12, y0 + 14, loadProblem != null ? Ui.WARN : Ui.MUTED);
-        }
-        drawWorkspaceButtons(g, mx, my);
-        g.disableScissor();
+        try {
+            drawGrid(g, wx, ww, wh);
+            g.pose().pushMatrix();
+            try {
+                g.pose().translate((float) (wx + panX), (float) (y0 + panY));
+                g.pose().scale((float) zoom, (float) zoom);
+                for (Blk b : tops) drawStack(g, b);
+                if (candidate != null) drawCandidate(g);
+                if (dragging != null && !dragFromFlyOver(mx)) drawStack(g, dragging);
+            } finally { g.pose().popMatrix(); }
+            if (tops.isEmpty() && dragging == null) {
+                String hint = loadProblem != null ? loadProblem : "Drag a block from a category on the left (start with Events).";
+                Ui.text(g, font, Ui.fit(font, hint, ww - 20), wx + 12, y0 + 14, loadProblem != null ? Ui.WARN : Ui.MUTED);
+            }
+            drawWorkspaceButtons(g, mx, my);
+        } finally { g.disableScissor(); }
         drawCategories(g, mx, my);
         drawFlyout(g, mx, my);
         if (dragging != null && dragFromFlyOver(mx)) {
             // over the palette: drawn on top, it is deleted when dropped here
             g.pose().pushMatrix();
-            g.pose().translate((float) (wx + panX), (float) (y0 + panY));
-            g.pose().scale((float) zoom, (float) zoom);
-            drawStack(g, dragging);
-            g.pose().popMatrix();
+            try {
+                g.pose().translate((float) (wx + panX), (float) (y0 + panY));
+                g.pose().scale((float) zoom, (float) zoom);
+                drawStack(g, dragging);
+            } finally { g.pose().popMatrix(); }
         }
         if (showLua) drawLua(g);
         drawStatus(g);
@@ -818,23 +818,24 @@ final class BlockEditor extends ScriptTab {
         int x = catX(), h = wsH();
         g.fill(x, y0, x + CAT_W, y0 + h, 0xFF151922);
         g.enableScissor(x, y0, x + CAT_W, y0 + h);
-        catRows.clear();
-        int y = y0 + 3 - catScroll;
-        for (int i = 0; i < flatCats.size(); i++) {
-            JsonObject c = flatCats.get(i);
-            int d = catDepth.get(i);
-            boolean sel = i == category;
-            boolean hover = Ui.inside(mx, my, x, y, CAT_W, 12);
-            if (sel) g.fill(x, y, x + CAT_W, y + 12, 0xFF2B3346); else if (hover) g.fill(x, y, x + CAT_W, y + 12, 0xFF1E2430);
-            g.fill(x + 3 + d * 8, y + 2, x + 6 + d * 8, y + 10, colourOf(c.get("colour")));
-            String name = c.get("name").getAsString();
-            boolean hasSub = c.has("sub") && c.getAsJsonArray("sub").size() > 0;
-            if (hasSub) name = (servicesOpen ? "▾ " : "▸ ") + name;
-            Ui.text(g, font, Ui.fit(font, name, CAT_W - 12 - d * 8), x + 9 + d * 8, y + 2, sel ? Ui.TEXT : 0xFFC8CDD8);
-            catRows.add(new int[]{i, y});
-            y += 12;
-        }
-        g.disableScissor();
+        try {
+            catRows.clear();
+            int y = y0 + 3 - catScroll;
+            for (int i = 0; i < flatCats.size(); i++) {
+                JsonObject c = flatCats.get(i);
+                int d = catDepth.get(i);
+                boolean sel = i == category;
+                boolean hover = Ui.inside(mx, my, x, y, CAT_W, 12);
+                if (sel) g.fill(x, y, x + CAT_W, y + 12, 0xFF2B3346); else if (hover) g.fill(x, y, x + CAT_W, y + 12, 0xFF1E2430);
+                g.fill(x + 3 + d * 8, y + 2, x + 6 + d * 8, y + 10, colourOf(c.get("colour")));
+                String name = c.get("name").getAsString();
+                boolean hasSub = c.has("sub") && c.getAsJsonArray("sub").size() > 0;
+                if (hasSub) name = (servicesOpen ? "▾ " : "▸ ") + name;
+                Ui.text(g, font, Ui.fit(font, name, CAT_W - 12 - d * 8), x + 9 + d * 8, y + 2, sel ? Ui.TEXT : 0xFFC8CDD8);
+                catRows.add(new int[]{i, y});
+                y += 12;
+            }
+        } finally { g.disableScissor(); }
     }
 
     // ---- the blocks of the chosen category
@@ -926,24 +927,26 @@ final class BlockEditor extends ScriptTab {
         g.fill(fx, y0, fx + FLY_W, y0 + h, 0xFF1B2030);
         g.fill(fx + FLY_W - 1, y0, fx + FLY_W, y0 + h, Ui.BORDER);
         g.enableScissor(fx, y0, fx + FLY_W - 1, y0 + h);
-        int by = y0 + 4 - flyScroll;
-        for (int i = 0; i < flyButtonLabels.size(); i++) {
-            boolean hover = Ui.inside(mx, my, fx + 6, by, FLY_W - 14, 14);
-            Ui.button(g, font, fx + 6, by, FLY_W - 14, 14, flyButtonLabels.get(i), hover, 0);
-            by += 18;
-        }
-        g.pose().pushMatrix();
-        g.pose().translate((float) fx, (float) (y0 - flyScroll));
-        g.pose().scale(FLY_Z, FLY_Z);
-        if (flyLabel != null) {
-            List<String> lines = Ui.wrap(font, flyLabel, (int) ((FLY_W - 12) / FLY_Z));
-            int ly = (int) ((4 + flyButtonLabels.size() * 18) / FLY_Z);
-            for (int i = 0; i < lines.size(); i++) Ui.text(g, font, lines.get(i), 8, ly + i * 10, Ui.MUTED);
-        }
-        for (Blk b : flyBlocks) drawStack(g, b);
-        g.pose().popMatrix();
-        if (flyBlocks.isEmpty() && flyButtonLabels.isEmpty()) Ui.text(g, font, "No blocks here", fx + 8, y0 + 8, Ui.MUTED);
-        g.disableScissor();
+        try {
+            int by = y0 + 4 - flyScroll;
+            for (int i = 0; i < flyButtonLabels.size(); i++) {
+                boolean hover = Ui.inside(mx, my, fx + 6, by, FLY_W - 14, 14);
+                Ui.button(g, font, fx + 6, by, FLY_W - 14, 14, flyButtonLabels.get(i), hover, 0);
+                by += 18;
+            }
+            g.pose().pushMatrix();
+            try {
+                g.pose().translate((float) fx, (float) (y0 - flyScroll));
+                g.pose().scale(FLY_Z, FLY_Z);
+                if (flyLabel != null) {
+                    List<String> lines = Ui.wrap(font, flyLabel, (int) ((FLY_W - 12) / FLY_Z));
+                    int ly = (int) ((4 + flyButtonLabels.size() * 18) / FLY_Z);
+                    for (int i = 0; i < lines.size(); i++) Ui.text(g, font, lines.get(i), 8, ly + i * 10, Ui.MUTED);
+                }
+                for (Blk b : flyBlocks) drawStack(g, b);
+            } finally { g.pose().popMatrix(); }
+            if (flyBlocks.isEmpty() && flyButtonLabels.isEmpty()) Ui.text(g, font, "No blocks here", fx + 8, y0 + 8, Ui.MUTED);
+        } finally { g.disableScissor(); }
     }
 
     private void drawWorkspaceButtons(GuiGraphicsExtractor g, int mx, int my) {
@@ -973,36 +976,40 @@ final class BlockEditor extends ScriptTab {
             luaFuture = JsBridge.call("blocksLua", state().toString());
         }
         g.enableScissor(lx + 1, y0, lx + lw, y0 + h);
-        String[] lines = luaText.split("\n", -1);
-        int lh = 9;
-        int first = Math.max(0, luaScroll);
-        for (int i = first; i < lines.length; i++) {
-            int y = y0 + 4 + (i - first) * lh;
-            if (y > y0 + h) break;
-            String l = lines[i];
-            int col = l.trim().startsWith("--") ? 0xFF6A7387 : 0xFFD7DBE6;
-            g.pose().pushMatrix();
-            g.pose().translate(lx + 5, y);
-            g.pose().scale(0.85f, 0.85f);
-            Ui.code(g, font, l, 0, 0, col);
-            g.pose().popMatrix();
-        }
-        g.disableScissor();
+        try {
+            String[] lines = luaText.split("\n", -1);
+            int lh = 9;
+            int first = Math.max(0, luaScroll);
+            for (int i = first; i < lines.length; i++) {
+                int y = y0 + 4 + (i - first) * lh;
+                if (y > y0 + h) break;
+                String l = lines[i];
+                int col = l.trim().startsWith("--") ? 0xFF6A7387 : 0xFFD7DBE6;
+                g.pose().pushMatrix();
+                try {
+                    g.pose().translate(lx + 5, y);
+                    g.pose().scale(0.85f, 0.85f);
+                    Ui.code(g, font, l, 0, 0, col);
+                } finally { g.pose().popMatrix(); }
+            }
+        } finally { g.disableScissor(); }
     }
 
     private void drawStatus(GuiGraphicsExtractor g) {
         int y = y0 + height - 11;
         String msg = System.currentTimeMillis() < statusUntil ? status
             : "Drag blocks in · click a field to change it · right click a block for more · Del removes · Ctrl+Z undo";
-        Ui.text(g, font, Ui.fit(font, msg, width - 120), x0 + 3, y, System.currentTimeMillis() < statusUntil ? Ui.ACCENT : Ui.MUTED);
         LuaScript s = script();
-        String st = s == null ? "not run" : switch (s.status()) {
-            case RUNNING -> "● running" + (executions() > 1 ? " ×" + executions() : "");
-            case ERROR -> "● error";
-            case CLEARED -> "○ reset";
-            default -> "○ finished";
+        String st = Ui.fit(font, CodeEditor.statusText(s, executions()), width - 6);
+        int color = s == null ? Ui.MUTED : switch (s.status()) {
+            case RUNNING -> s.errorKind() == LuaScript.ErrorKind.CALLBACK ? Ui.WARN : Ui.ACCENT;
+            case ERROR -> Ui.DANGER;
+            default -> Ui.MUTED;
         };
-        int color = s == null ? Ui.MUTED : switch (s.status()) { case RUNNING -> Ui.ACCENT; case ERROR -> Ui.DANGER; default -> Ui.MUTED; };
+        int room = width - tw(st) - 12;
+        String error = CodeEditor.errorSummary(s);
+        if (room > 12) Ui.text(g, font, Ui.fit(font, error == null ? msg : error, room), x0 + 3, y,
+            error != null ? Ui.DANGER : System.currentTimeMillis() < statusUntil ? Ui.ACCENT : Ui.MUTED);
         Ui.text(g, font, st, x0 + width - tw(st) - 3, y, color);
     }
 
@@ -1713,7 +1720,7 @@ final class BlockEditor extends ScriptTab {
             switch (key) {
                 case InputConstants.KEY_ESCAPE -> prompt = null;
                 case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> { Prompt p = prompt; prompt = null; p.done.accept(p.text.toString()); }
-                case InputConstants.KEY_BACKSPACE -> { if (prompt.text.length() > 0) prompt.text.setLength(prompt.text.length() - 1); }
+                case InputConstants.KEY_BACKSPACE -> { if (prompt.text.length() > 0) prompt.text.setLength(prompt.text.offsetByCodePoints(prompt.text.length(), -1)); }
                 default -> { }
             }
             return true;
@@ -1722,14 +1729,18 @@ final class BlockEditor extends ScriptTab {
             switch (key) {
                 case InputConstants.KEY_ESCAPE -> { editBlk = null; editField = null; }
                 case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER, InputConstants.KEY_TAB -> commitEdit();
-                case InputConstants.KEY_BACKSPACE -> { if (editBuf.length() > 0) editBuf.setLength(editBuf.length() - 1); }
+                case InputConstants.KEY_BACKSPACE -> { if (editBuf.length() > 0) editBuf.setLength(editBuf.offsetByCodePoints(editBuf.length(), -1)); }
                 default -> { if (ctrl && key == InputConstants.KEY_V) editBuf.append(mc.keyboardHandler.getClipboard().replace("\n", " ")); }
             }
             return true;
         }
         if (menu != null) { if (key == InputConstants.KEY_ESCAPE) { menu = null; return true; } }
         if (ctrl && key == InputConstants.KEY_S) { save(); return true; }
-        if (key == InputConstants.KEY_F5 || (ctrl && key == InputConstants.KEY_RETURN)) { run(); return true; }
+        if (key == InputConstants.KEY_F7) { flash(profileReport()); return true; }
+        if (key == InputConstants.KEY_F5 || (ctrl && key == InputConstants.KEY_RETURN)) {
+            run(e.hasShiftDown() && key == InputConstants.KEY_F5);
+            return true;
+        }
         if (ctrl && key == InputConstants.KEY_Z) { undoRedo(!e.hasShiftDown()); return true; }
         if (ctrl && key == InputConstants.KEY_Y) { undoRedo(false); return true; }
         if (ctrl && key == InputConstants.KEY_C && selected != null) { clipboard = toJson(selected, false, false); flash("Copied"); return true; }
@@ -1768,9 +1779,7 @@ final class BlockEditor extends ScriptTab {
         if (editBlk != null) commitEdit();
         try {
             String text = code();
-            Path file = ScriptManager.scriptsDir().resolve(fileName);
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, text.replace("\n", System.lineSeparator()), StandardCharsets.UTF_8);
+            ScriptManager.disk().write(fileName, text.replace("\n", System.lineSeparator()), false);
             originalText = text;
             modified = false;
             ScriptManager.refresh();
@@ -1783,10 +1792,16 @@ final class BlockEditor extends ScriptTab {
     }
 
     @Override
-    void run() {
+    void run() { run(false); }
+
+    private void run(boolean profile) {
         if (!save()) return;
-        LuaScript s = ScriptManager.execute(fileName);
-        flash(s != null ? "Running " + fileName : "Error: see the console");
+        try {
+            LuaScript s = ScriptManager.execute(fileName, profile);
+            flash(s.lastError() == null ? (profile ? "Profiling. F7 prints timings to F9" : "Running " + fileName) : s.lastError());
+        } catch (RuntimeException e) {
+            flash("Could not execute: " + e.getMessage());
+        }
     }
 
     // ------------------------------------------------------------------ self-test helpers

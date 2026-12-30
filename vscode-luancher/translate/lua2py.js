@@ -73,6 +73,7 @@
       this.lastSrc = 0;
       this.afterHeader = true;
       this.listLike = new Set();
+      this.listBuckets = new Set();
       this.analyze();
     }
 
@@ -95,7 +96,17 @@
       const fns = [{ id: 0, node: null }];
       let fid = 0;
       const self = this;
-      const declare = n => scopes[scopes.length - 1].names.add(n);
+      const declare = (name, value) => {
+        const scope = scopes[scopes.length - 1];
+        scope.names.add(name);
+        self.names.add(pyName(name)); // Generated callbacks must not hide a parameter or local.
+        if (!scope.tables) scope.tables = new Map();
+        if (value && value.type === 'TableConstructorExpression' && value.fields.length) {
+          scope.tables.set(name, value.fields.every(f => f.type === 'TableValue') ? 'list' : 'dict');
+        } else if (value && value.type === 'TableConstructorExpression') {
+          scope.tables.set(name, 'empty');
+        } else scope.tables.delete(name);
+      };
       const resolve = n => { for (let i = scopes.length - 1; i >= 0; i--) if (scopes[i].names.has(n)) return scopes[i].fn; return -1; };
       const cur = () => fns[fns.length - 1];
       const assign = name => {
@@ -127,22 +138,55 @@
         if (n.type === 'FunctionDeclaration') { fn(n); return; }
         if (n.type === 'CallExpression' || n.type === 'StringCallExpression' || n.type === 'TableCallExpression') {
           const path = self.path(n.base);
+          if (path === 'assert' && resolve(path) === -1) n._luaAssert = true;
           const args = n.arguments ? (Array.isArray(n.arguments) ? n.arguments : [n.arguments]) : [n.argument];
-          if (path && listCall.test(path) && args[0]) self.listLike.add(self.text(args[0]));
+          if (path && listCall.test(path) && args[0]) {
+            self.listLike.add(self.text(args[0]));
+            // A category map is often initialized with buckets[c] = {} and filled via buckets[item.category].
+            if (path === 'table.insert' && args[0].type === 'IndexExpression')
+              self.listBuckets.add(self.text(args[0].base));
+          }
         }
         if (n.type === 'UnaryExpression' && n.operator === '#') self.listLike.add(self.text(n.argument));
-        if (n.type === 'IndexExpression' && (n.index.type === 'NumericLiteral' || /^#/.test(self.text(n.index)))) self.listLike.add(self.text(n.base));
+        if (n.type === 'IndexExpression') {
+          if (n.index.type === 'Identifier') {
+            for (let i = scopes.length - 1; i >= 0; i--) {
+              const scope = scopes[i];
+              if (!scope.names.has(n.index.name)) continue;
+              n._pairKey = scope.pairKey === n.index.name;
+              break;
+            }
+          }
+          if (n.base.type === 'Identifier') {
+            for (let i = scopes.length - 1; i >= 0; i--) {
+              const scope = scopes[i];
+              if (!scope.names.has(n.base.name)) continue;
+              n._tableKind = scope.tables && scope.tables.get(n.base.name);
+              break;
+            }
+          }
+          if (n._tableKind === 'list' || (n._tableKind !== 'dict' && (n.index.type === 'NumericLiteral' || /^#/.test(self.text(n.index))))) {
+            self.listLike.add(self.text(n.base));
+          }
+        }
         for (const k of Object.keys(n)) if (k !== 'loc' && k !== 'range' && n[k] && typeof n[k] === 'object') expr(n[k]);
       };
       const stmt = s => {
         switch (s.type) {
           case 'LocalStatement':
             expr(s.init);
-            s.variables.forEach(v => declare(v.name));
+            s.variables.forEach((v, i) => declare(v.name, s.init[i]));
             break;
           case 'AssignmentStatement':
             expr(s.init);
-            s.variables.forEach(v => { if (v.type === 'Identifier') assign(v.name); else expr(v); });
+            s.variables.forEach((v, i) => {
+              if (v.type !== 'Identifier') { expr(v); return; }
+              assign(v.name);
+              // Block output declares locals before assigning their table literals.
+              const scope = scopes[scopes.length - 1], value = s.init[i];
+              if ((scope.names.has(v.name) || scopes.length === 1) && value && value.type === 'TableConstructorExpression')
+                declare(v.name, value);
+            });
             break;
           case 'FunctionDeclaration':
             if (s.identifier && s.identifier.type === 'Identifier') { if (s.isLocal) declare(s.identifier.name); else assign(s.identifier.name); }
@@ -153,7 +197,14 @@
           case 'RepeatStatement': block(s.body); expr(s.condition); break;
           case 'DoStatement': block(s.body); break;
           case 'ForNumericStatement': expr([s.start, s.end, s.step]); block(s.body, () => declare(s.variable.name)); break;
-          case 'ForGenericStatement': expr(s.iterators); block(s.body, () => s.variables.forEach(v => declare(v.name))); break;
+          case 'ForGenericStatement':
+            expr(s.iterators);
+            block(s.body, () => {
+              s.variables.forEach(v => declare(v.name));
+              if (s.iterators[0].type === 'CallExpression' && self.path(s.iterators[0].base) === 'pairs')
+                scopes[scopes.length - 1].pairKey = s.variables[0].name;
+            });
+            break;
           default: expr(s);
         }
       };
@@ -227,7 +278,13 @@
       switch (st.type) {
         case 'LocalStatement': return this.localStmt(st, ind);
         case 'AssignmentStatement': return this.assignStmt(st, ind);
-        case 'CallStatement': return this.simple(st, ind, () => this.expr(st.expression).c);
+        case 'CallStatement': {
+          const call = st.expression;
+          if (call._luaAssert && call.type === 'CallExpression' && call.arguments.length >= 1 && call.arguments.length <= 2) {
+            return this.simple(st, ind, () => 'assert ' + call.arguments.map(a => this.expr(a).c).join(', '));
+          }
+          return this.simple(st, ind, () => this.expr(call).c);
+        }
         case 'FunctionDeclaration': return this.funcStmt(st, ind);
         case 'ReturnStatement':
           return this.simple(st, ind, () => 'return' + (st.arguments.length ? ' ' + st.arguments.map(a => this.expr(a).c).join(', ') : ''));
@@ -282,7 +339,24 @@
       for (const l of pre) this.lines.push(l);
       this.out(ind, r);
     }
-    cond(n) { return this.expr(n, { soft: true }).c; }
+    // Lua rejects only false and nil. A hotbar slot of zero, an empty text
+    // field and an empty collection must still enter the same branch in mPy.
+    cond(n, min = 0) {
+      const wrap = (text, p) => p < min ? '(' + text + ')' : text;
+      if (n.type === 'LogicalExpression') {
+        const p = n.operator === 'and' ? P.and : P.or;
+        return wrap(this.cond(n.left, p) + ' ' + n.operator + ' ' + this.cond(n.right, p + 1), p);
+      }
+      if (n.type === 'UnaryExpression' && n.operator === 'not')
+        return wrap('not ' + this.cond(n.argument, P.not), P.not);
+      if (n.type === 'NumericLiteral' || n.type === 'StringLiteral') return 'True';
+      if (n.type === 'NilLiteral') return 'False';
+      const value = this.expr(n, { soft: true }).c;
+      if (n.type === 'BooleanLiteral' || (n.type === 'BinaryExpression' && BIN[n.operator]?.[1] === P.cmp)) return value;
+      if (n.type === 'Identifier') return wrap(value + ' is not None and ' + value + ' is not False', P.and);
+      // Do not evaluate a property, index or method twice, even if it has side effects.
+      return '(lambda v: v is not None and v is not False)(' + value + ')';
+    }
 
     localStmt(st, ind) {
       const vars = st.variables.map(v => pyName(v.name));
@@ -321,6 +395,11 @@
           this.def(name, f, ind, false);
           return this.simple(st, ind, () => `${this.expr(t[0]).c} = ${name}`);
         }
+        // Python lists cannot be assigned at len(list).
+        if (t[0].type === 'IndexExpression' && ['Identifier', 'MemberExpression'].includes(t[0].base.type)
+          && norm(this.text(t[0].index)) === '#' + norm(this.text(t[0].base)) + '+1') {
+          return this.simple(st, ind, () => `${this.expr(t[0].base).c}.append(${this.expr(f).c})`);
+        }
         // x = x + 1 -> x += 1
         if (f.type === 'BinaryExpression' && ['+', '-', '*', '/'].includes(f.operator) && this.text(f.left) === this.text(t[0])
           && t[0].type !== 'IndexExpression') {
@@ -330,7 +409,7 @@
           return this.simple(st, ind, () => `${this.expr(t[0]).c} += ${this.concatValue(f.right)}`);
         }
       }
-      return this.simple(st, ind, () => `${t.map(x => this.expr(x).c).join(', ')} = ${v.map((x, i) => this.expr(x, { hint: t[i] && t[i].type !== 'IndexExpression' ? this.text(t[i]).split(/[.:]/).pop() : null, target: t[i] ? this.text(t[i]) : null }).c).join(', ')}`);
+      return this.simple(st, ind, () => `${t.map(x => this.expr(x).c).join(', ')} = ${v.map((x, i) => this.expr(x, { hint: t[i] && t[i].type !== 'IndexExpression' ? this.text(t[i]).split(/[.:]/).pop() : null, target: t[i] ? this.text(t[i]) : null, bucket: t[i] && t[i].type === 'IndexExpression' && this.listBuckets.has(this.text(t[i].base)) }).c).join(', ')}`);
     }
 
     funcStmt(st, ind) {
@@ -386,7 +465,7 @@
       let pushed = null;
       this.simpleHeader(ind, () => {
         const p = st.iterators.length === 1 && it.type === 'CallExpression' ? this.path(it.base) : null;
-        const arg = p && it.arguments[0] ? this.expr(it.arguments[0]).c : null;
+        const arg = p && it.arguments[0] ? this.operand(it.arguments[0], p === 'pairs' ? P.atom : 0) : null;
         if (p === 'ipairs' && arg) {
           if (vars.length === 1 || vars[0] === '_') return vars.length === 1 ? `for ${vars[0]} in range(len(${arg})):` : `for ${vars[1]} in ${arg}:`;
           pushed = st.variables[0].name;
@@ -437,11 +516,13 @@
         }
         case 'IndexExpression': {
           // reading a key that may be missing (x[k] or 0, x[k] == nil, if x[k]) is .get() in Python, which gives None instead of an error
-          const soft = ctx.soft && n.index.type !== 'NumericLiteral' && !this.listLike.has(this.text(n.base))
+          // Reading a missing Lua dictionary key into a local must yield None. Keep assignment targets writable.
+          const lookup = ctx.target && (n._tableKind === 'dict' || n._tableKind === 'empty');
+          const soft = (ctx.soft || lookup) && n.index.type !== 'NumericLiteral' && !this.listLike.has(this.text(n.base))
             && !(n.index.type === 'Identifier' && this.idx.includes(n.index.name));
           const sub = { ...ctx, soft: false };
           if (soft) return { c: `${this.operand(n.base, P.atom, sub)}.get(${this.expr(n.index, sub).c})`, p: P.atom };
-          return { c: `${this.operand(n.base, P.atom, sub)}[${this.index(n.base, n.index, sub)}]`, p: P.atom };
+          return { c: `${this.operand(n.base, P.atom, sub)}[${this.index(n.base, n.index, sub, n._pairKey ? 'dict' : n._tableKind)}]`, p: P.atom };
         }
         case 'CallExpression': case 'StringCallExpression': case 'TableCallExpression': return this.call(n, ctx);
         case 'FunctionDeclaration': return this.funcExpr(n, ctx);
@@ -451,11 +532,36 @@
           if (n.operator === 'not') {
             const a = n.argument;
             if (a.type === 'BinaryExpression' && a.operator === '==') return this.expr({ ...a, operator: '~=' }, ctx);
-            return { c: `not ${this.operand(a, P.not, { ...ctx, soft: true })}`, p: P.not };
+            return { c: 'not ' + this.cond(a, P.not), p: P.not };
           }
           return { c: `-${this.operand(n.argument, P.unary, ctx)}`, p: P.unary };
         }
         case 'LogicalExpression': {
+          // Lua keeps zero, an empty string and an empty table in "test and value or fallback".
+          // A conditional evaluates only the selected branch. A possibly false or nil value still needs "or".
+          if (n.operator === 'or' && n.left.type === 'LogicalExpression' && n.left.operator === 'and') {
+            const value = n.left.right;
+            if ((value.type === 'NumericLiteral' && value.value === 0)
+              || (value.type === 'StringLiteral' && luaStrValue(value.raw) === '')
+              || (value.type === 'TableConstructorExpression' && value.fields.length === 0)
+              || (value.type === 'UnaryExpression' && value.operator !== 'not')
+              || (value.type === 'BinaryExpression' && ['+', '-', '*', '/', '^', '%', '..'].includes(value.operator))) {
+              const yes = this.operand(value, P.ifexp + 1, ctx);
+              const test = this.cond(n.left.left, P.ifexp + 1);
+              return { c: `${yes} if ${test} else ${this.operand(n.right, P.ifexp, ctx)}`, p: P.ifexp };
+            }
+          }
+          // A field read may return 0 or "". Evaluate it once, without
+          // mistaking either for a request to use the default.
+          if (n.operator === 'or' && /^(Numeric|String|Boolean|Nil)Literal$/.test(n.right.type)) {
+            const fallback = this.expr(n.right, ctx).c;
+            if (n.left.type === 'Identifier')
+              return { c: `${this.expr(n.left, ctx).c} if ${this.cond(n.left)} else ${fallback}`, p: P.ifexp };
+            if (['CallExpression', 'MemberExpression', 'IndexExpression'].includes(n.left.type)) {
+              const value = this.expr(n.left, { ...ctx, soft: true }).c;
+              return { c: `(lambda v: v if v is not None and v is not False else ${fallback})(${value})`, p: P.atom };
+            }
+          }
           const p = n.operator === 'and' ? P.and : P.or;
           const sc = { ...ctx, soft: true };
           return { c: `${this.operand(n.left, p, sc)} ${n.operator} ${this.operand(n.right, p + 1, n.operator === 'and' ? sc : ctx)}`, p };
@@ -474,7 +580,9 @@
       }
     }
 
-    index(base, idx, ctx) {
+    index(base, idx, ctx, kind) {
+      // Numeric dictionary keys are literal keys. Only sequential tables change index base.
+      if (kind === 'dict') return this.expr(idx, ctx).c;
       const b = this.text(base);
       if (idx.type === 'NumericLiteral' && Number.isInteger(idx.value)) return String(idx.value - 1);
       if (idx.type === 'UnaryExpression' && idx.operator === '#' && this.text(idx.argument) === b) return '-1';
@@ -484,7 +592,7 @@
         && idx.left.type === 'UnaryExpression' && idx.left.operator === '#' && this.text(idx.left.argument) === b) return `len(${this.expr(base, ctx).c})${idx.right.value - 1 ? ' + ' + (idx.right.value - 1) : ''}`;
       const usesIdx = idx.type === 'Identifier' ? this.idx.includes(idx.name)
         : idx.type === 'BinaryExpression' && /[+-]/.test(idx.operator) && idx.left.type === 'Identifier' && this.idx.includes(idx.left.name);
-      if (usesIdx) return this.plus(idx, -1);
+      if (usesIdx || ((kind === 'list' || this.listLike.has(b)) && idx.type !== 'StringLiteral')) return this.plus(idx, -1);
       return this.expr(idx, ctx).c;
     }
 
@@ -520,6 +628,10 @@
     args(n) { return n.arguments ? (Array.isArray(n.arguments) ? n.arguments : [n.arguments]) : [n.argument]; }
 
     call(n, ctx) {
+      // assert used as an expression also returns the checked value in Lua.
+      if (n._luaAssert && n.type === 'CallExpression') {
+        return { c: `_G["assert"](${n.arguments.map(a => this.expr(a, ctx).c).join(', ')})`, p: P.atom };
+      }
       const args = this.args(n);
       const base = n.base;
       const path = this.path(base);
@@ -608,7 +720,11 @@
       switch (m) {
         case 'upper': case 'lower': return atom(`${obj}.${m}()`);
         case 'trim': return atom(`${obj}.strip()`);
-        case 'split': return atom(`${obj}.split(${args.length ? A(0) : '","'})`);
+        case 'split': {
+          const sep = args.length && args[0].type !== 'NilLiteral' ? A(0) : '","';
+          if (sep === '""') return atom(`string.split(${obj}, "")`);
+          return atom(`${obj}.split(${sep}${args[1] ? ', ' + A(1) : ''})`);
+        }
         case 'startswith': case 'endswith': return atom(`${obj}.${m}(${A(0)})`);
         case 'contains': return { c: `${A(0)} in ${obj}`, p: P.cmp };
         case 'len': return atom(`len(${obj})`);
@@ -626,11 +742,11 @@
 
     table(n, ctx) {
       const f = n.fields;
-      if (!f.length) return { c: ctx.target && this.listLike.has(ctx.target) ? '[]' : '{}', p: P.atom };
+      if (!f.length) return { c: ctx.bucket || (ctx.target && this.listLike.has(ctx.target)) ? '[]' : '{}', p: P.atom };
       if (f.every(x => x.type === 'TableValue')) return { c: '[' + f.map(x => this.expr(x.value, { ...ctx, spread: true }).c).join(', ') + ']', p: P.atom };
       let i = 0;
       const items = f.map(x => {
-        if (x.type === 'TableKeyString') return `${this.strLit(x.key.name, ctx)}: ${this.expr(x.value, { ...ctx, hint: x.key.name }).c}`;
+        if (x.type === 'TableKeyString') return `${this.strLit(x.key.name, ctx)}: ${this.expr(x.value, { ...ctx, hint: x.key.name, bucket: false, target: ctx.target && ctx.target + '.' + x.key.name }).c}`;
         if (x.type === 'TableKey') return `${this.expr(x.key, ctx).c}: ${this.expr(x.value, ctx).c}`;
         return `${++i}: ${this.expr(x.value, ctx).c}`;
       });
@@ -688,10 +804,15 @@
   // the Lua of a block script without its header, and (dropLocals) without the "local a, b" line of the variables
   function cleanBlocksLua(src, dropLocals) {
     const blocks = /^-- .*: made with ScratchCode blocks/.test(src);
-    src = src.replace(/--\[==\[SCRATCHCODE[\s\S]*$/, '')
-      .replace(/^-- .*: made with ScratchCode blocks.*\n-- Edit the blocks there.*\n\n?/, '')
-      .replace(/^-- variables: .*\n/m, '');
-    if (blocks && dropLocals) src = src.replace(/^local [A-Za-z_][\w]*(, [A-Za-z_][\w]*)*\n/, '');
+    // Only the final metadata comment belongs to the editor. Markers in strings or earlier comments are code.
+    const marker = src.lastIndexOf('\n--[==[SCRATCHCODE');
+    if (marker >= 0 && /^--\[==\[SCRATCHCODE\s*\{[\s\S]*\}\s*\]==\]\s*$/.test(src.slice(marker + 1))) {
+      src = src.slice(0, marker + 1);
+    }
+    if (!blocks) return src;
+    src = src.replace(/^-- .*: made with ScratchCode blocks.*\r?\n-- Edit the blocks there.*\r?\n(?:\r?\n)?/, '')
+      .replace(/^-- variables: .*\r?\n/, '');
+    if (dropLocals) src = src.replace(/^local [A-Za-z_][\w]*(, [A-Za-z_][\w]*)*\r?\n/, '');
     return src;
   }
 

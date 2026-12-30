@@ -1,0 +1,311 @@
+[
+  {
+    "name": "packet receive",
+    "script": "Services.PacketService.PacketReceived:Connect(function(p) OUT=p.Direction..\":\"..p.Name..\":\"..tostring(p.Blocked) end)",
+    "release": "in:set_health:false"
+  },
+  {
+    "name": "packet reconnect",
+    "script": "local ps=Services.PacketService local function count() OUT=(OUT or 0)+1 end ps.PacketReceived:Connect(count) ps.StopListening() ps.PacketReceived:Connect(count)",
+    "release": "nil",
+    "current": "2"
+  },
+  {
+    "name": "hook:direction",
+    "script": "Services.HookService.HookPacket(\"set_health\",function(p) OUT=p.Direction..\":\"..p:Get(\"health\") end)",
+    "release": "Incoming:17"
+  },
+  {
+    "name": "hook:nil",
+    "script": "Services.HookService.HookPacket(\"set_score\",function(p) p:Set(\"display\",\"other\") p:Set(\"display\",nil) end) waitTicks(1) OUT=tostring(HOOK_REPLY)",
+    "release": "nil",
+    "current": "{\"display\":{\"Present\":false}}"
+  },
+  {
+    "name": "hook:fields",
+    "script": "Services.HookService.HookPacket(\"set_health\",function(p) OUT=p:Get(\"food\")..\":\"..p.Fields.food end)",
+    "release": "15:15"
+  },
+  {
+    "name": "packet reuse",
+    "script": "local ps=Services.PacketService local first=ps.StartCapture() OUT=tostring(first)..\":\"..#ps.GetPackets({since=first}) ps.StopCapture()",
+    "release": "1:0"
+  },
+  {
+    "name": "signal burst",
+    "script": "local e=Signal.new() spawn(function() OUT=e:Wait(1) end) e:Fire(\"first\") e:Fire(\"last\")",
+    "release": "last",
+    "current": "first"
+  },
+  {
+    "name": "signal add during dispatch",
+    "script": "local e=Signal.new() OUT=0 e:Connect(function() e:Connect(function() OUT=OUT+1 end) end) e:Fire()",
+    "release": "1",
+    "current": "0"
+  },
+  {
+    "name": "signal trailing nil",
+    "script": "local e=Signal.new() spawn(function() OUT=select(\"#\",e:Wait(1)) end) e:Fire(\"value\",nil)",
+    "release": "1",
+    "current": "2"
+  },
+  {
+    "name": "signal timeout zero",
+    "script": "local e=Signal.new() spawn(function() local value=e:Wait(0) OUT=tostring(value) end) e:Fire(42)",
+    "release": "42",
+    "current": "nil"
+  },
+  {
+    "name": "signal once",
+    "script": "local e=Signal.new() OUT=0 e:Once(function() OUT=OUT+1 end) e:Fire() e:Fire()",
+    "release": "1"
+  },
+  {
+    "name": "delay nil",
+    "script": "Services.RunService.Delay(0,function(...) OUT=select(\"#\",...) end,5,nil)",
+    "release": "1",
+    "current": "2"
+  },
+  {
+    "name": "pcall nil",
+    "script": "OUT=select(\"#\",pcall(function() return true,nil end))",
+    "release": "2",
+    "current": "3"
+  },
+  {
+    "name": "module aliases",
+    "script": "loads=0 local a=require(\"counter\") local b=require(\"counter.lua\") OUT=loads..\":\"..tostring(a==b)",
+    "release": "2:false",
+    "current": "1:true"
+  },
+  {
+    "name": "string split",
+    "script": "OUT=table.concat(string.split(\"a/b/c\",\"/\",1),\",\")",
+    "release": "a,b,c",
+    "current": "a,b/c"
+  },
+  {
+    "name": "waypoint",
+    "script": "local p=Services.WaypointService.Get(\"base\") OUT=p and p.X or \"absent\"",
+    "release": "1",
+    "current": "absent"
+  },
+  {
+    "name": "day boundary",
+    "script": "OUT=tostring(game.World.IsDay)..\":\"..tostring(Services.WorldService.IsDay())",
+    "release": "false:true",
+    "current": "true:true"
+  },
+  {
+    "name": "duplicate stacks",
+    "script": "local s=Services.ItemService local stone=s.GetItem(2) OUT=s.CountItem(stone)..\":\"..s.FindItem(stone).Slot",
+    "release": "3:1",
+    "current": "3:2"
+  },
+  {
+    "name": "offhand",
+    "script": "Services.ItemService.UseItem(\"shield\") OUT=HAND",
+    "release": "main",
+    "current": "off"
+  },
+  {
+    "name": "item slot",
+    "script": "OUT=Services.ItemService.FindItem({Id=\"stone\",Slot=2}).Slot",
+    "release": "2"
+  },
+  {
+    "name": "http false",
+    "script": "Services.HttpService.RequestAsync({Url=\"https://example.invalid\",Method=\"POST\",Body=false}) OUT=tostring(HTTP_BODY==nil)",
+    "release": "true",
+    "current": "false"
+  },
+  {
+    "name": "http content type",
+    "script": "Services.HttpService.PostAsync(\"https://example.invalid\",\"abc\",\"text/plain\") OUT=tostring(HTTP_HEADERS and HTTP_HEADERS:find(\"text/plain\",1,true)~=nil)",
+    "release": "true"
+  },
+  {
+    "name": "post json false",
+    "script": "OUT=type(Services.HttpService.PostJson(\"https://example.invalid\",{}))",
+    "release": "string",
+    "current": "boolean"
+  },
+  {
+    "name": "json precision",
+    "script": "Services.FileService.WriteJSON(\"sample.json\",{v=1/3}) OUT=FILE_VALUE:match(\"0%.%d+\")",
+    "release": "0.33333333333333",
+    "current": "0.33333333333333331"
+  },
+  {
+    "name": "timer zero",
+    "script": "OUT=0 require(\"timers\").Repeat(0,0,function() OUT=OUT+1 end)",
+    "release": "1",
+    "installed": "0"
+  },
+  {
+    "name": "profiler nil",
+    "script": "local f=require(\"profiler\").Wrap(\"x\",function() return 1,nil end) OUT=select(\"#\",f())",
+    "release": "1",
+    "installed": "2"
+  },
+  {
+    "name": "native:health",
+    "script": "local ps=Services.PacketService local p=ps.Modify(FIXTURE,{health=8}) OUT=ps.GetFields(FIXTURE).health..\":\"..ps.GetFields(p).health",
+    "release": "15:8"
+  },
+  {
+    "name": "native:array",
+    "script": "local f=Services.PacketService.GetFields(FIXTURE) OUT=#f.entityIds..\":\"..f.entityIds[1]",
+    "release": "64:1",
+    "current": "96:1"
+  },
+  {
+    "name": "native:bundle",
+    "script": "local f=Services.PacketService.GetFields(FIXTURE) OUT=tostring(f.packets[1].health)",
+    "release": "15"
+  },
+  {
+    "name": "native:create",
+    "script": "local ps=Services.PacketService local p=ps.Create(\"ServerboundSetCarriedItemPacket\",{slot=3},\"out\") OUT=p.Name..\":\"..p.Direction..\":\"..ps.GetFields(p).slot",
+    "release": "set_carried_item:Outgoing:3"
+  },
+  {
+    "name": "hook:merge",
+    "script": "Services.HookService.HookPacket(\"set_health\",function(p) p:Set(\"health\",5) return {health=6} end) waitTicks(1) OUT=tostring(HOOK_REPLY)",
+    "release": "{\"health\":6}"
+  },
+  {
+    "name": "hook:block",
+    "script": "Services.HookService.HookPacket(\"set_health\",function(p) p:Cancel() end) waitTicks(1) OUT=tostring(HOOK_REPLY)",
+    "release": "false"
+  },
+  {
+    "name": "signal disconnect",
+    "script": "local e=Signal.new() local c OUT=\"ok\" e:Connect(function() c:Disconnect() end) c=e:Connect(function() OUT=\"unexpected\" end) e:Fire()",
+    "release": "ok"
+  },
+  {
+    "name": "headers reuse",
+    "script": "local headers={} Services.HttpService.PostAsync(\"https://example.invalid\",\"abc\",\"text/plain\",headers) OUT=headers[\"Content-Type\"]",
+    "release": "text/plain",
+    "current": "nil"
+  },
+  {
+    "name": "http json",
+    "script": "local r=Services.HttpService.RequestAsync({Url=\"https://example.invalid\",Method=\"POST\",Body={count=4}}) OUT=r.Body..\":\"..HTTP_BODY",
+    "release": "false:{\"count\":4}"
+  },
+  {
+    "name": "stale waypoint",
+    "script": "OUT=#Services.WaypointService.GetAll()",
+    "release": "1",
+    "current": "0"
+  },
+  {
+    "name": "signal rejoin",
+    "script": "OUT=0 Services.RunService.Heartbeat:Connect(function() OUT=OUT+1 end)",
+    "release": "6"
+  },
+  {
+    "name": "waypoint remote",
+    "script": "OUT=tostring(Services.WaypointService.Get(\"base\")~=nil)",
+    "release": "true"
+  },
+  {
+    "name": "bind toggle",
+    "script": "local b=Services.BindService.CreateBind({bind=Enum.KeyCode.G,bindtype=Enum.BindType.Toggle,bindstart=function() OUT=\"on\" end,bindend=function() OUT=\"off\" end}) b:Trigger() b:Delete()",
+    "release": "on"
+  },
+  {
+    "name": "native:large list",
+    "script": "local ids=Services.PacketService.GetFields(FIXTURE).entityIds for _,id in ipairs(ids) do assert(type(id)==\"number\") end OUT=ids[1]..\":\"..ids[#ids]",
+    "release": "1:64",
+    "current": "1:512"
+  },
+  {
+    "name": "native:long",
+    "script": "local ps=Services.PacketService local p=ps.Create(\"ServerboundKeepAlivePacket\",{id=17},\"out\") OUT=tostring(ps.GetFields(p).id)",
+    "release": "17"
+  },
+  {
+    "name": "native:vector",
+    "script": "local ps=Services.PacketService local p=ps.Create(\"ServerboundPlayerActionPacket\",{pos={X=1,Y=2,Z=3},direction=\"down\",action=\"START_DESTROY_BLOCK\"},\"out\") OUT=ps.GetFields(ps.Modify(p,{pos={x=4}})).pos.X",
+    "release": "4"
+  },
+  {
+    "name": "native:optional",
+    "script": "local v=Services.PacketService.GetFields(FIXTURE).packedItems OUT=tostring(v[1].value)..\":\"..tostring(v[2].value)",
+    "release": "OptionalInt.empty:OptionalInt[9]",
+    "current": "nil:9"
+  },
+  {
+    "name": "native:mask",
+    "script": "local m=Services.PacketService.GetFields(FIXTURE).lightData.skyYMask OUT=type(m)==\"table\" and m[1] or tostring(m)",
+    "release": "{0}",
+    "current": "1"
+  },
+  {
+    "name": "occupied block",
+    "script": "local b=require(\"build\") local done,p=b.Run(Vector3.new(0,64,0),{{X=0,Y=0,Z=0,Block=\"minecraft:stone\"}}) OUT=tostring(done)..\":\"..p.Placed..\":\"..p.Skipped",
+    "release": "true:1:0",
+    "installed": "false:0:1"
+  },
+  {
+    "name": "quickkeys toggle",
+    "script": "local key=require(\"quickkeys\").Toggle(Enum.KeyCode.G,function(on) OUT=tostring(on) end) key:Trigger() OUT=OUT..\":\"..tostring(key.Active)",
+    "release": "true:false",
+    "installed": "true:true"
+  },
+  {
+    "name": "xpcall nil",
+    "script": "OUT=select(\"#\",xpcall(function() return true,nil end,tostring))",
+    "release": "2",
+    "current": "3"
+  },
+  {
+    "name": "signal timeout arity",
+    "script": "OUT=select(\"#\",Signal.new():Wait(0.05))",
+    "release": "0"
+  },
+  {
+    "name": "clean UI",
+    "script": "local gui=Services.InstanceService.Create(\"LocalGui\") gui:Destroy() gui:Destroy() OUT=gui.Parent==nil",
+    "release": "false",
+    "current": "true"
+  },
+  {
+    "name": "sort ghost",
+    "script": "OUT=require(\"inventory\").SortContainer()",
+    "release": "1",
+    "installed": "0"
+  },
+  {
+    "name": "sort chest",
+    "script": "OUT=require(\"inventory\").SortContainer()",
+    "release": "1"
+  },
+  {
+    "name": "stop while waiting",
+    "script": "local run=require(\"speedrun\") run.Start() run.Stop() OUT=Services.RunService.Heartbeat:HasConnections()",
+    "release": "true",
+    "installed": "false"
+  },
+  {
+    "name": "macro menu",
+    "script": "local m=require(\"macro\") m.Record({Look=false,Slot=false}) waitTicks(2) OUT=m.StopRecording().Ticks>0",
+    "release": "true",
+    "installed": "false"
+  },
+  {
+    "name": "no world",
+    "script": "local ok,c=pcall(Services.InventoryService.GetContainer) OUT=tostring(ok)..\":\"..tostring(ok and c~=nil)",
+    "release": "false:false",
+    "current": "true:false"
+  },
+  {
+    "name": "no world block",
+    "script": "local ok,b=pcall(Services.Blocks.GetBlock,0,64,0) OUT=tostring(ok)..\":\"..tostring(ok and b~=nil)",
+    "release": "false:false",
+    "current": "true:false"
+  }
+]

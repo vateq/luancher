@@ -63,6 +63,13 @@ var __values = (this && this.__values) || function(o) {
 };
 (function (root) {
     var T = root.CodeTranslate = root.CodeTranslate || {};
+    var pageReads = new Set(['GetEntityIndex', 'GetLoadedChunks', 'GetOnlinePlayers', 'GetRecipeBook', 'GetAdvancements',
+        'GetEquipmentIndex', 'GetActiveCooldowns', 'GetAttributeIndex', 'GetAttributeModifierIndex', 'GetEffectIndex', 'GetCommandChildren',
+        'GetRegistries', 'GetRegistryEntries', 'GetRegistryTags', 'GetRegistryTagMembers']);
+    var multiReturns = new Set(__spreadArray(__spreadArray([], __read(pageReads), false), ['Trace', 'RequestCommandSuggestions', 'GetChunkSections', 'GetEntityCollisions', 'GetActionStatus'], false));
+    var nonLists = new Set(['GetRecipeDetails', 'GetCommandSuggestions', 'GetAddress', 'GetClass', 'GetDetails',
+        'GetBounds', 'GetComponents', 'GetSignals', 'GetVariants', 'GetMatrices', 'GetAttributes', 'GetEventStats',
+        'GetMovementModes', 'GetStatus', 'GetImageStatus', 'GetTimes']);
     var PyError = (function (_super) {
         __extends(PyError, _super);
         function PyError(line, msg) {
@@ -1038,7 +1045,7 @@ var __values = (this && this.__values) || function(o) {
     var SIGNAL_METHODS = new Set(['Connect', 'Once', 'Wait', 'ConnectParallel']);
     var LIST_METHODS = new Set(['append', 'extend', 'insert', 'remove', 'pop', 'sort', 'reverse', 'index', 'copy', 'clear', 'count']);
     var STR_METHODS = new Set(['upper', 'lower', 'strip', 'lstrip', 'rstrip', 'split', 'join', 'startswith', 'endswith', 'replace', 'find',
-        'format', 'isdigit', 'isalpha', 'title', 'capitalize', 'zfill', 'center', 'ljust', 'rjust']);
+        'format', 'count', 'isdigit', 'isalpha', 'title', 'capitalize', 'zfill', 'center', 'ljust', 'rjust']);
     var DICT_METHODS = new Set(['get', 'keys', 'values', 'items', 'setdefault', 'update']);
     var Scope = (function () {
         function Scope(parent, kind, node) {
@@ -1313,8 +1320,10 @@ var __values = (this && this.__values) || function(o) {
                         var ot = this.typeOf(n.func.value, scope);
                         if (['upper', 'lower', 'strip', 'lstrip', 'rstrip', 'replace', 'join', 'format', 'title', 'capitalize', 'zfill'].includes(m) && (ot === 'str' || m === 'join' || m === 'format'))
                             return 'str';
-                        if (m === 'split')
+                        if (m === 'split' || m === 'GetAnimations' || m === 'GetEnumItems')
                             return 'list';
+                        if (ot === 'service' && (nonLists.has(m) || pageReads.has(m)))
+                            return null;
                         if (ot === 'service' && /^Get[A-Za-z]*s$|^GetEntities$|^GetLiving$/.test(m) && !/(Is|Has)$/.test(m))
                             return 'list';
                         if (['keys', 'values'].includes(m))
@@ -1379,8 +1388,67 @@ var __values = (this && this.__values) || function(o) {
                 finally { if (e_6) throw e_6.error; }
             }
         };
+        Py2Lua.prototype.callbackGroups = function (body, scope) {
+            var first = new Map(), last = new Map(), groups = new Map();
+            var visit = function (n, index) {
+                var e_8, _a, e_9, _b;
+                if (!n || typeof n !== 'object')
+                    return;
+                var names = n.type === 'Name' ? [n.id] : n.type === 'FunctionDef' || n.type === 'ClassDef' ? [n.name]
+                    : n.type === 'Global' || n.type === 'Nonlocal' ? n.names : [];
+                try {
+                    for (var names_1 = __values(names), names_1_1 = names_1.next(); !names_1_1.done; names_1_1 = names_1.next()) {
+                        var name_4 = names_1_1.value;
+                        if (!first.has(name_4))
+                            first.set(name_4, index);
+                        last.set(name_4, index);
+                    }
+                }
+                catch (e_8_1) { e_8 = { error: e_8_1 }; }
+                finally {
+                    try {
+                        if (names_1_1 && !names_1_1.done && (_a = names_1.return)) _a.call(names_1);
+                    }
+                    finally { if (e_8) throw e_8.error; }
+                }
+                try {
+                    for (var _c = __values(Object.keys(n)), _d = _c.next(); !_d.done; _d = _c.next()) {
+                        var key = _d.value;
+                        visit(n[key], index);
+                    }
+                }
+                catch (e_9_1) { e_9 = { error: e_9_1 }; }
+                finally {
+                    try {
+                        if (_d && !_d.done && (_b = _c.return)) _b.call(_c);
+                    }
+                    finally { if (e_9) throw e_9.error; }
+                }
+            };
+            body.forEach(visit);
+            var _loop_4 = function (i) {
+                if (body[i].type !== 'FunctionDef')
+                    return out_i_1 = i, "continue";
+                var start = i;
+                while (i + 1 < body.length && body[i + 1].type === 'FunctionDef')
+                    i++;
+                var end = i + 1;
+                if (!body[end] || body[end].type !== 'Expr' || body[end].value.type !== 'Call')
+                    return out_i_1 = i, "continue";
+                var defs = body.slice(start, end);
+                if (defs.every(function (f) { return !f.decorators.length && !scope.predeclare.has(f.name) && scope.locals.has(f.name)
+                    && first.get(f.name) >= start && last.get(f.name) === end; }))
+                    groups.set(start, end);
+                out_i_1 = i;
+            };
+            var out_i_1;
+            for (var i = 0; i < body.length; i++) {
+                _loop_4(i);
+                i = out_i_1;
+            }
+            return groups;
+        };
         Py2Lua.prototype.block = function (body, ind, scope, endLine) {
-            var e_8, _a;
             if (scope.predeclare.size && !scope.predeclaredOut) {
                 scope.predeclaredOut = true;
                 var names = __spreadArray([], __read(scope.predeclare), false).filter(function (n) { return !scope.declared.has(n); });
@@ -1388,21 +1456,21 @@ var __values = (this && this.__values) || function(o) {
                 if (names.length)
                     this.out(ind, 'local ' + names.map(luaName).join(', '));
             }
-            try {
-                for (var body_2 = __values(body), body_2_1 = body_2.next(); !body_2_1.done; body_2_1 = body_2.next()) {
-                    var s = body_2_1.value;
-                    this.flushComments(s.line, ind);
-                    this.gap(s.line);
-                    this.stmt(s, ind, scope);
-                    this.lastSrc = s.end || s.line;
+            var groups = ind === 0 && scope.locals.size > 170 ? this.callbackGroups(body, scope) : null;
+            for (var i = 0; i < body.length; i++) {
+                var s = body[i];
+                this.flushComments(s.line, ind);
+                this.gap(s.line);
+                if (groups && groups.has(i)) {
+                    var end = groups.get(i);
+                    this.out(ind, 'do');
+                    this.block(body.slice(i, end + 1), ind + 1, scope, body[end].line + 1);
+                    this.out(ind, 'end');
+                    i = end;
+                    continue;
                 }
-            }
-            catch (e_8_1) { e_8 = { error: e_8_1 }; }
-            finally {
-                try {
-                    if (body_2_1 && !body_2_1.done && (_a = body_2.return)) _a.call(body_2);
-                }
-                finally { if (e_8) throw e_8.error; }
+                this.stmt(s, ind, scope);
+                this.lastSrc = s.end || s.line;
             }
             this.flushComments(endLine, ind);
         };
@@ -1415,8 +1483,8 @@ var __values = (this && this.__values) || function(o) {
         Py2Lua.prototype.endOf = function (stmts, fallback) {
             var e = fallback;
             var visit = function (list) {
-                var e_9, _a;
-                var _loop_4 = function (s) {
+                var e_10, _a;
+                var _loop_5 = function (s) {
                     e = Math.max(e, s.end || s.line || 0);
                     ['body', 'orelse', 'finalbody'].forEach(function (k) { return Array.isArray(s[k]) && visit(s[k]); });
                     if (s.handlers)
@@ -1425,15 +1493,15 @@ var __values = (this && this.__values) || function(o) {
                 try {
                     for (var list_1 = __values(list), list_1_1 = list_1.next(); !list_1_1.done; list_1_1 = list_1.next()) {
                         var s = list_1_1.value;
-                        _loop_4(s);
+                        _loop_5(s);
                     }
                 }
-                catch (e_9_1) { e_9 = { error: e_9_1 }; }
+                catch (e_10_1) { e_10 = { error: e_10_1 }; }
                 finally {
                     try {
                         if (list_1_1 && !list_1_1.done && (_a = list_1.return)) _a.call(list_1);
                     }
-                    finally { if (e_9) throw e_9.error; }
+                    finally { if (e_10) throw e_10.error; }
                 }
             };
             visit(stmts);
@@ -1460,7 +1528,7 @@ var __values = (this && this.__values) || function(o) {
             return "".concat(n, " = ").concat(valueCode);
         };
         Py2Lua.prototype.stmt = function (s, ind, scope) {
-            var e_10, _a, e_11, _b, e_12, _c;
+            var e_11, _a, e_12, _b, e_13, _c;
             var _this = this;
             var E = function (n, min) {
                 if (min === void 0) { min = 0; }
@@ -1509,12 +1577,12 @@ var __values = (this && this.__values) || function(o) {
                             this.out(ind, "local ".concat(nm, " = require(").concat(luaStr(mod.replace(/\./g, '/')), ")"));
                         }
                     }
-                    catch (e_10_1) { e_10 = { error: e_10_1 }; }
+                    catch (e_11_1) { e_11 = { error: e_11_1 }; }
                     finally {
                         try {
                             if (_e && !_e.done && (_a = _d.return)) _a.call(_d);
                         }
-                        finally { if (e_10) throw e_10.error; }
+                        finally { if (e_11) throw e_11.error; }
                     }
                     return this.inlineComment(s.line);
                 }
@@ -1534,12 +1602,12 @@ var __values = (this && this.__values) || function(o) {
                             this.out(ind, "local ".concat(luaName(n.asname || n.name), " = require(").concat(luaStr(s.module.replace(/\./g, '/')), ").").concat(n.name));
                         }
                     }
-                    catch (e_11_1) { e_11 = { error: e_11_1 }; }
+                    catch (e_12_1) { e_12 = { error: e_12_1 }; }
                     finally {
                         try {
                             if (_g && !_g.done && (_b = _f.return)) _b.call(_f);
                         }
-                        finally { if (e_11) throw e_11.error; }
+                        finally { if (e_12) throw e_12.error; }
                     }
                     return this.inlineComment(s.line);
                 }
@@ -1575,12 +1643,12 @@ var __values = (this && this.__values) || function(o) {
                                 this.out(ind, "".concat(this.target(t, scope), " = nil"));
                         }
                     }
-                    catch (e_12_1) { e_12 = { error: e_12_1 }; }
+                    catch (e_13_1) { e_13 = { error: e_13_1 }; }
                     finally {
                         try {
                             if (_j && !_j.done && (_c = _h.return)) _c.call(_h);
                         }
-                        finally { if (e_12) throw e_12.error; }
+                        finally { if (e_13) throw e_13.error; }
                     }
                     return this.inlineComment(s.line);
                 }
@@ -1638,16 +1706,7 @@ var __values = (this && this.__values) || function(o) {
             var call = it.type === 'Call' && it.func.type === 'Name' ? it.func.id : null;
             var meth = it.type === 'Call' && it.func.type === 'Attribute' ? it.func.attr : null;
             if (call === 'range' && simple && names.length === 1 && !it.keywords.length) {
-                var a = it.args;
-                var v = luaName(names[0]);
-                if (a.length === 1)
-                    head = "for ".concat(v, " = 0, ").concat(this.plusCode(a[0], -1, scope), " do");
-                else if (a.length === 2)
-                    head = "for ".concat(v, " = ").concat(E(a[0]), ", ").concat(this.plusCode(a[1], -1, scope), " do");
-                else {
-                    var neg = a[2].type === 'UnaryOp' && a[2].op === '-';
-                    head = "for ".concat(v, " = ").concat(E(a[0]), ", ").concat(this.plusCode(a[1], neg ? 1 : -1, scope), ", ").concat(E(a[2]), " do");
-                }
+                head = this.rangeHead(luaName(names[0]), it.args, scope);
                 idxVar = names[0];
             }
             else if (call === 'enumerate' && simple && names.length === 2) {
@@ -1655,6 +1714,14 @@ var __values = (this && this.__values) || function(o) {
                 head = "for ".concat(luaName(names[0]), ", ").concat(luaName(names[1]), " in ipairs(").concat(E(it.args[0]), ") do");
                 if (!start || (start.type === 'Num' && start.raw === '0'))
                     shifted = names[0];
+                else if (start.type !== 'Num' || start.raw !== '1') {
+                    var offset = this.temp('start');
+                    this.out(ind, "local ".concat(offset, " = ").concat(E(start)));
+                    pre = ["".concat(luaName(names[0]), " = ").concat(luaName(names[0]), " + ").concat(offset, " - 1")];
+                    idxVar = names[0];
+                }
+                else
+                    idxVar = names[0];
             }
             else if (meth === 'items' && simple && names.length === 2) {
                 head = "for ".concat(luaName(names[0]), ", ").concat(luaName(names[1]), " in pairs(").concat(E(it.func.value), ") do");
@@ -1738,7 +1805,7 @@ var __values = (this && this.__values) || function(o) {
             this.loop = savedLoop;
         };
         Py2Lua.prototype.funcDef = function (s, ind, scope) {
-            var e_13, _a;
+            var e_14, _a;
             var name = luaName(s.name);
             var decl = scope.kind !== 'class' && scope.locals.has(s.name) && !scope.declared.has(s.name);
             if (decl)
@@ -1754,16 +1821,16 @@ var __values = (this && this.__values) || function(o) {
                     this.out(ind, this.ex({ type: 'Call', func: d, args: [{ type: 'Name', id: s.name }], keywords: [] }, scope));
                 }
             }
-            catch (e_13_1) { e_13 = { error: e_13_1 }; }
+            catch (e_14_1) { e_14 = { error: e_14_1 }; }
             finally {
                 try {
                     if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                 }
-                finally { if (e_13) throw e_13.error; }
+                finally { if (e_14) throw e_14.error; }
             }
         };
         Py2Lua.prototype.classDef = function (s, ind, scope) {
-            var e_14, _a, e_15, _b;
+            var e_15, _a, e_16, _b;
             var _this = this;
             var name = luaName(s.name);
             var info = this.classes.get(s.name);
@@ -1827,12 +1894,12 @@ var __values = (this && this.__values) || function(o) {
                     this.lastSrc = m.end || m.line;
                 }
             }
-            catch (e_14_1) { e_14 = { error: e_14_1 }; }
+            catch (e_15_1) { e_15 = { error: e_15_1 }; }
             finally {
                 try {
                     if (_d && !_d.done && (_a = _c.return)) _a.call(_c);
                 }
-                finally { if (e_14) throw e_14.error; }
+                finally { if (e_15) throw e_15.error; }
             }
             if (!hasInit) {
                 if (base)
@@ -1847,12 +1914,12 @@ var __values = (this && this.__values) || function(o) {
                     this.out(ind, "".concat(name, " = ").concat(this.ex({ type: 'Call', func: d, args: [{ type: 'Name', id: s.name }], keywords: [] }, scope)));
                 }
             }
-            catch (e_15_1) { e_15 = { error: e_15_1 }; }
+            catch (e_16_1) { e_16 = { error: e_16_1 }; }
             finally {
                 try {
                     if (_f && !_f.done && (_b = _e.return)) _b.call(_e);
                 }
-                finally { if (e_15) throw e_15.error; }
+                finally { if (e_16) throw e_16.error; }
             }
         };
         Py2Lua.prototype.tryStmt = function (s, ind, scope) {
@@ -1896,33 +1963,56 @@ var __values = (this && this.__values) || function(o) {
             }
         };
         Py2Lua.prototype.assignStmt = function (s, ind, scope) {
-            var e_16, _a;
+            var e_17, _a;
             var _this = this;
+            var _b, _c;
+            var _loop_6 = function (t) {
+                var v = s.value;
+                if (t.type === 'Name') {
+                    this_1.emitLines(ind, this_1.assignName(t.id, scope, this_1.ex(v, scope), ind, v), s.line);
+                }
+                else if (t.type === 'Tuple' || t.type === 'List') {
+                    var protectedCall = v.type === 'Call' && v.func.type === 'Name'
+                        && ['pcall', 'xpcall'].includes(v.func.id) && !this_1.lookup(scope, v.func.id);
+                    var serviceTuple = v.type === 'Call' && v.func.type === 'Attribute' && multiReturns.has(v.func.attr)
+                        && this_1.typeOf(v.func.value, scope) === 'service';
+                    var vals = v.type === 'Tuple' && v.elts.length === t.elts.length ? v.elts.map(function (e) { return _this.ex(e, scope); }).join(', ')
+                        : protectedCall || serviceTuple ? this_1.ex(v, scope) : "unpack(".concat(this_1.ex(v, scope), ")");
+                    var names = t.elts.map(function (e) { return _this.target(e, scope); });
+                    var fresh = new Set(t.elts.filter(function (e) { return e.type === 'Name' && scope.locals.has(e.id) &&
+                        !scope.declared.has(e.id); }).map(function (e) { return e.id; }));
+                    var allNew = fresh.size === t.elts.length;
+                    if (!allNew && fresh.size)
+                        this_1.out(ind, 'local ' + __spreadArray([], __read(fresh), false).map(luaName).join(', '));
+                    fresh.forEach(function (id) { return scope.declared.add(id); });
+                    if (protectedCall && v.func.id === 'pcall' && ((_b = v.args[0]) === null || _b === void 0 ? void 0 : _b.type) === 'Name' && v.args[0].id === 'require'
+                        && !this_1.lookup(scope, 'require') && ((_c = t.elts[1]) === null || _c === void 0 ? void 0 : _c.type) === 'Name')
+                        scope.types.set(t.elts[1].id, 'library');
+                    if (v.type === 'Tuple') {
+                        var types_1 = v.elts.map(function (e) { return _this.typeOf(e, scope); });
+                        t.elts.forEach(function (e, i) {
+                            if (e.type === 'Name' && types_1[i] && !scope.types.has(e.id))
+                                scope.types.set(e.id, types_1[i]);
+                        });
+                    }
+                    this_1.emitLines(ind, "".concat(allNew ? 'local ' : '').concat(names.join(', '), " = ").concat(vals), s.line);
+                }
+                else
+                    this_1.emitLines(ind, "".concat(this_1.target(t, scope), " = ").concat(this_1.ex(v, scope)), s.line);
+            };
+            var this_1 = this;
             try {
-                for (var _b = __values(s.targets), _c = _b.next(); !_c.done; _c = _b.next()) {
-                    var t = _c.value;
-                    var v = s.value;
-                    if (t.type === 'Name') {
-                        this.emitLines(ind, this.assignName(t.id, scope, this.ex(v, scope), ind, v), s.line);
-                    }
-                    else if (t.type === 'Tuple' || t.type === 'List') {
-                        var vals = v.type === 'Tuple' && v.elts.length === t.elts.length ? v.elts.map(function (e) { return _this.ex(e, scope); }).join(', ') : "unpack(".concat(this.ex(v, scope), ")");
-                        var names = t.elts.map(function (e) { return _this.target(e, scope); });
-                        var allNew = t.elts.every(function (e) { return e.type === 'Name' && scope.locals.has(e.id) && !scope.declared.has(e.id); });
-                        if (allNew)
-                            t.elts.forEach(function (e) { return scope.declared.add(e.id); });
-                        this.emitLines(ind, "".concat(allNew ? 'local ' : '').concat(names.join(', '), " = ").concat(vals), s.line);
-                    }
-                    else
-                        this.emitLines(ind, "".concat(this.target(t, scope), " = ").concat(this.ex(v, scope)), s.line);
+                for (var _d = __values(s.targets), _e = _d.next(); !_e.done; _e = _d.next()) {
+                    var t = _e.value;
+                    _loop_6(t);
                 }
             }
-            catch (e_16_1) { e_16 = { error: e_16_1 }; }
+            catch (e_17_1) { e_17 = { error: e_17_1 }; }
             finally {
                 try {
-                    if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
+                    if (_e && !_e.done && (_a = _d.return)) _a.call(_d);
                 }
-                finally { if (e_16) throw e_16.error; }
+                finally { if (e_17) throw e_17.error; }
             }
         };
         Py2Lua.prototype.augAssign = function (s, ind, scope) {
@@ -1955,11 +2045,30 @@ var __values = (this && this.__values) || function(o) {
             if (min === void 0) { min = 0; }
             var t = this.typeOf(n, scope);
             var wrap = function (c, p) { return (p < min ? "(".concat(c, ")") : c); };
+            if (n.type === 'Paren')
+                return this.truth(n.value, scope, negate, min);
             if (n.type === 'UnaryOp' && n.op === 'not')
                 return this.truth(n.operand, scope, !negate, min);
-            if (t === 'list' || t === 'dict' && n.type === 'Name')
-                return wrap(t === 'list' ? "#".concat(this.ex(n, scope, L.unary), " ").concat(negate ? '==' : '>', " 0") : "next(".concat(this.ex(n, scope), ") ").concat(negate ? '==' : '~=', " nil"), L.cmp);
-            if (t === 'str' && n.type === 'Name')
+            var fn = n.type === 'Call' && n.func.type === 'Paren' && n.func.value;
+            var single = fn && fn.type === 'Lambda' && fn.args.names.length === 1 && !fn.args.defaults[0] &&
+                !fn.args.vararg && !fn.args.kwarg && n.args.length === 1 && !n.keywords.length;
+            var body = single ? fn.body : n;
+            if (body.type === 'BoolOp' && body.op === 'and') {
+                var _a = __read(body.values, 2), a = _a[0], b = _a[1];
+                var test = function (e, k) { return e.type === 'Compare' && e.ops.length === 1 && e.ops[0] === 'is not' &&
+                    e.left.type === 'Name' && e.comparators[0].type === 'Const' && e.comparators[0].value === k; };
+                if (test(a, 'nil') && test(b, 'false') && a.left.id === b.left.id && (!single || a.left.id === fn.args.names[0])) {
+                    var value = single ? n.args[0] : a.left;
+                    return negate ? wrap('not ' + this.ex(value, scope, L.unary), L.unary) : this.ex(value, scope, min);
+                }
+            }
+            if (t === 'list')
+                return wrap("#(".concat(this.ex(n, scope, L.or), " or {}) ").concat(negate ? '==' : '>', " 0"), L.cmp);
+            if (t === 'dict' && n.type === 'Name')
+                return wrap("next(".concat(this.ex(n, scope), " or {}) ").concat(negate ? '==' : '~=', " nil"), L.cmp);
+            if (t === 'num')
+                return wrap("".concat(this.ex(n, scope, L.cmp + 1), " ").concat(negate ? '==' : '~=', " 0"), L.cmp);
+            if (t === 'str')
                 return wrap("".concat(this.ex(n, scope), " ").concat(negate ? '==' : '~=', " \"\""), L.cmp);
             if (n.type === 'BoolOp' && !negate) {
                 var p = n.op === 'and' ? L.and : L.or;
@@ -1978,6 +2087,18 @@ var __values = (this && this.__values) || function(o) {
             if (min === void 0) { min = 0; }
             var r = this.e(n, scope);
             return r.p < min ? "(".concat(r.c, ")") : r.c;
+        };
+        Py2Lua.prototype.rangeHead = function (name, args, scope) {
+            if (!args.length || args.length > 3)
+                throw new Error('range() needs one to three arguments');
+            var from = args.length === 1 ? '0' : this.ex(args[0], scope);
+            var stop = args.length === 1 ? args[0] : args[1];
+            var step = args[2] && this.ex(args[2], scope);
+            if (!step || (/^-?\d+$/.test(step) && Number(step) !== 0)) {
+                var to = this.plusCode(stop, Number(step) < 0 ? 1 : -1, scope);
+                return "for ".concat(name, " = ").concat(from, ", ").concat(to).concat(step ? ', ' + step : '', " do");
+            }
+            return "for ".concat(name, " in (function(i, stop, step) assert(step ~= 0, \"range() step cannot be zero\") assert(type(step) == \"number\" and step % 1 == 0, \"range() step must be an integer\") return function() if (step > 0 and i < stop) or (step < 0 and i > stop) then local v = i i = i + step return v end end end)(").concat(from, ", ").concat(this.ex(stop, scope), ", ").concat(step, ") do");
         };
         Py2Lua.prototype.plusCode = function (n, k, scope) {
             if (n.type === 'Num' && /^\d+$/.test(n.raw))
@@ -2004,7 +2125,9 @@ var __values = (this && this.__values) || function(o) {
             if (s[key].includes(id))
                 return true; return false; };
         Py2Lua.prototype.subscript = function (n, scope) {
-            var base = this.ex(n.value, scope, L.atom);
+            var raw = this.ex(n.value, scope, L.atom);
+            var base = ['List', 'Tuple', 'Str', 'Dict'].includes(n.value.type) ? "(".concat(raw, ")") : raw;
+            var kind = this.typeOf(n.value, scope);
             var sl = n.slice;
             if (sl.type === 'Slice') {
                 var isStr = this.typeOf(n.value, scope) !== 'list';
@@ -2024,6 +2147,16 @@ var __values = (this && this.__values) || function(o) {
             }
             if (sl.type === 'Str')
                 return isIdent(sl.value) ? "".concat(base, ".").concat(sl.value) : "".concat(base, "[").concat(luaStr(sl.value), "]");
+            if (kind === 'dict')
+                return "".concat(base, "[").concat(this.ex(sl, scope), "]");
+            if (kind === 'str') {
+                var i = this.ex(sl, scope);
+                if (/^-?\d+$/.test(i)) {
+                    var pos = Number(i) < 0 ? i : String(Number(i) + 1);
+                    return "".concat(base, ":sub(").concat(pos, ", ").concat(pos, ")");
+                }
+                return "(function(s, i) if i >= 0 then i = i + 1 end return s:sub(i, i) end)(".concat(base, ", ").concat(i, ")");
+            }
             if (sl.type === 'Num' && /^\d+$/.test(sl.raw))
                 return "".concat(base, "[").concat(+sl.raw + 1, "]");
             if (sl.type === 'UnaryOp' && sl.op === '-' && sl.operand.type === 'Num') {
@@ -2033,6 +2166,12 @@ var __values = (this && this.__values) || function(o) {
             if (sl.type === 'Name' && this.chainHas(scope, 'shifted', sl.id))
                 return "".concat(base, "[").concat(luaName(sl.id), "]");
             if (this.isIdxExpr(sl, scope) || (sl.type === 'Call' && sl.func.type === 'Name' && sl.func.id === 'len'))
+                return "".concat(base, "[").concat(this.plusCode(sl, 1, scope), "]");
+            if (kind === 'list' && sl.type === 'Name') {
+                var i = this.ex(sl, scope);
+                return "".concat(base, "[(").concat(i, " < 0 and #").concat(base, " or 0) + ").concat(i, " + 1]");
+            }
+            if (kind === 'list')
                 return "".concat(base, "[").concat(this.plusCode(sl, 1, scope), "]");
             return "".concat(base, "[").concat(this.ex(sl, scope), "]");
         };
@@ -2086,10 +2225,8 @@ var __values = (this && this.__values) || function(o) {
                 }
                 case 'IfExp': {
                     var body = n.body;
-                    if (body.type === 'Const' && body.value === 'nil')
-                        return { c: "".concat(this.truth(n.test, scope, true, L.and + 1), " and ").concat(E(n.orelse, L.and + 1), " or nil"), p: L.or };
-                    if (body.type === 'Const' && body.value === 'false') {
-                        return atom("(function() if ".concat(this.truth(n.test, scope), " then return false end return ").concat(E(n.orelse), " end)()"));
+                    if (!['Num', 'Str', 'List', 'Dict', 'Tuple'].includes(body.type) && !(body.type === 'Const' && body.value === 'true')) {
+                        return atom("(function() if ".concat(this.truth(n.test, scope), " then return (").concat(E(body), ") end return (").concat(E(n.orelse), ") end)()"));
                     }
                     return { c: "".concat(this.truth(n.test, scope, false, L.and + 1), " and ").concat(E(body, L.and + 1), " or ").concat(E(n.orelse, L.or + 1)), p: L.or };
                 }
@@ -2103,7 +2240,7 @@ var __values = (this && this.__values) || function(o) {
                         return { c: c, p: /^not /.test(c) ? L.unary : L.cmp };
                     }
                     if (n.op === '-')
-                        return { c: "-".concat(E(n.operand, L.unary)), p: L.unary };
+                        return { c: "-".concat(E(n.operand, L.unary + 1)), p: L.unary };
                     if (n.op === '+')
                         return this.e(n.operand, scope);
                     throw new PyError(0, "the '~' operator is not supported");
@@ -2198,7 +2335,7 @@ var __values = (this && this.__values) || function(o) {
             return { c: c, p: L.cmp };
         };
         Py2Lua.prototype.fstring = function (n, scope) {
-            var e_17, _a;
+            var e_18, _a;
             var _this = this;
             var hasSpec = n.parts.some(function (p) { return typeof p !== 'string' && p.spec; });
             if (hasSpec) {
@@ -2216,12 +2353,12 @@ var __values = (this && this.__values) || function(o) {
                         args.push(spec && spec !== '%s' ? this.ex(p.expr, scope) : this.strOf(p, scope));
                     }
                 }
-                catch (e_17_1) { e_17 = { error: e_17_1 }; }
+                catch (e_18_1) { e_18 = { error: e_18_1 }; }
                 finally {
                     try {
                         if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                     }
-                    finally { if (e_17) throw e_17.error; }
+                    finally { if (e_18) throw e_18.error; }
                 }
                 return { c: "string.format(".concat(luaStr(fmt), ", ").concat(args.join(', '), ")"), p: L.atom };
             }
@@ -2282,10 +2419,7 @@ var __values = (this && this.__values) || function(o) {
             var call = it.type === 'Call' && it.func.type === 'Name' ? it.func.id : null;
             var meth = it.type === 'Call' && it.func.type === 'Attribute' ? it.func.attr : null;
             if (call === 'range' && names.length === 1) {
-                var a = it.args;
-                if (a.length === 1)
-                    return "for ".concat(names[0], " = 0, ").concat(this.plusCode(a[0], -1, scope), " do");
-                return "for ".concat(names[0], " = ").concat(this.ex(a[0], scope), ", ").concat(this.plusCode(a[1], -1, scope)).concat(a[2] ? ', ' + this.ex(a[2], scope) : '', " do");
+                return this.rangeHead(names[0], it.args, scope);
             }
             if (meth === 'items' && names.length === 2)
                 return "for ".concat(names[0], ", ").concat(names[1], " in pairs(").concat(this.ex(it.func.value, scope), ") do");
@@ -2303,7 +2437,7 @@ var __values = (this && this.__values) || function(o) {
             return "{ ".concat(items.join(', '), " }");
         };
         Py2Lua.prototype.callArgs = function (n, scope, paramNames) {
-            var e_18, _a;
+            var e_19, _a;
             var _this = this;
             var args = n.args.map(function (a) { return (a.type === 'Starred' ? "unpack(".concat(_this.ex(a.value, scope), ")") : _this.ex(a, scope)); });
             if (!n.keywords.length)
@@ -2323,12 +2457,12 @@ var __values = (this && this.__values) || function(o) {
                         slots[i] = this.ex(k.value, scope);
                     }
                 }
-                catch (e_18_1) { e_18 = { error: e_18_1 }; }
+                catch (e_19_1) { e_19 = { error: e_19_1 }; }
                 finally {
                     try {
                         if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                     }
-                    finally { if (e_18) throw e_18.error; }
+                    finally { if (e_19) throw e_19.error; }
                 }
                 return slots;
             }
@@ -2354,7 +2488,7 @@ var __values = (this && this.__values) || function(o) {
                     case 'repr': return atom(this.typeOf(n.args[0], scope) === 'str' ? "string.format(\"%q\", ".concat(A(0), ")") : "tostring(".concat(A(0), ")"));
                     case 'int': return atom(this.typeOf(n.args[0], scope) === 'str' ? "math.floor(tonumber(".concat(A(0), "))") : "math.floor(".concat(A(0), ")"));
                     case 'float': return atom("tonumber(".concat(A(0), ")"));
-                    case 'bool': return { c: "".concat(this.ex(n.args[0], scope, L.and + 1), " and true or false"), p: L.or };
+                    case 'bool': return n.args.length ? { c: "".concat(this.truth(n.args[0], scope, false, L.and + 1), " and true or false"), p: L.or } : atom('false');
                     case 'abs': return atom("math.abs(".concat(A(0), ")"));
                     case 'round':
                         if (n.args.length < 2)
@@ -2399,14 +2533,15 @@ var __values = (this && this.__values) || function(o) {
                     case 'dict': return atom(n.keywords.length ? this.kwTable(n.keywords, scope) : n.args.length ? "table.clone(".concat(A(0), ")") : '{}');
                     case 'set': return atom(n.args.length ? "(function() local r, seen = {}, {} for _, v in ipairs(".concat(A(0), ") do if not seen[v] then seen[v] = true r[#r + 1] = v end end return r end)()") : '{}');
                     case 'range': {
-                        var a = n.args;
-                        var from = a.length > 1 ? this.ex(a[0], scope) : '0';
-                        var to = this.plusCode(a.length > 1 ? a[1] : a[0], -1, scope);
-                        return atom("(function() local r = {} for i = ".concat(from, ", ").concat(to).concat(a[2] ? ', ' + this.ex(a[2], scope) : '', " do r[#r + 1] = i end return r end)()"));
+                        var loop = this.rangeHead('i', n.args, scope);
+                        return atom("(function() local r = {} ".concat(loop, " r[#r + 1] = i end return r end)()"));
                     }
                     case 'isinstance': return { c: "getmetatable(".concat(A(0), ") == ").concat(A(1)), p: L.cmp };
                     case 'hasattr': return { c: "".concat(this.ex(n.args[0], scope, L.atom), "[").concat(A(1), "] ~= nil"), p: L.cmp };
-                    case 'getattr': return n.args[2] ? { c: "".concat(this.ex(n.args[0], scope, L.atom), "[").concat(A(1), "] or ").concat(A(2)), p: L.or } : atom("".concat(this.ex(n.args[0], scope, L.atom), "[").concat(A(1), "]"));
+                    case 'getattr': {
+                        var key = "(".concat(A(0), ")[").concat(A(1), "]");
+                        return n.args[2] ? atom("(function(v, default) if v == nil then return default end return v end)(".concat(key, ", ").concat(A(2), ")")) : atom(key);
+                    }
                     case 'setattr': return atom("rawset(".concat(A(0), ", ").concat(A(1), ", ").concat(A(2), ")"));
                     case 'callable': return { c: "type(".concat(A(0), ") == \"function\""), p: L.cmp };
                     case 'chr': return atom("string.char(".concat(A(0), ")"));
@@ -2466,7 +2601,7 @@ var __values = (this && this.__values) || function(o) {
                 return atom("".concat(this.moduleAttr(rootName, m), "(").concat(args(), ")"));
             }
             var rootType = rootName ? this.typeOfName(scope, rootName) : null;
-            if (rootType === 'service') {
+            if (rootType === 'service' || (rootType === 'library' && obj.type === 'Name')) {
                 var colon_1 = SIGNAL_METHODS.has(m) && obj.type === 'Attribute';
                 return atom("".concat(o()).concat(colon_1 ? ':' : '.').concat(m, "(").concat(args(), ")"));
             }
@@ -2484,11 +2619,23 @@ var __values = (this && this.__values) || function(o) {
                     case 'strip': return atom("".concat(o(), ":trim()"));
                     case 'lstrip': return atom("".concat(o(), ":gsub(\"^%s+\", \"\")"));
                     case 'rstrip': return atom("".concat(o(), ":gsub(\"%s+$\", \"\")"));
-                    case 'split': return atom("".concat(o(), ":split(").concat(n.args.length ? A(0) : '" "', ")"));
+                    case 'split':
+                        if (!n.args.length)
+                            return atom("(function(s) local t = {} for w in s:gmatch(\"%S+\") do t[#t + 1] = w end return t end)(".concat(o(), ")"));
+                        if (n.args[0].type === 'Str' && n.args[0].value)
+                            return atom("".concat(o(), ":split(").concat(args(), ")"));
+                        return atom("(function(s, sep, n) if sep ~= nil then assert(sep ~= \"\", \"empty separator\") return s:split(sep, n) end "
+                            + "local t = {} for i, w in s:gmatch(\"()(%S+)\") do if n and n >= 0 and #t >= n then t[#t + 1] = s:sub(i) break end "
+                            + "t[#t + 1] = w end return t end)(".concat(o(), ", ").concat(args(), ")"));
                     case 'join': return atom("table.concat(".concat(A(0), ", ").concat(this.ex(obj, scope), ")"));
                     case 'startswith':
                     case 'endswith': return atom("".concat(o(), ":").concat(m, "(").concat(A(0), ")"));
-                    case 'replace': return atom("(".concat(o(), ":gsub(").concat(A(0), ", ").concat(A(1), "))"));
+                    case 'replace': {
+                        var limit = n.args[2] ? ", (function(n) if n >= 0 then return n end end)(".concat(A(2), ")") : '';
+                        return atom("(".concat(o(), ":gsub(((").concat(A(0), "):gsub(\"(%W)\", \"%%%1\")), ((").concat(A(1), "):gsub(\"%%\", \"%%%%\"))").concat(limit, "))"));
+                    }
+                    case 'count':
+                        return atom("(function(s, p) if p == \"\" then return #s + 1 end local _, n = s:gsub((p:gsub(\"(%W)\", \"%%%1\")), \"\") return n end)(".concat(o(), ", ").concat(A(0), ")"));
                     case 'find': return { c: "(".concat(o(), ":find(").concat(A(0), ", 1, true) or 0) - 1"), p: L.add };
                     case 'isdigit': return { c: "".concat(o(), ":match(\"^%d+$\") ~= nil"), p: L.cmp };
                     case 'isalpha': return { c: "".concat(o(), ":match(\"^%a+$\") ~= nil"), p: L.cmp };
@@ -2537,7 +2684,7 @@ var __values = (this && this.__values) || function(o) {
                 switch (m) {
                     case 'get': {
                         var key = this.subscript({ type: 'Subscript', value: obj, slice: n.args[0] }, scope);
-                        return n.args.length > 1 ? { c: "".concat(key, " or ").concat(A(1)), p: L.or } : atom(key);
+                        return n.args.length > 1 ? atom("(function(v, default) if v == nil then return default end return v end)(".concat(key, ", ").concat(A(1), ")")) : atom(key);
                     }
                     case 'keys': return atom("table.keys(".concat(o(), ")"));
                     case 'values': return atom("table.values(".concat(o(), ")"));

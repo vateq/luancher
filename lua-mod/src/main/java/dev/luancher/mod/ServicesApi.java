@@ -28,8 +28,9 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
-import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -78,12 +79,16 @@ import static dev.luancher.mod.LuaApi.str;
 final class ServicesApi {
     private ServicesApi() {}
 
-    private static boolean fullbright;
-    /** Original inventory stacks replaced by GhostService.SpawnItem, restored by GhostService.Clear. */
-    private static final Map<Integer, ItemStack> GHOST_ITEMS = new HashMap<>();
     static final List<Notification> NOTIFICATIONS = new ArrayList<>();
 
-    record Notification(String title, String text, int color, long until, long start) {}
+    record Notification(String title, String text, int color, long until, long start, int execution) {}
+
+    private record SavedScreen(LuaScript owner, AbstractContainerScreen<?> screen, AbstractContainerMenu menu, Object level) {}
+    private static final Map<Long, SavedScreen> SAVED = new java.util.HashMap<>();
+    private static long savedId;
+
+    /** Saved windows hold the old player and world. */
+    static void forgetScreens() { SAVED.clear(); }
 
     static void register(Map<String, LuaApi.Native> n) {
         n.put("resource", (sc, l) -> of(resource(str(l, 1))));
@@ -134,7 +139,7 @@ final class ServicesApi {
             double[] s = UiApi.viewport();
             return of(s[0], s[1]);
         });
-        n.put("watchAllKeys", (sc, l) -> { sc.watchAllKeys = l.toBoolean(1); return NONE; });
+        n.put("watchAllKeys", (sc, l) -> { sc.watchAll(l.toBoolean(1)); return NONE; });
         n.put("screenOpen", (sc, l) -> {
             var s = mc().gui.screen();
             if (s == null) return NIL;
@@ -167,7 +172,14 @@ final class ServicesApi {
         });
 
         // ------------------------------------------------------------ PlayerService
-        n.put("playerSet", (sc, l) -> { PlayerMods.set(sc, str(l, 1), l.isBoolean(2) ? (l.toBoolean(2) ? 1 : 0) : l.toNumber(2)); return NONE; });
+        n.put("playerSet", (sc, l) -> {
+            String key = str(l, 1);
+            double value = l.isBoolean(2) ? (l.toBoolean(2) ? 1 : 0) : l.toNumber(2);
+            if (!Double.isFinite(value) || !Float.isFinite((float) value))
+                throw new IllegalArgumentException(key + " must be a finite number in the game range");
+            PlayerMods.set(sc, key, value);
+            return NONE;
+        });
         n.put("playerClear", (sc, l) -> { PlayerMods.clear(str(l, 1)); return NONE; });
         n.put("playerGet", (sc, l) -> {
             Double v = PlayerMods.get(str(l, 1));
@@ -204,8 +216,8 @@ final class ServicesApi {
                 .orElseThrow(() -> new IllegalArgumentException("Unknown effect: " + str(l, 1)));
             LocalPlayer p = player();
             double seconds = l.toNumber(2);
-            if (seconds <= 0) p.removeEffect(effect);
-            else p.addEffect(new MobEffectInstance(effect, (int) (seconds * 20), Math.max(0, (int) l.toNumber(3) - 1), false, false, true));
+            ClientPotions.set(sc, p, effect, seconds <= 0 ? null
+                : new MobEffectInstance(effect, (int) (seconds * 20), Math.max(0, (int) l.toNumber(3) - 1), false, false, true));
             return NONE;
         });
         n.put("playerRespawn", (sc, l) -> {
@@ -287,6 +299,30 @@ final class ServicesApi {
             if (mc().gui.screen() instanceof AbstractContainerScreen<?>) mc().gui.setScreen(null);
             return NONE;
         });
+        // invSaveScreen() remembers the open container window. invRestoreScreen(id) shows it again without asking the server.
+        n.put("invSaveScreen", (sc, l) -> {
+            LocalPlayer p = player();
+            if (!(mc().gui.screen() instanceof AbstractContainerScreen<?> screen)) return NONE;
+            SAVED.values().removeIf(s -> s.level != mc().level);
+            if (SAVED.values().stream().filter(s -> s.owner == sc).count() >= 16)
+                throw new IllegalStateException("SaveScreen: this script already saved 16 windows. Discard one first.");
+            SAVED.put(++savedId, new SavedScreen(sc, screen, p.containerMenu, mc().level));
+            return of((double) savedId, (double) p.containerMenu.containerId, screen.getTitle().getString());
+        });
+        n.put("invRestoreScreen", (sc, l) -> {
+            LocalPlayer p = player();
+            SavedScreen s = SAVED.get((long) l.toNumber(1));
+            // Slots of a window from another world point at a player that no longer exists.
+            if (s == null || s.owner != sc || s.level != mc().level || !p.isAlive()) return of(false);
+            p.containerMenu = s.menu;
+            mc().gui.setScreen(s.screen);
+            return of(true);
+        });
+        n.put("invDiscardScreen", (sc, l) -> {
+            SavedScreen s = SAVED.get((long) l.toNumber(1));
+            if (s != null && s.owner == sc) SAVED.remove((long) l.toNumber(1));
+            return NONE;
+        });
         n.put("invIsOpen", (sc, l) -> of(mc().gui.screen() instanceof AbstractContainerScreen<?>));
         n.put("containerInfo", (sc, l) -> {
             LocalPlayer p = player();
@@ -329,18 +365,6 @@ final class ServicesApi {
 
         // ------------------------------------------------------------ PacketService
         n.put("packetSend", (sc, l) -> { send(packet(str(l, 1), l)); return NONE; });
-        n.put("packetBlock", (sc, l) -> {
-            String name = str(l, 2);
-            var set = str(l, 1).equals("in") ? PacketHooks.BLOCK_IN : PacketHooks.BLOCK_OUT;
-            if (l.toBoolean(3)) set.add(name); else set.remove(name);
-            PacketHooks.OWNERS.put(str(l, 1) + ":" + name, sc);
-            return NONE;
-        });
-        n.put("packetListen", (sc, l) -> {
-            if (l.toBoolean(1)) PacketHooks.LISTENERS.add(sc); else PacketHooks.LISTENERS.remove(sc);
-            PacketHooks.listening = !PacketHooks.LISTENERS.isEmpty();
-            return NONE;
-        });
 
         // ------------------------------------------------------------ Blocks / workspace
         n.put("blockGet", (sc, l) -> of(blockMap(pos(l, 1))));
@@ -361,7 +385,7 @@ final class ServicesApi {
                 BlockPos bp = base.offset(x, y, z);
                 if (Vec3.atCenterOf(bp).distanceTo(c) > r) continue;
                 BlockState st = WorldEdits.realState(bp);
-                if (WorldEdits.DELETED.containsKey(bp.asLong())) continue;
+                if (WorldEdits.deleted(bp)) continue;
                 if (st.isAir()) continue;
                 if (!filter.isEmpty() && !BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString().equals(filter)) continue;
                 found.add(bp);
@@ -396,15 +420,16 @@ final class ServicesApi {
             if (mc().hitResult instanceof BlockHitResult b && b.getType() == HitResult.Type.BLOCK) return of(blockMap(b.getBlockPos()));
             return NIL;
         });
-        n.put("blockSetTransparency", (sc, l) -> { WorldEdits.setTransparency(pos(l, 1), l.toNumber(4)); return NONE; });
+        n.put("blockSetTransparency", (sc, l) -> { WorldEdits.setTransparency(sc, pos(l, 1), l.toNumber(4)); return NONE; });
         n.put("blockResetAllTransparency", (sc, l) -> {
-            XRay.resetAll();
+            WorldEdits.resetTransparency(sc);
             return NONE;
         });
-        n.put("blockDelete", (sc, l) -> of(WorldEdits.delete(pos(l, 1))));
-        n.put("blockUndelete", (sc, l) -> of(WorldEdits.undelete(pos(l, 1))));
+        n.put("blockDelete", (sc, l) -> of(WorldEdits.delete(sc, pos(l, 1))));
+        n.put("blockUndelete", (sc, l) -> of(WorldEdits.undelete(sc, pos(l, 1))));
         n.put("nilInstances", (sc, l) -> {
             List<Object> out = new ArrayList<>();
+            WorldEdits.checkDeleted();
             WorldEdits.DELETED.forEach((k, st) -> {
                 BlockPos bp = BlockPos.of(k);
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -418,22 +443,25 @@ final class ServicesApi {
         n.put("blockHighlight", (sc, l) -> {
             BlockPos bp = pos(l, 1);
             int color = (int) l.toNumber(4);
-            if (color < 0) WorldEdits.BLOCK_HIGHLIGHTS.remove(bp.asLong()); else WorldEdits.BLOCK_HIGHLIGHTS.put(bp.asLong(), color);
+            WorldEdits.highlight(sc, WorldEdits.BLOCK_HIGHLIGHTS, bp.asLong(), color);
             return NONE;
         });
-        n.put("clearHighlights", (sc, l) -> { WorldEdits.BLOCK_HIGHLIGHTS.clear(); WorldEdits.ENTITY_HIGHLIGHTS.clear(); return NONE; });
+        n.put("clearHighlights", (sc, l) -> { WorldEdits.clearHighlights(sc); return NONE; });
         n.put("blockBreakStep", (sc, l) -> {
             LocalPlayer p = LuaApi.actionPlayer();
             BlockPos bp = pos(l, 1);
             if (WorldEdits.realState(bp).isAir()) return of(true);
             Direction face = faceTowards(p, bp);
-            if (l.toBoolean(4)) mc().gameMode.startDestroyBlock(bp, face);
-            else mc().gameMode.continueDestroyBlock(bp, face);
+            if (!canClick(p, bp)) return of(false);
+            if (l.toBoolean(4)) {
+                syncMiningTool();
+                mc().gameMode.startDestroyBlock(bp, face);
+            } else mc().gameMode.continueDestroyBlock(bp, face);
             p.swing(InteractionHand.MAIN_HAND, p.getMainHandItem().getAttackAnimation(), false);
             return of(mc().level.getBlockState(bp).isAir());
         });
         // blockPacketMine(x, y, z, action, face?): sends only the mining packet (start / stop / abort) for that block.
-        // The client does not mine it; the server breaks it when "stop" comes after enough time.
+        // START alone breaks instant blocks. STOP is only for a server with a remembered target.
         n.put("blockPacketMine", (sc, l) -> {
             LocalPlayer p = LuaApi.actionPlayer();
             BlockPos bp = pos(l, 1);
@@ -446,6 +474,7 @@ final class ServicesApi {
                 case "abort" -> net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK;
                 default -> throw new IllegalArgumentException("PacketMine: action is start, stop or abort");
             };
+            if (!action.equals("abort")) syncMiningTool();
             p.connection.send(new net.minecraft.network.protocol.game.ServerboundPlayerActionPacket(a, bp, face));
             if (!action.equals("abort")) p.swing(InteractionHand.MAIN_HAND, p.getMainHandItem().getAttackAnimation(), false);
             return NONE;
@@ -454,9 +483,16 @@ final class ServicesApi {
         n.put("blockBreakTicks", (sc, l) -> {
             LocalPlayer p = player();
             BlockPos bp = pos(l, 1);
-            var st = mc().level.getBlockState(bp);
+            var st = WorldEdits.realState(bp);
+            if (st.isAir()) return of(0d);
+            if (p.hasInfiniteMaterials()) return of(1d);
             float perTick = st.getDestroyProgress(p, mc().level, bp);
-            return of(perTick <= 0 ? -1 : Math.ceil(1.0 / perTick));
+            if (!(perTick > 0)) return of(-1d);
+            if (perTick >= 1) return of(1d);
+            // ServerGameMode multiplies progress in float precision. Rounding a
+            // double reciprocal up adds a spurious tick for e.g. 0.04f * 25.
+            double ticks = Math.ceil(1d / perTick);
+            return of(perTick * (float) (ticks - 1) >= 1 ? ticks - 1 : ticks);
         });
         n.put("blockStopBreak", (sc, l) -> { if (mc().gameMode != null) mc().gameMode.stopDestroyBlock(); return NONE; });
         // blockPlace(x, y, z, face?, offhand?, airplace?, swing?): places the held block at x, y, z.
@@ -469,19 +505,28 @@ final class ServicesApi {
             InteractionHand hand = !l.isNoneOrNil(5) && l.toBoolean(5) ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
             boolean air = l.isNoneOrNil(6) || l.toBoolean(6);
             boolean swing = l.isNoneOrNil(7) || l.toBoolean(7);
-            if (!mc().level.getBlockState(bp).canBeReplaced()) return of(false, "There is already a block there");
+            if (mc().level.isOutsideBuildHeight(bp)) return of(false, "Outside the build height");
+            if (!WorldEdits.realState(bp).canBeReplaced()) return of(false, "There is already a block there");
+            double range = PlayerMods.serverRange(p, Attributes.BLOCK_INTERACTION_RANGE) + 1;
+            Vec3 eye = p.getEyePosition();
+            boolean tooFar = false;
             BlockHitResult hitResult = null;
             for (Direction d : Direction.values()) {
                 if (want != null && d != want.getOpposite()) continue;
                 BlockPos against = bp.relative(d);
-                if (mc().level.getBlockState(against).canBeReplaced()) continue;
+                if (mc().level.isOutsideBuildHeight(against) || WorldEdits.realState(against).canBeReplaced()) continue;
+                if (new AABB(against).distanceToSqr(eye) >= range * range) {
+                    tooFar = true;
+                    continue;
+                }
                 Direction face = d.getOpposite();
                 Vec3 hit = Vec3.atCenterOf(against).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
                 hitResult = new BlockHitResult(hit, face, against, false);
                 break;
             }
             if (hitResult == null) {
-                if (!air) return of(false, "No block next to it to place against");
+                if (!air) return of(false, tooFar ? "No support block in reach" : "No block next to it to place against");
+                if (new AABB(bp).distanceToSqr(eye) >= range * range) return of(false, "Block is out of reach");
                 Direction face = want != null ? want : faceTowards(p, bp);
                 hitResult = new BlockHitResult(Vec3.atCenterOf(bp), face, bp, false);
             }
@@ -492,6 +537,7 @@ final class ServicesApi {
         n.put("blockInteract", (sc, l) -> {
             LocalPlayer p = LuaApi.actionPlayer();
             BlockPos bp = pos(l, 1);
+            if (!canClick(p, bp)) return of(false, "Block is out of reach");
             Direction face = faceTowards(p, bp);
             Vec3 hit = Vec3.atCenterOf(bp).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
             var r = mc().gameMode.useItemOn(p, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, bp, false));
@@ -592,6 +638,20 @@ final class ServicesApi {
         n.put("entityAttack", (sc, l) -> {
             LocalPlayer p = LuaApi.actionPlayer();
             Entity e = entity(l, 1);
+            // Vanilla disconnects clients for these targets, even in single player.
+            if (e == p || e instanceof net.minecraft.world.entity.item.ItemEntity
+                    || e instanceof net.minecraft.world.entity.ExperienceOrb
+                    || e instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow && !arrow.isAttackable())
+                throw new IllegalArgumentException("The server does not allow attacking this entity");
+            var hand = p.getMainHandItem();
+            // The component on a weapon can specify its own minimum, maximum
+            // and hitbox margin. Only the default range comes from SetReach.
+            if (hand.has(net.minecraft.core.component.DataComponents.ATTACK_RANGE)) {
+                if (!p.isWithinAttackRange(hand, e.getBoundingBox(), 3)) return NONE;
+            } else {
+                double reach = (float) PlayerMods.serverRange(p, Attributes.ENTITY_INTERACTION_RANGE) + 3d;
+                if (e.getBoundingBox().distanceToSqr(p.getEyePosition()) > reach * reach) return NONE;
+            }
             mc().gameMode.attack(p, e);
             p.swing(InteractionHand.MAIN_HAND, p.getMainHandItem().getAttackAnimation(), false);
             return NONE;
@@ -599,12 +659,15 @@ final class ServicesApi {
         n.put("entityInteract", (sc, l) -> {
             LocalPlayer p = LuaApi.actionPlayer();
             Entity e = entity(l, 1);
+            double reach = PlayerMods.serverRange(p, Attributes.ENTITY_INTERACTION_RANGE) + 3;
+            if (e.getBoundingBox().distanceToSqr(p.getEyePosition()) >= reach * reach)
+                return of(false, "Entity is out of reach");
             return LuaApi.result(mc().gameMode.interact(p, e, new EntityHitResult(e), InteractionHand.MAIN_HAND));
         });
         n.put("entityHighlight", (sc, l) -> {
             Entity e = entity(l, 1);
             int color = (int) l.toNumber(2);
-            if (color < 0) WorldEdits.ENTITY_HIGHLIGHTS.remove(e.getId()); else WorldEdits.ENTITY_HIGHLIGHTS.put(e.getId(), color);
+            WorldEdits.highlight(sc, WorldEdits.ENTITY_HIGHLIGHTS, e.getId(), color);
             return NONE;
         });
 
@@ -672,14 +735,13 @@ final class ServicesApi {
             int slot = slotIndex((int) l.toNumber(1));
             ItemStack stack = stack(str(l, 2), l.isNoneOrNil(3) ? 1 : (int) l.toNumber(3));
             if (!l.isNoneOrNil(4) && !str(l, 4).isEmpty()) stack.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, Component.literal(str(l, 4)));
-            GHOST_ITEMS.putIfAbsent(slot, p.getInventory().getItem(slot).copy());
-            p.getInventory().setItem(slot, stack);
+            Ghost.showItem(sc, p, slot, stack);
             return NONE;
         });
         n.put("ghostBlock", (sc, l) -> {
             Block b = BuiltInRegistries.BLOCK.getOptional(id(str(l, 4)))
                 .orElseThrow(() -> new IllegalArgumentException("Unknown block: " + str(l, 4)));
-            WorldEdits.ghostBlock(pos(l, 1), b.defaultBlockState());
+            WorldEdits.ghostBlock(sc, pos(l, 1), b.defaultBlockState());
             return NONE;
         });
         n.put("ghostEntity", (sc, l) -> {
@@ -694,18 +756,16 @@ final class ServicesApi {
             }
             e.setNoGravity(true);
             e.setSilent(true);
-            return of((double) WorldEdits.ghostEntity(e));
+            return of((double) WorldEdits.ghostEntity(sc, e));
         });
         n.put("ghostEntityMove", (sc, l) -> {
             Entity e = entity(l, 1);
-            if (e.getId() > -100000 + 1 && e.getId() >= 0) throw new IllegalArgumentException("This is not a ghost entity");
-            e.snapTo(l.toNumber(2), l.toNumber(3), l.toNumber(4), e.getYRot(), e.getXRot());
+            WorldEdits.moveGhost(sc, e, l.toNumber(2), l.toNumber(3), l.toNumber(4));
             return NONE;
         });
         n.put("ghostEntityRemove", (sc, l) -> {
             int id = (int) l.toNumber(1);
-            WorldEdits.GHOST_ENTITIES.removeIf(e -> e.getId() == id);
-            if (mc().level != null && id < 0) mc().level.removeEntity(id, Entity.RemovalReason.DISCARDED);
+            WorldEdits.destroyGhost(sc, id);
             return NONE;
         });
         n.put("ghostInventory", (sc, l) -> {
@@ -736,12 +796,11 @@ final class ServicesApi {
             if (GhostInventoryScreen.current((int) l.toNumber(1)) != null) mc().gui.setScreen(null);
             return NONE;
         });
-        n.put("ghostClear", (sc, l) -> { clearGhosts(); return NONE; });
+        n.put("ghostClear", (sc, l) -> { Ghost.reset(null); clearGhosts(); return NONE; });
 
         // ------------------------------------------------------------ Render / Sound / Notifications
         n.put("fullbright", (sc, l) -> {
-            fullbright = l.toBoolean(1);
-            if (!fullbright && mc().player != null) mc().player.removeEffect(MobEffects.NIGHT_VISION);
+            ClientPotions.fullbright(sc, l.toBoolean(1));
             return NONE;
         });
         n.put("playSound", (sc, l) -> {
@@ -749,7 +808,7 @@ final class ServicesApi {
                 .orElseThrow(() -> new IllegalArgumentException("Unknown sound: " + str(l, 1)));
             float volume = l.isNoneOrNil(2) ? 1f : (float) l.toNumber(2);
             float pitch = l.isNoneOrNil(3) ? 1f : (float) l.toNumber(3);
-            mc().getSoundManager().play(SimpleSoundInstance.forUI(ev, pitch, volume));
+            LocalEffects.playUi(sc, SimpleSoundInstance.forUI(ev, pitch, volume));
             return NONE;
         });
         n.put("notify", (sc, l) -> {
@@ -758,7 +817,7 @@ final class ServicesApi {
             synchronized (NOTIFICATIONS) {
                 if (NOTIFICATIONS.size() >= 6) NOTIFICATIONS.remove(0);
                 NOTIFICATIONS.add(new Notification(str(l, 1), str(l, 2), l.isNoneOrNil(4) ? (Ui.ACCENT & 0xFFFFFF) : (int) l.toNumber(4),
-                    now + (long) (seconds * 1000), now));
+                    now + (long) (seconds * 1000), now, sc.execution));
             }
             return NONE;
         });
@@ -791,22 +850,24 @@ final class ServicesApi {
     // ------------------------------------------------------------------ lifecycle
 
     static void tick(Minecraft mc) {
-        PlayerMods.tick(mc);
-        PacketHooks.drain();
-        if (fullbright && mc.player != null) {
-            MobEffectInstance cur = mc.player.getEffect(MobEffects.NIGHT_VISION);
-            if (cur == null || cur.getDuration() < 400) {
-                mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, 1200, 0, false, false, false));
-            }
-        }
+        Ghost.checkInventory(mc.player);
+        ClientFeature.PLAYER.accept(mc, PlayerMods::tick);
+        ClientFeature.PACKET_DRAIN.run(PacketHooks::drain);
+        ClientFeature.POTIONS.accept(mc.player, ClientPotions::tick);
         long now = System.currentTimeMillis();
         synchronized (NOTIFICATIONS) { NOTIFICATIONS.removeIf(n -> n.until() < now); }
     }
 
     /** Removes what a script's code created: UI, listeners, commands, drawings, downloads. Game changes stay. */
     static void releaseCode(LuaScript s) {
+        if (s.status() != LuaScript.Status.FINISHED) {
+            synchronized (NOTIFICATIONS) { NOTIFICATIONS.removeIf(n -> n.execution == s.execution); }
+            if (mc().gui.screen() instanceof GhostInventoryScreen g && g.owner == s) mc().gui.setScreen(null);
+        }
         PacketHooks.releaseListeners(s);
         PacketSpy.releaseOwnedBy(s);
+        PacketSpy.releaseHeld(s);
+        SAVED.values().removeIf(w -> s == null || w.owner == s);
         PacketHookApi.releaseOwnedBy(s);
         Events.releaseOwnedBy(s);
         LuancherApi.releaseOwnedBy(s);
@@ -816,7 +877,6 @@ final class ServicesApi {
         ExtraApi.releaseCode(s);
         Render3D.releaseOwnedBy(s);
         DialogsApi.releaseOwnedBy(s);
-        Controls.stopTrack(s);
         if (mc().gui.screen() instanceof LuaUiScreen ui && ui.owner == s) LuaUiScreen.close();
     }
 
@@ -828,39 +888,35 @@ final class ServicesApi {
 
     /** "Reset game": undoes every change scripts made to the game (movement, hitboxes, x-ray, camera, ghosts, packet blocks...). */
     static void resetGame() {
-        PlayerMods.releaseOwnedBy(null);
-        PacketHooks.clearBlocks();
-        PacketHooks.resetMoves();
-        ExtraApi.resetGame();
-        VersionSpoof.reset();
-        HudApi.resetGame();
-        EntityData.resetAll();
-        WorldEdits.restoreAll();
-        clearGhosts();
-        Items.stopHolding();
-        Controls.releaseAll();
-        Controls.cancelCamera();
-        if (fullbright) {
-            fullbright = false;
-            if (mc().player != null) mc().player.removeEffect(MobEffects.NIGHT_VISION);
-        }
-        LuaLog.info("Luancher", "Game reset: every change made by scripts was undone");
+        ClientFeature.PLAYER.cleanup(() -> PlayerMods.releaseOwnedBy(null));
+        ClientFeature.PACKET_DRAIN.cleanup(PacketHooks::clearBlocks);
+        ClientFeature.PACKET_DRAIN.cleanup(PacketHooks::resetMoves);
+        ClientFeature.SERVICES.cleanup(ExtraApi::resetGame);
+        ClientFeature.VERSION.cleanup(VersionSpoof::reset);
+        ClientFeature.HUD.cleanup(HudApi::resetGame);
+        ClientFeature.ENTITIES.cleanup(EntityData::resetAll);
+        ClientFeature.WORLD.cleanup(WorldEdits::restoreAll);
+        ClientFeature.WORLD.cleanup(ServicesApi::clearGhosts);
+        ClientFeature.ITEMS.cleanup(Items::stopHolding);
+        ClientFeature.KEYS.cleanup(Controls::releaseAll);
+        ClientFeature.CAMERA.cleanup(Controls::cancelCamera);
+        ClientFeature.POTIONS.cleanup(() -> ClientPotions.end(null, false));
+        LuaLog.info("Luancher", "Game reset completed");
     }
 
     static void clearGhosts() {
-        LocalPlayer p = mc().player;
-        if (p != null) GHOST_ITEMS.forEach((slot, stack) -> p.getInventory().setItem(slot, stack));
-        GHOST_ITEMS.clear();
+        Ghost.resetItems(null);
         WorldEdits.clearGhosts();
         if (mc().gui.screen() instanceof GhostInventoryScreen) mc().gui.setScreen(null);
     }
 
     static void onLeave() {
-        GHOST_ITEMS.clear();
+        ClientFeature.PLAYER.cleanup(PlayerMods::detach);
+        Ghost.forgetItems();
         WorldEdits.forget();
         XRay.forget();
         Hitboxes.resetAll();
-        fullbright = false;
+        ClientPotions.forget();
         PacketHooks.reset();
     }
 
@@ -937,7 +993,7 @@ final class ServicesApi {
                         if (!want.contains(sec.getBlockState(x, y, z).getBlock())) continue;
                         BlockPos bp = new BlockPos((cx << 4) + x, sy + y, (cz << 4) + z);
                         if (Vec3.atCenterOf(bp).distanceToSqr(c) > r2) continue;
-                        if (WorldEdits.DELETED.containsKey(bp.asLong())) continue;
+                        if (WorldEdits.deleted(bp)) continue;
                         found.add(bp);
                     }
                 }
@@ -966,6 +1022,32 @@ final class ServicesApi {
         return e;
     }
 
+    // The server checks the clicked block's unit box, not the hit point or the placement target.
+    private static boolean canClick(LocalPlayer p, BlockPos pos) {
+        if (mc().level.isOutsideBuildHeight(pos)) return false;
+        double range = PlayerMods.serverRange(p, Attributes.BLOCK_INTERACTION_RANGE) + 1;
+        return new AABB(pos).distanceToSqr(p.getEyePosition()) < range * range;
+    }
+
+    // startDestroyBlock does not sync the selected slot. Use the same private
+    // vanilla operation as continueDestroyBlock, never gameMode.tick() (network IO).
+    private static java.lang.invoke.MethodHandle syncSlot;
+    private static void syncMiningTool() {
+        var mode = mc().gameMode;
+        try {
+            if (syncSlot == null) {
+                var type = net.minecraft.client.multiplayer.MultiPlayerGameMode.class;
+                syncSlot = java.lang.invoke.MethodHandles.privateLookupIn(type, java.lang.invoke.MethodHandles.lookup())
+                    .findVirtual(type, "ensureHasSentCarriedItem", java.lang.invoke.MethodType.methodType(void.class));
+            }
+            syncSlot.invokeExact(mode);
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Could not synchronize the mining tool", failure);
+        }
+    }
+
     private static Direction faceTowards(LocalPlayer p, BlockPos bp) {
         Vec3 d = p.getEyePosition().subtract(Vec3.atCenterOf(bp));
         return Direction.getApproximateNearest(d.x, d.y, d.z);
@@ -983,7 +1065,7 @@ final class ServicesApi {
         m.put("name", st.getBlock().getName().getString());
         m.put("air", st.isAir());
         m.put("transparency", WorldEdits.transparency(bp));
-        m.put("deleted", WorldEdits.DELETED.containsKey(bp.asLong()));
+        m.put("deleted", WorldEdits.deleted(bp));
         m.put("hardness", (double) st.getDestroySpeed(mc().level, bp));
         m.put("tool", toolFor(st));
         m.put("requiresTool", st.requiresCorrectToolForDrops());

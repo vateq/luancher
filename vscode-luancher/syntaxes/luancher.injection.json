@@ -49,7 +49,7 @@
       "name": "support.type.luancher"
     },
     "globals": {
-      "match": "\\b(wait|waitTicks|spawn|on|once|ticks|require|Create|inspect_value|warn|log)\\b(?=\\s*[(.\"'{])",
+      "match": "\\b(hookfunction|hookmetamethod|getnamecallmethod|wait|waitTicks|spawn|on|once|ticks|require|Create|inspect_value|warn|log)\\b(?=\\s*[(.\"'{])",
       "name": "support.function.luancher"
     },
     "methods": {

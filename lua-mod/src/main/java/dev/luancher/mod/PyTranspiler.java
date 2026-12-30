@@ -251,13 +251,6 @@ public final class PyTranspiler {
                     if (k.type == T.OP && !k.text.equals(",")) break;
                 }
             }
-            // parameters of functions
-            if (t.size() > 2 && t.get(0).text.equals("def")) {
-                for (int i = 3; i < t.size(); i++) {
-                    Tok k = t.get(i);
-                    if (k.type == T.NAME && (t.get(i - 1).text.equals("(") || t.get(i - 1).text.equals(",") || t.get(i - 1).text.equals("*"))) bound.add(k.text);
-                }
-            }
             if (l.indent == 0 && t.size() > 2 && t.get(0).text.equals("def") && t.get(1).type == T.NAME) funcParams.put(t.get(1).text, paramNames(t, 2, false));
         }
         // classes: the parameters of __init__ without self
@@ -457,10 +450,9 @@ public final class PyTranspiler {
             String stop = a.size() == 1 ? a.get(0).lua : a.get(1).lua;
             String step = a.size() == 3 ? a.get(2).lua : null;
             if (step == null) f.head = "for " + vars + " = " + start + ", (" + stop + ") - 1 do";
-            else if (a.get(2).isNumber) {
-                double st = Double.parseDouble(a.get(2).lua.replace("(", "").replace(")", ""));
-                f.head = "for " + vars + " = " + start + ", (" + stop + ")" + (st > 0 ? " - 1" : " + 1") + ", " + step + " do";
-            } else f.head = "for " + vars + " in __py.range_iter(" + start + ", " + stop + ", " + step + ") do";
+            // A step can be an expression (e.g. 2 ** 2). Let the runtime evaluate it once,
+            // handle either direction and reject zero before the loop starts.
+            else f.head = "for " + vars + " in __py.range_iter(" + start + ", " + stop + ", " + step + ") do";
         } else if (it.callName != null && (it.callName.equals("enumerate") || it.callName.equals("zip")) && !bound.contains(it.callName) && names.size() >= 2) {
             f.head = "for " + vars + " in __py." + it.callName + "(" + joinArgs(it.callArgs) + ") do";
         } else if (it.attrName != null && it.attrName.equals("items") && it.callArgs != null && it.callArgs.isEmpty() && names.size() == 2) {
@@ -548,7 +540,15 @@ public final class PyTranspiler {
         curClass = null;   // nested defs are not methods
         String clsForSuper = methodClass;
         superClass = clsForSuper;
-        d.body = childBlock(l, indent, pos);
+        // A parameter named range or list only shadows that builtin in this body and nested defs.
+        Set<String> shadowed = new HashSet<>();
+        for (String param : d.params) if (bound.add(param)) shadowed.add(param);
+        if (star != null && bound.add(star)) shadowed.add(star);
+        try {
+            d.body = childBlock(l, indent, pos);
+        } finally {
+            bound.removeAll(shadowed);
+        }
         superClass = null;
         curClass = saveClass; curSelf = saveSelf;
         d.last = lastLine(d.body, l.last);
@@ -803,6 +803,10 @@ public final class PyTranspiler {
                 List<String> names = new ArrayList<>();
                 for (Ex e : t.tupleItems) { names.add(e.lua); s.binds.add(e.lua); }
                 if (value.tupleItems != null) return String.join(", ", names) + " = " + joinArgs(value.tupleItems);
+                // Lua's protected calls already return the status and results separately.
+                if (("pcall".equals(value.callName) || "xpcall".equals(value.callName)) && !bound.contains(value.callName)) {
+                    return String.join(", ", names) + " = " + value.lua;
+                }
                 return String.join(", ", names) + " = __py.unpack(" + value.lua + ")";
             }
             String tmp = "__u" + (++tmpCounter);

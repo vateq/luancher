@@ -49,15 +49,20 @@ public final class Textures {
     }
 
     static final class Image {
+        final int id = nextImageId++;
         Identifier tex;
         int w, h;
         volatile String error;
         volatile boolean ready;
+        volatile boolean disposed;
+        volatile java.util.concurrent.CompletableFuture<?> request;
     }
 
     static final List<Rule> RULES = new CopyOnWriteArrayList<>();
     static final Map<String, Image> IMAGES = new ConcurrentHashMap<>();
-    private static int nextId = 1;
+    private static int nextId = 1, nextImageId = 1;
+    private static final int MAX_BYTES = 8 << 20;
+    private static int loadedPixels;
     private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
         .followRedirects(HttpClient.Redirect.NORMAL).build();
 
@@ -106,16 +111,53 @@ public final class Textures {
         return true;
     }
 
+    /** Stop outstanding downloads before dropping the cache. A late callback must never repopulate it. */
+    static void clearImages() {
+        for (Image img : IMAGES.values()) {
+            img.disposed = true;
+            var request = img.request;
+            if (request != null) request.cancel(true);
+            if (img.ready) {
+                try { Minecraft.getInstance().getTextureManager().release(img.tex); }
+                catch (RuntimeException e) { LuaLog.warn("Luancher", "Texture release failed: " + e.getMessage()); }
+            }
+        }
+        loadedPixels = 0;
+        IMAGES.clear();
+    }
+
     private static void upload(String key, Image img, byte[] data) {
+        if (data.length > MAX_BYTES) { img.error = "larger than 8 MB"; return; }
+        var header = java.nio.ByteBuffer.wrap(data);
+        if (data.length < 24 || header.getLong(0) != 0x89504E470D0A1A0AL || header.getInt(12) != 0x49484452) {
+            img.error = "not a PNG picture";
+            return;
+        }
+        int width = header.getInt(16), height = header.getInt(20);
+        if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+            img.error = "PNG dimensions must be between 1 and 4096";
+            return;
+        }
+        if (img.disposed) return;
         Minecraft.getInstance().execute(() -> {
+            if (img.disposed) return;
+            if (width * height > 16_777_216 - loadedPixels) {
+                img.error = "Texture memory limit reached. Use Clear to release images";
+                return;
+            }
+            NativeImage pixels = null;
+            DynamicTexture texture = null;
             try {
-                NativeImage ni = NativeImage.read(data);
-                img.w = ni.getWidth();
-                img.h = ni.getHeight();
-                img.tex = Identifier.fromNamespaceAndPath("luancher", "texture/" + Integer.toHexString(key.hashCode()) + "_" + IMAGES.size());
-                Minecraft.getInstance().getTextureManager().register(img.tex, new DynamicTexture(() -> "luancher texture " + key, ni));
+                pixels = NativeImage.read(data);
+                img.w = pixels.getWidth();
+                img.h = pixels.getHeight();
+                img.tex = Identifier.fromNamespaceAndPath("luancher", "texture/" + Integer.toHexString(key.hashCode()) + "_" + img.id);
+                texture = new DynamicTexture(() -> "luancher texture " + key, pixels);
+                Minecraft.getInstance().getTextureManager().register(img.tex, texture);
+                loadedPixels += img.w * img.h;
                 img.ready = true;
             } catch (Throwable t) {
+                if (texture != null) texture.close(); else if (pixels != null) pixels.close();
                 img.error = "not a PNG picture (" + t.getMessage() + ")";
             }
         });
@@ -125,24 +167,25 @@ public final class Textures {
     static Image load(String source) {
         return IMAGES.computeIfAbsent(source, key -> {
             Image img = new Image();
-            if (key.startsWith("http://") || key.startsWith("https://")) {
-                HttpRequest req = HttpRequest.newBuilder(URI.create(key)).timeout(Duration.ofSeconds(20))
-                    .header("User-Agent", "Luancher-Lua/1.0").GET().build();
-                CLIENT.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray()).whenComplete((r, e) -> {
-                    if (e != null) img.error = String.valueOf(e.getMessage());
-                    else if (r.statusCode() / 100 != 2) img.error = "HTTP " + r.statusCode();
-                    else if (r.body().length > 8 << 20) img.error = "larger than 8 MB";
-                    else upload(key, img, r.body());
-                });
-            } else {
-                Path p = folder().resolve(key).normalize();
-                if (!Files.exists(p)) p = folder().resolve(key.endsWith(".png") ? key : key + ".png").normalize();
-                try {
-                    upload(key, img, Files.readAllBytes(p));
-                } catch (Exception e) {
-                    img.error = "no file " + p;
+            try {
+                if (key.startsWith("http://") || key.startsWith("https://")) {
+                    HttpRequest req = HttpRequest.newBuilder(URI.create(key)).timeout(Duration.ofSeconds(20))
+                        .header("User-Agent", "Luancher-Lua/1.0").GET().build();
+                    var request = CLIENT.sendAsync(req, HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_BYTES));
+                    img.request = request;
+                    request.whenComplete((response, failure) -> {
+                        img.request = null;
+                        if (img.disposed) return;
+                        if (failure != null) img.error = String.valueOf(failure.getMessage());
+                        else if (response.statusCode() / 100 != 2) img.error = "HTTP " + response.statusCode();
+                        else upload(key, img, response.body());
+                    });
+                } else {
+                    Path p = folder().resolve(key).normalize();
+                    if (!Files.exists(p) && !key.endsWith(".png")) p = folder().resolve(key + ".png").normalize();
+                    try (var stream = Files.newInputStream(p)) { upload(key, img, stream.readNBytes(MAX_BYTES + 1)); }
                 }
-            }
+            } catch (Exception e) { img.error = "Could not load PNG: " + e.getMessage(); }
             return img;
         });
     }

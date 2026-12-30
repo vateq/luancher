@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: https://cdn.modrinth.com">
   <title>Luancher</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="ai.css">
 </head>
 <body>
   <svg class="sprite" width="0" height="0" aria-hidden="true">
@@ -64,24 +65,36 @@
       <span class="brand-name">Luancher</span>
       <span class="ver" id="appVersion"></span>
     </div>
-    <div class="bridge-pill" id="bridgePill" hidden><span class="pulse"></span><span id="bridgeText">Game connected</span></div>
+    <div class="bridge-pill" id="bridgePill" role="status" hidden><span class="pulse"></span><span id="bridgeText">Game connected</span></div>
     <div class="win-controls">
-      <button data-win="minimize" title="Minimize"><svg><use href="#i-min"/></svg></button>
-      <button data-win="maximize" title="Maximize"><svg id="maxIcon"><use href="#i-max"/></svg></button>
-      <button data-win="close" class="close" title="Close"><svg><use href="#i-close"/></svg></button>
+      <button data-win="minimize" aria-label="Minimize" title="Minimize"><svg><use href="#i-min"/></svg></button>
+      <button data-win="maximize" aria-label="Maximize" title="Maximize"><svg id="maxIcon"><use href="#i-max"/></svg></button>
+      <button data-win="close" class="close" aria-label="Close" title="Close"><svg><use href="#i-close"/></svg></button>
     </div>
   </header>
 
   <div class="layout">
-    <aside class="sidebar">
+    <aside class="sidebar" id="instanceSidebar" aria-label="Instances">
       <div class="side-head">
         <span class="side-title">Instances <span class="count" id="instanceCount"></span></span>
       </div>
-      <ul id="instanceList" class="instance-list"></ul>
+      <ul id="instanceList" class="instance-list" aria-label="Instances"></ul>
       <button id="newInstanceBtn" class="new-instance">
         <span class="new-icon"><svg><use href="#i-plus"/></svg></span>
         <span><b>New instance</b><small>Minecraft 1.21 to 26.3</small></span>
       </button>
+      <details class="instance-import" id="instanceImport">
+        <summary>Import instance</summary>
+        <div id="importChoices">
+          <button type="button" class="ghost-btn small" id="importPack" aria-describedby="packHint">Modrinth .mrpack</button>
+          <p class="hint" id="packHint">Fabric or vanilla. Optional and server-only files are skipped.</p>
+          <button type="button" class="ghost-btn small" id="importBackup">Restore backup</button>
+          <p class="hint">Only import trusted packs and backups. Mods and scripts can run when you play.</p>
+        </div>
+        <progress id="importBar" aria-label="Import instance" hidden></progress>
+        <p class="hint" id="importStatus" role="status" hidden></p>
+        <button type="button" class="ghost-btn small" id="importCancel" hidden>Cancel</button>
+      </details>
       <div class="spacer"></div>
       <div class="account" id="accountCard">
         <div class="avatar" id="avatar"><svg><use href="#i-user"/></svg></div>
@@ -89,11 +102,13 @@
           <div class="account-name" id="accountName">No name</div>
           <div class="account-type"><span class="status-dot"></span><span id="accountType">Offline account</span></div>
         </div>
-        <button id="editAccountBtn" class="icon-btn" title="Accounts: add, switch, remove, play with more accounts"><svg><use href="#i-pencil"/></svg></button>
+        <button id="editAccountBtn" class="icon-btn" aria-label="Accounts: add, switch, remove, play with more accounts" title="Accounts: add, switch, remove, play with more accounts"><svg><use href="#i-pencil"/></svg></button>
       </div>
     </aside>
 
     <main class="main">
+      <div id="storageWarning" class="storage-notice" role="alert" hidden></div>
+      <div id="aiStorageWarning" class="storage-notice" role="alert" hidden></div>
       <section class="hero">
         <div class="hero-bg"></div>
         <div class="hero-content">
@@ -105,10 +120,10 @@
           <div class="play-area">
             <div class="play-row">
               <button id="playBtn" class="play-btn"><svg class="play-icon"><use href="#i-play"/></svg><span id="playLabel">PLAY</span></button>
-              <button id="playMoreBtn" class="play-more" title="Start another game with another account"><svg><use href="#i-plus"/></svg></button>
+              <button id="playMoreBtn" class="play-more" aria-label="Start another game with another account" title="Start another game with another account"><svg><use href="#i-plus"/></svg></button>
             </div>
             <div class="games" id="gamesList"></div>
-            <div class="progress" id="progress" hidden>
+            <div class="progress" id="progress" role="progressbar" aria-labelledby="progressLabel" aria-valuemin="0" aria-valuemax="100" hidden>
               <div class="progress-label"><span id="progressLabel">Preparing…</span><span id="progressCount"></span></div>
               <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
             </div>
@@ -116,18 +131,30 @@
         </div>
       </section>
 
-      <nav class="tabs">
+      <nav class="tabs" role="tablist" aria-label="Luancher">
         <button class="tab active" data-tab="overview"><svg><use href="#i-home"/></svg>Overview</button>
         <button class="tab" data-tab="scripts"><svg><use href="#i-code"/></svg>Scripts</button>
         <button class="tab" data-tab="mods"><svg><use href="#i-box"/></svg>Mods</button>
         <button class="tab" data-tab="addons"><svg><use href="#i-puzzle"/></svg>Addons</button>
         <button class="tab" data-tab="console"><svg><use href="#i-terminal"/></svg>Console <span class="dot" id="consoleDot" hidden></span></button>
         <button class="tab" data-tab="docs"><svg><use href="#i-book"/></svg>Docs</button>
+        <button class="tab" data-tab="ai"><svg><use href="#i-code"/></svg>Lua AI</button>
         <button class="tab" data-tab="settings"><svg><use href="#i-gear"/></svg>Settings</button>
       </nav>
 
       <!-- Overview -->
+      <div class="notice launch-failure" id="launchFailure" hidden>
+        <div role="alert"><b id="failureInstance"></b><div id="failureText"></div></div>
+        <button type="button" class="ghost-btn" id="launchRetry">Try again</button>
+        <button type="button" class="ghost-btn" id="launchDismiss">Close</button>
+      </div>
       <section class="panel active" id="tab-overview">
+        <div class="notice" id="firstLaunch" hidden>
+          <div>
+            <b id="firstAccount">Choose Microsoft for online play or an offline name for singleplayer.</b>
+            <div id="firstInstall">The first download needs internet. If interrupted, press Play again to resume.</div>
+          </div>
+        </div>
         <div class="notice" id="luaNotice" hidden>
           <svg><use href="#i-info"/></svg>
           <div><b>Lua scripts are off for this version.</b> The Lua mod is built for Minecraft <span class="lua-ver"></span> with Fabric.
@@ -137,19 +164,21 @@
           <div class="card"><div class="card-icon"><svg><use href="#i-cpu"/></svg></div><div class="card-title">Game version</div>
             <div class="card-value" id="ovVersion">26.3</div><div class="card-sub" id="ovLoader">Fabric</div></div>
           <div class="card"><div class="card-icon"><svg><use href="#i-code"/></svg></div><div class="card-title">Scripts</div>
-            <div class="card-value" id="ovScripts">0</div><div class="card-sub">.lua files in this instance</div></div>
+            <div class="card-value" id="ovScripts">0</div>
+            <div class="card-sub" id="scriptCountHint">.lua files in this instance</div>
+            <button type="button" class="ghost-btn small hello-link" id="openHello" hidden>Open example hello.lua</button></div>
           <div class="card"><div class="card-icon"><svg><use href="#i-box"/></svg></div><div class="card-title">Mods</div>
             <div class="card-value" id="ovMods">0</div><div class="card-sub">jars in the mods folder</div></div>
           <div class="card"><div class="card-icon"><svg><use href="#i-bolt"/></svg></div><div class="card-title">Memory</div>
             <div class="card-value" id="ovMemory">4 GB</div><div class="card-sub">given to the game</div></div>
         </div>
-        <div class="split">
-          <div class="box">
+        <div class="split" id="overviewFolders">
+          <div class="box" id="luaKeys">
             <h3>Keys in game</h3>
             <ul class="keys">
               <li><kbd>Right Shift</kbd> Script panel and code editor</li>
               <li><kbd>F9</kbd> Lua console: logs, errors and a prompt</li>
-              <li><kbd>End</kbd> Reset: ends all running code and undoes its game changes</li>
+              <li><kbd>End</kbd> Stops every script and undoes its game changes</li>
             </ul>
           </div>
           <div class="box">
@@ -158,9 +187,27 @@
               <button class="ghost-btn" data-folder=""><svg><use href="#i-folder"/></svg>Game folder</button>
               <button class="ghost-btn" data-folder="scripts"><svg><use href="#i-code"/></svg>Scripts</button>
               <button class="ghost-btn" data-folder="mods"><svg><use href="#i-box"/></svg>Mods</button>
-              <button class="ghost-btn" data-folder="saves"><svg><use href="#i-home"/></svg>Worlds</button>
-              <button class="ghost-btn" data-folder="screenshots"><svg><use href="#i-eye"/></svg>Screenshots</button>
               <button class="ghost-btn" data-folder="logs"><svg><use href="#i-file"/></svg>Logs</button>
+            </div>
+          </div>
+        </div>
+        <div class="box gallery">
+          <div class="gallery-head">
+            <button type="button" class="ghost-btn small" id="galleryWorlds" aria-pressed="false"><svg><use href="#i-home"/></svg>Worlds</button>
+            <button type="button" class="ghost-btn small" id="galleryShots" aria-pressed="false"><svg><use href="#i-eye"/></svg>Screenshots</button>
+            <span class="count" id="galleryCount" hidden></span>
+            <button type="button" class="ghost-btn small" id="galleryRefresh" hidden>Refresh</button>
+            <button type="button" class="ghost-btn small" id="galleryOpen" hidden>Open folder</button>
+          </div>
+          <div id="galleryBody" hidden>
+            <div id="galleryList"></div>
+            <div class="gallery-selection" id="gallerySelection" hidden>
+              <img id="galleryPreview" hidden alt="">
+              <p class="hint" id="galleryHint" role="status"></p>
+              <div class="gallery-head">
+                <button type="button" class="ghost-btn small" id="galleryShow">Show file</button>
+                <button type="button" class="ghost-btn small danger" id="galleryTrash">Move to Recycle Bin</button>
+              </div>
             </div>
           </div>
         </div>
@@ -173,8 +220,8 @@
             <div class="list-head">
               <span>Files</span>
               <span class="list-head-btns">
-                <button id="newBlockBtn" class="icon-btn small" title="New block script (ScratchCode)" hidden><svg><use href="#i-puzzle"/></svg></button>
-                <button id="newScriptBtn" class="icon-btn small" title="New script"><svg><use href="#i-plus"/></svg></button>
+                <button id="newBlockBtn" class="icon-btn small" aria-label="New block script (ScratchCode)" title="New block script (ScratchCode)" hidden><svg><use href="#i-puzzle"/></svg></button>
+                <button id="newScriptBtn" class="icon-btn small" aria-label="New script" title="New script"><svg><use href="#i-plus"/></svg></button>
               </span>
             </div>
             <ul id="scriptList"></ul>
@@ -184,13 +231,18 @@
               <span class="editor-name"><svg><use href="#i-file"/></svg><span id="editorName">Choose a script</span></span>
               <div class="editor-actions">
                 <span class="dbg-count" id="dbgCount" hidden title="Breakpoints in this script. Click a line number to add or remove one"></span>
+                <span id="breakpointStatus" role="status" class="sr-only"></span>
                 <span class="syntax-status" id="syntaxStatus" hidden></span>
                 <span class="saved" id="savedHint"></span>
                 <button id="showLuaBtn" class="ghost-btn" hidden title="Show the Lua these blocks make"><svg><use href="#i-code"/></svg>Lua</button>
-                <button id="deleteScriptBtn" class="icon-btn" title="Move to Recycle Bin" disabled><svg><use href="#i-trash"/></svg></button>
+                <button id="deleteScriptBtn" class="icon-btn" aria-label="Move to Recycle Bin" title="Move to Recycle Bin" disabled><svg><use href="#i-trash"/></svg></button>
                 <button id="saveScriptBtn" class="ghost-btn" disabled><svg><use href="#i-save"/></svg>Save</button>
-                <select id="gameTarget" class="select small" title="Which game gets Run and Reset" hidden></select>
-                <button id="resetGameBtn" class="ghost-btn" disabled title="Reset: end all running code and undo what it changed in the game (End in game)"><svg><use href="#i-restore"/></svg>Reset</button>
+                <button id="scriptHistoryBtn" class="ghost-btn" type="button" hidden>Version history</button>
+                <button id="scriptUndoBtn" class="ghost-btn" type="button" hidden>Undo</button>
+                <button id="conditionBtn" class="ghost-btn small" type="button" hidden aria-keyshortcuts="Shift+F9" title="F9 toggles a breakpoint. Shift+F9 edits its condition.">Breakpoint</button>
+                <button id="profileBtn" class="ghost-btn small" type="button" hidden aria-keyshortcuts="Shift+F5" title="Save and run with profiling (Shift+F5)">Profile</button>
+                <select id="gameTarget" aria-label="Which game gets Run and Clear" class="select small" title="Which game gets Run and Clear" hidden></select>
+                <button id="resetGameBtn" class="ghost-btn" disabled title="Stop this script and undo its game changes. End in game stops every script"><svg><use href="#i-stop"/></svg>Clear</button>
                 <button id="runScriptBtn" class="primary-btn" disabled title="Save and run in game (F5). Every click is a new run"><svg><use href="#i-play"/></svg>Run</button>
                 <div class="lang-switch" id="langSwitch" title="The language of this script. Picking another one translates the code to it">
                   <button data-lang="blocks" disabled title="mBlock: ScratchCode blocks"><svg><use href="#i-puzzle"/></svg>mBlock</button>
@@ -199,25 +251,40 @@
                 </div>
               </div>
             </div>
+            <button type="button" class="ghost-btn small hello-link" id="editorHello" hidden>Open example hello.lua</button>
+            <div id="helloHint" role="status" hidden></div>
             <div class="code" id="codeWrap">
-              <pre class="gutter" id="gutter">1</pre>
+              <pre class="gutter" id="gutter" aria-hidden="true">1</pre>
               <div class="code-area">
                 <pre class="highlight" id="highlight" aria-hidden="true"></pre>
-                <textarea id="codeArea" spellcheck="false" disabled placeholder="Choose or create a script on the left."></textarea>
-                <ul class="completions" id="completions" hidden></ul>
+                <textarea id="codeArea" aria-labelledby="editorName" aria-keyshortcuts="Escape F5 Shift+F5 F9 Shift+F9 Control+Space" aria-autocomplete="list" aria-controls="completions" title="Press Esc to leave the editor." spellcheck="false" disabled placeholder="Choose or create a script on the left."></textarea>
+                <ul class="completions" id="completions" role="listbox" aria-label="Code suggestions" hidden></ul>
               </div>
               <canvas class="minimap" id="minimap" title="Click or drag to scroll"></canvas>
             </div>
+            <section id="profilePanel" hidden aria-labelledby="profileHeading">
+              <div class="debug-head">
+                <strong id="profileHeading">Profile</strong>
+                <span id="profileStats" role="status"></span>
+                <button id="profileRefresh" class="ghost-btn small" type="button">Refresh</button>
+                <button id="profileClose" class="ghost-btn small" type="button">Close</button>
+              </div>
+              <div class="profile-scroll" tabindex="0" role="region" aria-labelledby="profileHeading">
+                <table><thead><tr><th>Function</th><th>Resumes</th><th>Total (ms)</th><th>Mean (ms)</th><th>Max (ms)</th></tr></thead>
+                  <tbody id="profileRows"></tbody></table>
+                <div id="profileHint" role="status"></div>
+              </div>
+            </section>
             <div class="debug-panel" id="debugPanel" hidden>
               <div class="debug-head">
-                <span class="dbg-where"><svg><use href="#i-pause"/></svg><span>Paused at line</span> <span id="dbgLine">0</span></span>
+                <span class="dbg-where" role="status"><svg><use href="#i-pause"/></svg><span>Paused at line</span> <span id="dbgLine">0</span></span>
                 <button id="dbgContinue" class="primary-btn small" title="Run on to the next breakpoint (F8)"><svg><use href="#i-play"/></svg>Continue</button>
                 <button id="dbgStep" class="ghost-btn small" title="Run one line and stop again (F10)">Step</button>
                 <button id="dbgStop" class="ghost-btn small" title="End this script">Stop</button>
               </div>
               <div class="debug-body">
-                <div class="debug-vars"><div class="debug-sub">Variables</div><table id="dbgVars"></table></div>
-                <div class="debug-stack" id="dbgStackBox"><div class="debug-sub">Call stack</div><div id="dbgStack"></div></div>
+                <div class="debug-vars" tabindex="0" role="region" aria-label="Variables"><div class="debug-sub">Variables</div><table id="dbgVars" aria-label="Variables"></table></div>
+                <div class="debug-stack" id="dbgStackBox" tabindex="0" role="region" aria-label="Call stack"><div class="debug-sub">Call stack</div><div id="dbgStack"></div></div>
               </div>
             </div>
             <div class="blocks" id="blockWrap" hidden>
@@ -231,24 +298,30 @@
       <!-- Mods -->
       <section class="panel" id="tab-mods">
         <div class="subtabs">
-          <button class="subtab active" data-sub="browse">Browse Modrinth</button>
-          <button class="subtab" data-sub="installed">Installed <span class="count" id="modCount">0</span></button>
+          <button class="subtab active" data-sub="browse" aria-pressed="true" aria-controls="modBrowse">Browse Modrinth</button>
+          <button class="subtab" data-sub="installed" aria-pressed="false" aria-controls="modInstalled">Installed <span class="count" id="modCount">0</span></button>
           <div class="grow"></div>
           <div class="search" id="modSearchWrap">
             <svg><use href="#i-search"/></svg>
-            <input id="modSearch" type="search" placeholder="Search mods for this version…">
+            <input id="modSearch" aria-label="Search mods for this version…" type="search" placeholder="Search mods for this version…">
           </div>
-          <select id="modSort" class="select">
+          <div class="search" id="installedFilterWrap" hidden>
+            <svg><use href="#i-search"/></svg>
+            <input id="installedFilter" type="search" aria-label="Filter installed mods" placeholder="Filter installed mods" aria-controls="modInstalled" aria-keyshortcuts="Control+F">
+          </div>
+          <select id="modSort" aria-label="Sort mods" class="select">
             <option value="relevance">Relevance</option>
             <option value="downloads">Downloads</option>
             <option value="follows">Follows</option>
             <option value="updated">Updated</option>
           </select>
         </div>
+        <button id="modUpdates" class="ghost-btn small" hidden>Check for updates</button>
         <div class="notice" id="modNotice" hidden></div>
         <div id="modBrowse" class="mod-grid"></div>
         <button id="modMore" class="ghost-btn more" hidden>Load more</button>
         <div id="modInstalled" class="mod-list" hidden></div>
+        <div id="installedEmpty" class="empty-state" role="status" hidden>Nothing found</div>
       </section>
 
       <!-- Addons and imports -->
@@ -272,7 +345,7 @@
             <label class="chip"><input type="checkbox" id="luaOnly"> Lua only</label>
             <div class="search small">
               <svg><use href="#i-search"/></svg>
-              <input type="search" id="logSearch" placeholder="Search logs…">
+              <input type="search" id="logSearch" aria-label="Search logs…" title="Ctrl+F" placeholder="Search logs…">
             </div>
           </div>
           <div class="row">
@@ -280,10 +353,14 @@
             <button id="clearLogBtn" class="ghost-btn">Clear</button>
           </div>
         </div>
-        <div class="log" id="log"></div>
+        <details id="crashPanel">
+          <summary>Recent crash reports</summary>
+          <div id="crashList" role="status"></div>
+        </details>
+        <div class="log" id="log" tabindex="0" role="region" aria-label="Console"></div>
         <form class="prompt" id="promptForm">
           <span class="prompt-sign">&gt;</span>
-          <input id="promptInput" autocomplete="off" spellcheck="false" placeholder="Run Lua in the game, e.g. print(Services.PlayerService.GetPosition())">
+          <input id="promptInput" aria-label="Run Lua in the game, e.g. print(Services.PlayerService.GetPosition())" autocomplete="off" spellcheck="false" placeholder="Run Lua in the game, e.g. print(Services.PlayerService.GetPosition())">
           <button class="primary-btn" type="submit"><svg><use href="#i-play"/></svg>Run</button>
         </form>
       </section>
@@ -292,24 +369,75 @@
       <section class="panel" id="tab-docs">
         <div class="docs">
           <aside class="docs-nav">
-            <div class="doc-modes" role="tablist">
-              <button type="button" class="doc-mode active" data-mode="ref">Reference</button>
-              <button type="button" class="doc-mode" data-mode="guide">Guide</button>
+            <div class="doc-modes" role="group" aria-label="Documentation view">
+              <button type="button" class="doc-mode active" data-mode="ref" aria-pressed="true">Reference</button>
+              <button type="button" class="doc-mode" data-mode="learn" aria-pressed="false">Learn</button>
+              <button type="button" class="doc-mode" data-mode="recipes" aria-pressed="false">Recipes</button>
+              <button type="button" class="doc-mode" data-mode="guide" aria-pressed="false">Guide</button>
+              <button type="button" class="doc-mode" data-mode="errors" aria-pressed="false">What can go wrong?</button>
             </div>
-            <div class="search small"><svg><use href="#i-search"/></svg><input type="search" id="docSearch" placeholder="Search functions…"></div>
-            <ul id="docToc"></ul>
+            <div class="search small"><svg><use href="#i-search"/></svg><input type="search" id="docSearch" aria-label="Search Docs by name or task" placeholder="Name or task (EN / PL)…"></div>
+            <div id="docFilters">
+              <select class="select" aria-label="Filter by kind" id="docKind">
+                <option value="">All kinds</option><option value="fn">Functions</option>
+                <option value="event">Events</option><option value="field">Fields</option>
+                <option value="method">Methods</option><option value="enum">Enums</option>
+                <option value="table">Tables</option><option value="library">Libraries</option><option value="recipe">Recipes</option>
+              </select>
+              <select class="select" aria-label="Collection" id="docList">
+                <option value="">All entries</option><option value="favorites">Favorites</option>
+                <option value="recent">Recent</option><option value="examples">Examples</option>
+              </select>
+            </div>
+            <ul id="docToc" aria-label="Documentation results"></ul>
+            <div class="muted" id="docCount" role="status"></div>
           </aside>
           <div class="docs-main">
             <div class="docs-bar">
-              <span class="muted" id="docHint">Every function with an example. Run an example in the game or copy it into a script.</span>
+              <button class="ghost-btn small" id="docBack" title="Previous reading position (Alt+Left)" hidden>← Back</button>
+              <span class="muted" id="docHint">Search with Ctrl+F. Use ↑ ↓ and Enter to open a result.</span>
               <div class="row">
-                <button id="docOpen" class="ghost-btn"><svg><use href="#i-external"/></svg>Show file</button>
+                <button id="docClear" class="ghost-btn small" title="Stop the example and undo its game changes">Clear</button>
+                <button id="docOpen" class="ghost-btn"><svg><use href="#i-external"/></svg>Show in folder</button>
                 <button id="docCopy" class="primary-btn"><svg><use href="#i-copy"/></svg>Copy for AI</button>
               </div>
             </div>
-            <div class="ref" id="docRef"></div>
+            <div class="ref" id="docRef" tabindex="-1"></div>
             <article class="markdown hidden" id="docBody"></article>
           </div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-ai">
+        <aside class="ai-side">
+          <button class="ai-new" id="aiNew"><svg><use href="#i-plus"/></svg><span>New chat</span></button>
+          <label class="ai-search"><svg><use href="#i-search"/></svg><input type="text" id="aiSearch" placeholder="Search chats" aria-label="Search chats" spellcheck="false"></label>
+          <div id="aiChats" role="group" aria-label="Chat history"></div>
+          <select id="aiHistory" aria-label="Chat history" hidden></select>
+        </aside>
+        <div class="ai-main">
+          <header class="ai-head">
+            <button class="ai-tool" id="aiSideToggle" aria-label="Show or hide chats" title="Show or hide chats" aria-controls="aiChats"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button>
+            <button class="ai-tool ai-new-mini" id="aiNewMini" aria-label="New chat" title="New chat"><svg><use href="#i-plus"/></svg></button>
+            <b id="aiTitle" data-verbatim>Lua AI</b>
+            <button class="ai-tool" id="aiRename" title="Rename chat" aria-label="Rename chat"><svg><use href="#i-pencil"/></svg></button>
+            <button class="ai-tool" id="aiDelete" aria-label="Delete chat" title="Delete chat"><svg><use href="#i-trash"/></svg></button>
+            <button class="ai-tool" id="aiSetup" aria-label="Settings" title="Settings"><svg><use href="#i-gear"/></svg></button>
+          </header>
+          <div id="aiMessages" tabindex="0" role="region" aria-label="Lua AI"></div>
+          <div class="ai-error" role="status" id="aiStatus" hidden></div>
+          <form id="aiComposer">
+            <div class="ai-estimate" id="aiEstimate" aria-live="polite"></div>
+            <textarea rows="1" id="aiPrompt" maxlength="100000" aria-label="Ask about Luancher code" placeholder="Ask about Luancher code" spellcheck="false"></textarea>
+            <div class="ai-bar">
+              <label class="ai-chip"><input type="checkbox" id="aiScript"><svg><use href="#i-code"/></svg><span>Open script</span></label>
+              <label class="ai-chip" id="aiErrorChip"><input type="checkbox" id="aiError"><svg><use href="#i-terminal"/></svg><span>Last console error</span></label>
+              <button type="button" class="ai-chip" id="aiFixError" hidden>Fix last error</button>
+              <span id="aiDestination"></span>
+              <button type="submit" class="ai-send" id="aiSend" aria-label="Send" title="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5.5M6 11l6-6 6 6"/></svg></button>
+              <button type="button" class="ai-send stop" id="aiStop" aria-label="Stop" title="Stop" hidden><svg><use href="#i-stop"/></svg></button>
+            </div>
+          </form>
         </div>
       </section>
 
@@ -346,8 +474,31 @@
             <span class="update-status" id="updateStatus">v?</span>
             <button type="button" class="ghost-btn small" id="updateCheck">Check for updates</button>
             <button type="button" class="primary-btn small" id="updateInstall" hidden>Update</button>
+            <button type="button" class="ghost-btn small" id="updatePrevious" hidden>Show previous version</button>
           </div>
         </div>
+        <details class="settings" id="aiSettings">
+          <summary class="settings-title">Lua AI</summary>
+          <label class="field"><span>Provider</span>
+            <select class="select" id="aiProvider"><option value="free">Free AI (no key)</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="openai">OpenAI</option><option value="custom">OpenAI compatible</option></select>
+          </label>
+          <label class="field" id="aiAddress" hidden><span>API address</span>
+            <input id="aiBase" type="url" autocomplete="off" placeholder="https://…/v1">
+          </label>
+          <div class="ai-row">
+            <button class="ghost-btn small" id="aiPaste">Paste API key</button>
+            <button class="ghost-btn small" id="aiForget" hidden>Remove key</button>
+            <button class="ghost-btn small" id="aiModels">Load models</button>
+          </div>
+          <label class="field"><span>Model</span><select class="select" id="aiModel" aria-describedby="aiModelHint"></select></label>
+          <div class="ai-estimate" id="aiModelHint" role="status"></div>
+          <div class="ai-error" role="status" id="aiConfigStatus" hidden></div>
+          <label class="check"><input type="checkbox" id="aiConsole" checked> Send the full game console with each message</label>
+          <p class="hint" id="aiFreeHint" hidden>Free AI runs on Kilo Gateway. Its model providers may store messages and train on them. Limits depend on current traffic.</p>
+          <p class="hint">Chats stay on disk. Each request sends the full documentation, chat and selected attachments to your provider.</p>
+        </details>
         <form id="settingsForm" class="settings">
           <h3 class="settings-title">This instance</h3>
           <label class="field">
@@ -356,12 +507,25 @@
           </label>
           <label class="field">
             <span>Memory: <b id="memoryValue">4 GB</b></span>
-            <input type="range" name="memoryMb" min="1024" max="16384" step="512">
+            <input type="range" name="memoryMb" min="1024" max="32768" step="512" aria-describedby="memoryHint">
           </label>
+          <div id="memoryHint" class="hint" hidden>
+            <div class="memory-row">
+              <span>Free / total RAM</span><b id="memoryFree"></b>
+              <button type="button" class="ghost-btn small" id="memoryRefresh">Refresh</button>
+            </div>
+            <div class="memory-row" id="memorySuggestion">
+              <span>Suggested memory</span><b id="memoryTarget"></b>
+              <button type="button" class="ghost-btn small" id="memoryApply">Apply</button>
+            </div>
+            <p id="memoryWarning" role="status" hidden></p>
+          </div>
           <div class="field-row">
             <label class="field"><span>Window width</span><input type="number" name="width" min="640"></label>
             <label class="field"><span>Window height</span><input type="number" name="height" min="480"></label>
           </div>
+          <details id="javaOptions">
+          <summary>Advanced Java settings</summary>
           <label class="field">
             <span>Extra JVM arguments</span>
             <input name="jvmArgs" placeholder="e.g. -XX:+UseZGC">
@@ -370,6 +534,7 @@
             <span>Custom Java (empty = Java from Mojang, recommended)</span>
             <input name="javaPath" placeholder="C:\…\javaw.exe">
           </label>
+          </details>
           <label class="check"><input type="checkbox" id="closeOnLaunch"> Hide the launcher while the game runs</label>
           <div class="settings-actions">
             <button type="button" id="deleteInstanceBtn" class="ghost-btn danger"><svg><use href="#i-trash"/></svg>Remove from list</button>
@@ -377,6 +542,18 @@
           </div>
           <p class="hint" id="dataDir"></p>
         </form>
+        <div class="settings" id="backupPanel">
+          <div class="settings-head">
+            <h3 class="settings-title">Instance backup</h3>
+            <button type="button" class="ghost-btn small" id="backupStart">Export folder</button>
+            <button type="button" class="ghost-btn small" id="backupCancel" hidden>Cancel</button>
+          </div>
+          <p class="hint">Worlds, mods, scripts, packs, screenshots and game settings can contain private data. Keep this copy private.</p>
+          <progress id="backupProgress" aria-label="Instance backup" hidden></progress>
+          <p class="hint" id="backupStatus" role="status" hidden></p>
+          <button type="button" class="ghost-btn" id="restoreBackup" title="Only import trusted packs and backups. Mods and scripts can run when you play.">Restore backup</button>
+          <p class="hint">Choose a backup folder to create a new instance. Existing instances stay unchanged.</p>
+        </div>
         </div>
         </div>
       </section>
@@ -384,11 +561,11 @@
   </div>
 
   <div class="modal" id="modal" hidden>
-    <form class="modal-box" id="modalForm">
+    <form class="modal-box" id="modalForm" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalText">
       <h2 id="modalTitle"></h2>
       <p id="modalText"></p>
       <div id="modalFields"></div>
-      <div class="modal-error" id="modalError"></div>
+      <div class="modal-error" id="modalError" role="alert"></div>
       <div class="modal-actions">
         <button type="button" class="ghost-btn" id="modalCancel">Cancel</button>
         <button type="submit" class="primary-btn" id="modalOk">OK</button>
@@ -397,8 +574,8 @@
   </div>
 
   <div class="modal" id="accountsModal" hidden>
-    <div class="modal-box wide">
-      <h2>Accounts</h2>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="accountsTitle">
+      <h2 id="accountsTitle">Accounts</h2>
       <p>Pick the account for PLAY, or press ▶ next to another account to start one more game at the same time.</p>
       <div class="account-list" id="accountList"></div>
       <div class="modal-actions spread">
@@ -411,21 +588,14 @@
     </div>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
-  <script src="vendor/blockly/blockly_compressed.js"></script>
-  <script src="vendor/blockly/blocks_compressed.js"></script>
-  <script src="vendor/blockly/lua_compressed.js"></script>
-  <script src="vendor/blockly/en.js"></script>
+  <div class="toast" id="toast" role="status" hidden></div>
   <script src="vendor/luaparse/luaparse.js"></script>
-  <script src="translate/apiblocks.js"></script>
-  <script src="translate/blockdefs.js"></script>
-  <script src="translate/blockgen.js"></script>
   <script src="translate/lua2py.js"></script>
   <script src="translate/py2lua.js"></script>
-  <script src="translate/lua2blocks.js"></script>
-  <script src="scratch.js"></script>
+  <script src="lua-hints.js"></script>
   <script src="lua-editor.js"></script>
   <script src="markdown.js"></script>
+  <script src="docs-view.js"></script>
   <script src="i18n.js"></script>
   <script src="lang/de.js"></script>
   <script src="lang/es.js"></script>
@@ -436,6 +606,17 @@
   <script src="lang/ru.js"></script>
   <script src="lang/uk.js"></script>
   <script src="lang/zh.js"></script>
+  <script src="block-tools.js"></script>
+  <script src="accounts.js"></script>
+  <script src="tooltips.js"></script>
+  <script src="console.js"></script>
+  <script src="mods.js"></script>
   <script src="app.js"></script>
+  <script src="instance-tools.js"></script>
+  <script src="gallery.js"></script>
+  <script src="script-review.js"></script>
+  <script src="script-debug.js"></script>
+  <script src="ai-check.js"></script>
+  <script src="ai-view.js"></script>
 </body>
 </html>

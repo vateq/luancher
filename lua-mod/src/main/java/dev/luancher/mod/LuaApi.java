@@ -43,9 +43,16 @@ final class LuaApi {
             boolean quiet = l.getTop() >= 3 && l.toBoolean(3);
             if (quiet) LuaLog.QUIET.set(true);
             try {
+                if (level.equals("ERROR")) {
+                    boolean main = l.getTop() == 4 && l.toBoolean(4) && !sc.console;
+                    sc.reported(text, main, l.getTop() == 3);
+                    // Unwind dispatch now. Otherwise the scheduler runs other tasks and Heartbeat
+                    // after the main failure and can overwrite the original error in the same tick.
+                    if (main) throw new IllegalStateException("Script body failed");
+                    return NONE;
+                }
                 LuaLog.add(switch (level) {
                     case "WARN" -> LuaLog.Level.WARN;
-                    case "ERROR" -> LuaLog.Level.ERROR;
                     default -> LuaLog.Level.INFO;
                 }, sc.name, text);
             } finally { if (quiet) LuaLog.QUIET.set(false); }
@@ -53,7 +60,11 @@ final class LuaApi {
         });
 
         // ---------------------------------------------------------------- player
-        n.put("inGame", (sc, l) -> of(mc().player != null));
+        // scriptProfile() returns this execution's Lua memory and opt-in per-callback timings.
+        n.put("scriptProfile", (sc, l) -> of(ScriptDiagnostics.snapshot(sc, l)));
+        // eventsDropped() returns the number of events rejected by this execution's full queue.
+        n.put("eventsDropped", (sc, l) -> of(sc.eventsDropped()));
+        n.put("inGame", (sc, l) -> of(GameState.inGame()));
         n.put("playerName", (sc, l) -> mc().player == null ? NONE : of(mc().player.getName().getString()));
         n.put("playerPosition", (sc, l) -> {
             LocalPlayer p = mc().player;
@@ -103,7 +114,11 @@ final class LuaApi {
 
         // ---------------------------------------------------------------- input
         n.put("isKeyDown", (sc, l) -> of(ScriptManager.isDown(mc(), keyCode(str(l, 1)))));
-        n.put("watchKey", (sc, l) -> { sc.watchedKeys.add(keyCode(str(l, 1))); return NONE; });
+        // watchKey(key, enabled?) adds one bind, or releases one with false. No return value.
+        n.put("watchKey", (sc, l) -> {
+            sc.watchKey(keyCode(str(l, 1)), l.isNoneOrNil(2) || l.toBoolean(2));
+            return NONE;
+        });
         n.put("press", (sc, l) -> { player(); Controls.press(sc, str(l, 1), (int) l.toNumber(2)); return NONE; });
         n.put("hold", (sc, l) -> { player(); Controls.hold(sc, str(l, 1), l.toBoolean(2)); return NONE; });
         n.put("releaseAll", (sc, l) -> { Controls.releaseOwnedBy(sc); return NONE; });
@@ -164,7 +179,7 @@ final class LuaApi {
         // silentLook(mode, a, b, c, seconds, speed): the player turns, the camera stays. mode "angles" (yaw, pitch),
         // "point" (x, y, z), "entity" (id) or nil to stop.
         n.put("silentLook", (sc, l) -> {
-            if (l.isNoneOrNil(1)) { SilentLook.stop(); return NONE; }
+            if (l.isNoneOrNil(1)) { SilentLook.stop(sc); return NONE; }
             String mode = l.toString(1);
             double secs = l.isNoneOrNil(5) ? 0 : l.toNumber(5), speed = l.isNoneOrNil(6) ? 25 : l.toNumber(6);
             switch (mode) {
@@ -177,7 +192,7 @@ final class LuaApi {
         n.put("silentLooking", (sc, l) -> of(SilentLook.active()));
         n.put("silentTurning", (sc, l) -> of(SilentLook.turning()));
         n.put("camTracking", (sc, l) -> of(Controls.tracking()));
-        n.put("cancelCamera", (sc, l) -> { Controls.cancelCamera(); return NONE; });
+        n.put("cancelCamera", (sc, l) -> { Controls.cancelCamera(sc); return NONE; });
         n.put("cameraMoving", (sc, l) -> of(Controls.cameraMoving()));
 
         // ---------------------------------------------------------------- chat & hud
@@ -232,6 +247,26 @@ final class LuaApi {
         ActionApi.register(n);
         Billboards.register(n);
         Render3D.register(n);
+        ModelApi.register(n);
+        WorldData.register(n);
+        ClientReads.register(n);
+        BookReads.register(n);
+        InterfaceReads.register(n);
+        SnapshotReads.register(n);
+        RecipeLayout.register(n);
+        MenuActions.register(n);
+        CommandReads.register(n);
+        ChangeReads.register(n);
+        LivingReads.register(n);
+        AreaReads.register(n);
+        CatalogReads.register(n);
+        BlockEntityApi.register(n);
+        RegistryData.register(n);
+        WorkstationApi.register(n);
+        ClientViewApi.register(n);
+        LocalEffects.register(n);
+        ParticleEvents.register(n);
+        WorldEvents.register(n);
         EntityData.register(n);
         GameState.register(n);
         ChatMessages.register(n);
@@ -261,18 +296,20 @@ final class LuaApi {
         for (Map.Entry<String, Native> e : n.entrySet()) {
             Native fn = e.getValue();
             L.push((JFunction) l -> {
-                Object[] result;
+                int base = l.getTop();
                 try {
-                    result = fn.call(s, l);
+                    if (s.isClosing()) throw new IllegalStateException("Execution was cleared");
+                    Object[] result = fn.call(s, l);
+                    l.push(true);
+                    for (Object o : result) pushValue(l, o);
+                    return result.length + 1;
                 } catch (Throwable t) {
+                    l.setTop(base);
                     l.push(false);
                     String msg = t.getMessage();
                     l.push(msg == null || msg.isBlank() ? t.getClass().getSimpleName() : msg);
                     return 2;
                 }
-                l.push(true);
-                for (Object o : result) pushValue(l, o);
-                return result.length + 1;
             });
             L.setField(-2, e.getKey());
         }
@@ -286,6 +323,12 @@ final class LuaApi {
     // ------------------------------------------------------------------ helpers
 
     static void pushValue(Lua L, Object o) {
+        pushValue(L, o, 0);
+    }
+
+    private static void pushValue(Lua L, Object o, int depth) {
+        if (depth > 128) throw new IllegalArgumentException("Data is nested too deeply to return to Lua (limit 128)");
+        if (depth > 0 && depth % 16 == 0) L.checkStack(20);
         if (o == null) L.pushNil();
         else if (o instanceof Boolean b) L.push(b);
         else if (o instanceof Integer i) L.push((long) i);
@@ -295,13 +338,13 @@ final class LuaApi {
         else if (o instanceof Map<?, ?> map) {
             L.newTable();
             for (Map.Entry<?, ?> e : map.entrySet()) {
-                pushValue(L, e.getValue());
+                pushValue(L, e.getValue(), depth + 1);
                 L.setField(-2, String.valueOf(e.getKey()));
             }
         } else if (o instanceof List<?> list) {
             L.createTable(list.size(), 0);
             for (int i = 0; i < list.size(); i++) {
-                pushValue(L, list.get(i));
+                pushValue(L, list.get(i), depth + 1);
                 L.rawSetI(-2, i + 1);
             }
         } else L.push(String.valueOf(o));
@@ -325,7 +368,7 @@ final class LuaApi {
     /** Player for actions. Actions are packets, so they also work while a menu is open. */
     static LocalPlayer actionPlayer() {
         LocalPlayer p = player();
-        if (mc().gameMode == null) throw new IllegalStateException("No game mode");
+        if (mc().level == null || mc().gameMode == null) throw new IllegalStateException("No world or game mode");
         return p;
     }
 

@@ -8,24 +8,21 @@ into an AI assistant and ask it to write scripts.
 
 > **Notes for AI assistants writing Luancher scripts**
 >
-> 1. The language is **Lua 5.1** (no `goto`, no integer division `//`, no `utf8` library, use `unpack`, not `table.unpack`).
+> 1. The language is **Lua 5.1** (no `goto`, no integer division `//`, no `utf8` library, use `unpack`).
 > 2. Get services as **`Services.Name`** (for example `Services.PlayerService`). There is **no** `game:GetService`,
 >    no `Instance.new`, no `workspace`, no `task` library and no `tick()`: this is not Roblox. UI objects come from
 >    `Services.InstanceService.Create(class, parent)`, the world from the `game` tree (section 3b), time from `os.clock()`.
 > 3. Functions are called with a dot: `Services.PlayerService.SetSpeed(2)`. A colon call also works.
 >    Object methods use a colon: `block:Break()`, `entity:Attack()`, `item:Select()`.
-> 4. Code is **run**, like in an executor. There is no start/stop: a run ends by itself when it has
->    nothing left to do (no waiting threads, no connections, no UI, no drawings). The **Reset** button (End key)
->    ends all running code and undoes what it changed in the game. `wait(seconds)` and `waitTicks(n)` pause **without** freezing the game (20 ticks = 1 second).
->    Every loop must wait, or the run is ended after 100 ms.
+> 4. Choose **Execute** for a fresh run. The run ends by itself when it has
+>    nothing left to do (no waiting threads, no connections, no UI, no drawings). The **Clear** button
+>    stops the script you are looking at, the **End** key stops every script. Both restore reversible game settings. `wait(seconds)` and `waitTicks(n)` pause **without** freezing the game (20 ticks = 1 second).
+>    Yield in long loops. A single resume has a time budget.
 > 5. Use `spawn(fn)` for parallel work. Signal callbacks may call `wait()`.
-> 6. Changes to the game stay after a run ends by itself (speed, fly, hitboxes, x-ray, packet blocks). Undo them with code
->    (`PlayerService.SetSpeed(1)`, `EntityService.ResetData(entity, Enum.DataType.Hitbox)`, `GameService.ResetGame()`)
->    or with the **Reset** button, which also removes what code created (binds, UI, drawings, billboards, commands).
-> 6b. The engine gives **data** (rich tables about entities, blocks, items, menus, packets), your code does the math,
+> 6. The engine gives **data** (rich tables about entities, blocks, items, menus, packets), your code does the math,
 >    and services **act**, mostly with packets: `ItemService.Interact`, `Entity:Attack`, `PacketService.Send` work
 >    with a menu open and do not move the mouse.
-> 7. Do not turn the camera unless the feature needs it. When it does, prefer the human camera:
+> 7. Do not turn the camera unless the feature needs it. When it does, prefer the human camera with
 >    `Services.CameraService.LookAt(target, "human")` or `CameraService.SetHumanize(true)`, and
 >    `CameraService.Track(entity)` for following a moving target. Block breaking (`block:Break()`) and attacking
 >    (`entity:Attack()`) do not need the camera to point at the target.
@@ -33,26 +30,72 @@ into an AI assistant and ask it to write scripts.
 >    in the script. Do not invent functions that are not listed in this file.
 > 9. Strings work wherever an enum is expected: `"diamond_sword"`, `"minecraft:diamond_sword"`, `Enum.Items.Diamond_Sword`.
 
+## Start here
+
+Choose **Docs → Learn** in the launcher for a beginner course with editable examples, tasks and solutions, or follow the standalone **LUANCHER-FULL.md** handbook. Execute each example separately. Use Clear between experiments.
+
+> Flying, disabling fall damage, changing speed and sending custom packets break the rules of many servers. Use singleplayer or obtain explicit permission first.
+
+```lua
+local player = Services.PlayerService
+if player.InGame() then
+  local p = player.GetPosition()
+  print("Position", p.X, p.Y, p.Z)
+else
+  print("Join a world first")
+end
+```
+
+Read the line in Console. Next, try `p:Floor()` to get whole coordinates. A variable holds a snapshot. Call GetPosition again after moving.
+
+### What happens after Execute?
+
+**Save this as a file in Scripts and choose Execute there.** Docs examples and F9 input run as tasks in the shared console, so they cannot demonstrate a main script failure. Switch to third person with room behind you. Change only the word inside the quotes on the first line. Check F9 and use Clear between runs.
+
+```lua
+local mode = "normal"
+Services.CameraService.SetDistance(7)
+if mode == "main" then error("Main failed") end
+if mode == "callback" then
+  Services.RunService.Heartbeat:Once(function() error("Tick failed") end)
+elseif mode == "spawn" then
+  spawn(function() error("Task failed") end)
+end
+waitTicks(3)
+print("Reached the end")
+```
+
+| Try | What you should see |
+|---|---|
+| `"normal"` | The camera moves back. You see **Reached the end**. Finishing the last line leaves the distance in place. |
+| `"main"` | **Main failed** appears instead. An uncaught error in the main instructions ends this run and undoes its reversible changes. Other runs keep their changes. |
+| `"callback"` or `"spawn"` | A callback is a function that runs when something happens. Here it runs on the next game tick. `spawn` starts a separate task. An error stops just that call or task. You see its error, then **Reached the end**. The camera stays back. |
+| **Clear** | Stops every run of the open script, removes its windows and listeners, and restores its reversible game changes. Other scripts keep running. Changes left by a finished run are undone when nothing else is running. |
+| **End** | Does the same for all scripts at once, and always undoes changes left by finished runs, including the camera distance. |
+
+Use `pcall` to catch an expected error and choose what happens next. Neither an error nor Clear can erase a file you wrote, retract a message or undo an action a server already accepted.
+
 ## Contents
 
 1. [Scripts, files and the editor](#1-scripts-files-and-the-editor)
+   * [Editor shortcuts](#finding-a-problem-in-game), [Lua AI and mod updates](#lua-ai-and-installed-mods), [Autorun](#first-world-after-startup)
 2. [Runtime: threads, waiting and events](#2-runtime-threads-waiting-and-events)
 3. [Data types](#3-data-types)
    * [The game tree](#3b-the-game-tree)
 4. [Libraries and modules (`require`)](#4-libraries-and-modules-require)
    * [Addons: ScratchCode (blocks) and PyCode (Python)](#4b-addons-scratchcode-blocks-and-pycode-python)
-5. [User interface](#5-user-interface)
+5. [User interface](#5-user-interface), [Local 3D models](#local-3d-models)
 6. [ESP and billboards](#6-esp-and-billboards)
-   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets and the packet spy](#6c-packets-and-the-packet-spy), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [What entities, items and blocks tell you](#6t-what-entities-items-and-blocks-tell-you), [Your account](#6u-your-account-accountservice), [Explorer and the tools windows](#6d-explorer-and-the-tools-windows), [Faces: what you can see of a block or entity](#6v-faces-what-you-can-see-of-a-block-or-entity), [Dialog windows](#6w-dialog-windows-dialogservice), [More services](#6x-more-services-ghosts-swarm-villagers-enchanting-clipboard-server)
+   * [Read a screen](#read-a-screen-and-inspect-its-contents), [Lecterns](#read-a-book-at-a-station), [Recipe grids and pages](#find-a-recipe-and-draw-its-grid), [Snapshot actions](#act-on-a-fresh-snapshot), [Waypoints](#keep-waypoints-per-save)
+   * [Inventory](#6a-inventory), [Game state and menus](#6b-game-state-and-menus-gameservice), [Packets](#6c-packets), [Java code](#6e-java-code-javaservice), [HUD: titles, action bar, boss bars, scoreboard](#6f-hud-titles-action-bar-boss-bars-scoreboard), [Crafting](#6g-crafting-craftingservice), [Events](#6h-events-see-and-cancel-what-happens-eventservice), [Luancher and MLua](#6i-luancher-mlua-and-the-console-servicesluancher), [The game window](#6j-the-game-window-gameservicetitle-and-gameservicewindow), [Hitboxes, targets and clicks](#6k-hitboxes-targets-and-clicks), [Items: NBT, slot clicks and textures](#6l-items-nbt-slot-clicks-and-textures), [Discord status](#6m-discord-status-discordpresenceservice), [Item editor](#6n-item-editor-itemservice), [Other mods](#6o-other-mods-modservice), [Files and configs](#6p-files-and-configs-fileservice), [The Luancher logo](#6q-the-luancher-logo), [Theme colour](#6r-theme-colour), [Game version seen by servers](#6s-game-version-seen-by-servers-versionservice), [What entities, items and blocks tell you](#6t-what-entities-items-and-blocks-tell-you), [Your account](#6u-your-account-accountservice), [Explorer and the tools windows](#6d-explorer-and-the-tools-windows), [Faces: what you can see of a block or entity](#6v-faces-what-you-can-see-of-a-block-or-entity), [Dialog windows](#6w-dialog-windows-dialogservice), [More services](#6x-more-services-ghosts-swarm-villagers-enchanting-clipboard-server)
 7. [Camera, including human-like aim](#7-camera-including-human-like-aim)
    * [Keys and mouse buttons](#keys-and-mouse-buttons-userinputservice)
-8. [Cookbook: complete scripts](#8-cookbook-complete-scripts)
-9. [HTTP](#9-http)
+8. [Cookbook: complete scripts](#8-cookbook-complete-scripts), [HTTP and JSON](#http-and-json)
+9. [Troubleshooting](#9-troubleshooting), [Common errors](#common-errors)
 10. [Running code from the launcher or VS Code](#10-running-code-from-the-launcher-or-vs-code)
 11. [Sandbox limits](#11-sandbox-limits)
 
-Part 2 (generated from the source code) lists every service function, every object field and method
-(Block, Entity, Face, Item, Dialog...) and every enum.
+Use **Docs → Reference** for searchable services, object fields, methods and enums. The same index is available in Part 2 of `LUA-API.md`.
 
 ### New in mLua 1.0.10 to 1.0.18
 
@@ -74,8 +117,8 @@ Part 2 (generated from the source code) lists every service function, every obje
   a file as a Luancher script, so editors such as VS Code know it at once; both spellings run the same.
   `require("name")` finds `name.lua` and `name.mlua`. Every file has an icon: a planet for Lua, the blue and yellow
   snake halves for Python and an orange puzzle piece for blocks.
-* Three **system folders** are always there and cannot be renamed, moved or deleted (they have a lock in the file tree):
-  * `autorun/`: every script in it runs by itself once when Minecraft starts (in the main menu, before any world).
+* The instance's `scripts` folder contains three special folders.
+  * `autorun/` runs scripts once on the first Minecraft tick, usually before a world is open. Clear ends these runs. They run automatically again at the next game launch. Move a file out of this folder to skip it next time.
   * `libraries/`: modules for `require` (section 4). Libraries installed from the launcher go here.
   * `workspace/`: data files of your scripts (configs, saves, lists). `FileService` reads and writes only here (section 6p).
 * File tree: **right click** a file or folder for New script here, New folder here, Open, Run, Rename / move, Duplicate,
@@ -92,17 +135,90 @@ Part 2 (generated from the source code) lists every service function, every obje
   **Ctrl+Shift+N** (`+ Folder`) makes a new folder the same way; **Rename** turns the row itself into the name box,
   with the name selected without its extension.
 * **Right Shift** in game and in every menu (or the "◆ Luancher Lua" button in the main menu) opens the script panel: a file tree,
-  editor tabs with a minimap and a scrollbar, **Run**, **Reset** and Save.
+  editor tabs with a minimap and a scrollbar, **Execute**, **Clear** and Save.
   **F9** opens the console in game and in every menu (logs, errors and a Lua prompt; drag over the log to select text, Ctrl+C copies, Ctrl+A selects all).
-  **End** is Reset: it ends all running code and undoes its game changes.
-* Run starts a new run every time (the file list shows how many are running). Code runs in the main menu too,
+  **End** in game stops every script and undoes reversible game changes. It works in every menu, also in the script panel.
+  In chat and other short text fields End moves the text cursor. In the panel editor use Shift+End and Ctrl+End to move it.
+  **Clear** stops only the open script.
+* Execute creates a new run every time (the file list shows how many are running). Code runs in the main menu too,
   so a script can show UI there (`gui.ShowOn`) and react with `GameService.OnMenuChange`.
 * Editor keys: Ctrl+S save, F5 or Ctrl+Enter save and run, Ctrl+Space completions, Ctrl+/ comment, Ctrl+D duplicate line.
-* The launcher's **Scripts** tab has the same files with a code editor (with a minimap) and Run / Reset. Its **+**
+* The launcher's **Scripts** tab has the same files with a code editor (with a minimap) and Execute / Clear. Its **+**
   button also adds the new file as a row in the list, with the live icon and a note when the name is taken or the
   language needs an addon.
 * With the **PyCode** addon, `.py` / `.mpy` files are scripts too (written in Python, section 4b). With **ScratchCode**,
   `.mblock` / `.block` files open in a block editor in the launcher, in the game and in VS Code.
+
+### Finding a problem in game
+
+In the **in-game editor**, Ctrl+F finds text. F3 and Shift+F3 step through matches. Ctrl+G jumps to a line. After an error in the current file, press F8 to jump to the reported line. For example, search for `GetPosition`, use Ctrl+G to inspect line 1, then F5 or Ctrl+Enter to execute. The launcher's debugger uses F8 for Continue.
+
+### Diagnose a slow script
+
+In the in-game text editor, press **Shift+F5** for a profiled execution. Let the following callback run for a few seconds. A callback is a function that Luancher calls later, here once per game tick. Press **F7** in the same file, then open the **F9** console.
+
+```lua
+local count = 0
+Services.RunService.Heartbeat:Connect(function()
+  count = count + 1
+  if count % 20 == 0 then print("Position", Services.PlayerService.GetPosition()) end
+end)
+```
+
+F7 reports the last execution of that file. Read Lua memory in KiB, then up to 12 callbacks ordered by total time. Compare resumes, total milliseconds and the slowest resume. Times include work called from the callback. A high total with a small maximum suggests frequent work. A large maximum suggests a spike. Clear between experiments. Plain F5 skips timing. F7 cannot reconstruct it afterwards.
+
+To change every matching label, press **Ctrl+H**, type `"Position"`, press Enter, type `"Location"` and press Enter again. Matching is literal and case-insensitive, including comments and strings. Tab switches fields, Esc cancels and Ctrl+Z undoes the entire replacement.
+
+For an intermittent problem, open the saved Lua file from the instance's scripts folder in VS Code. Right-click the gutter beside the line containing `if count`, choose **Add Conditional Breakpoint**, enter `count >= 5` and start **Luancher: Debug file in game (breakpoints)**. Inspect count, then remove the point before continuing if you only want one pause. The game waits while paused. After ten minutes it continues automatically.
+
+A condition tests one captured variable. Use `ready`, `not ready`, `name == "Alex"`, `value ~= nil` or a numeric comparison with `<`, `<=`, `>` or `>=`. Missing variables never match. A local wins over an outer variable. The maximum length is 256 characters. Calls, field access and compound expressions are unsupported. Step pauses on the next line regardless of the condition.
+
+### Lua AI and installed mods
+
+1. Open **Lua AI** and ask. It works at once with a free AI, without an account or a key. It runs on Kilo Gateway, whose model providers may store messages and train on them. To use your own provider, choose Anthropic, OpenAI or an OpenAI-compatible one in **Settings**, paste your API key, use **Load models** and choose a model with room for the handbook and a reply.
+2. Open **Lua AI** and choose **New chat**. The selected provider receives the handbook, the chat and the full console of this instance with each request. To leave the console out, turn it off under **Settings → Lua AI**. **Open script** and **Last console error** add optional snapshots. Check them for secrets first. Chats are stored locally.
+3. Try "Build a Luancher Lua window with a TextBox for a workspace GLB path, a button to wear it on my head and a Remove button. Handle missing files." Enter sends, Shift+Enter starts a new line. If a response ends early, choose **Continue**.
+4. Review the code. Use **Copy**, **Insert into editor** or **Save as script**. **Run in game** asks you to confirm the target. When your own message asks to run the code, for example "make it and run it", the AI starts it in the game by itself and **End** in the game stops it. The launcher checks every answer. A function called on the wrong service is corrected, and the free AI gets one more try when a function does not exist. When you name an open source mod, the AI can read matching files from its public GitHub repository to learn the methods and formulas, then writes its own script. GitHub sees only the repository and file names, never your chat. For a test with no game changes, ask for a read-only script that prints your position.
+
+For a Fabric instance, open **Mods → Installed → Check for updates**. This option appears for supported Modrinth projects. Compare the offered versions, then choose **Update** on the individual mod.
+
+### Back up a Lua project
+
+1. Close the game for that instance. Open **Settings → Instance backup → Export folder** and pick a destination outside the instances directory. Wait for the new folder to finish copying. **Cancel** stops an export in progress.
+2. Keep the whole folder private. It includes scripts (including workspace models and autorun), worlds, mods, config, packs, screenshots and game settings when present. Credentials, launcher settings and Lua AI chats are outside the export. Your own scripts and config files can still contain secrets.
+3. Choose **Restore backup** and select the exported folder. The launcher creates a new instance and keeps existing ones. Check the selected instance and inspect mods and autorun files before playing. Only restore trusted backups.
+
+### Reading outside a world
+
+Autorun can run in the main menu. Leaving a world can invalidate a snapshot during any wait. Check `Services.RunService.IsInGame()` before actions, then read fresh values. Check the return type of each query.
+
+| Read | In the main menu |
+|---|---|
+| `Services.PlayerService.GetPosition()` or `Services.Blocks.GetBlock(0, 64, 0)` | nil. Guard it before reading fields. |
+| `Services.EntityService.GetEntities(16)` | An empty list. Its length is zero, but the table itself is truthy. |
+| `Services.ItemService.IsUsing()` | false and 0. No item is in use. |
+
+```lua
+local pos = Services.PlayerService.GetPosition()
+local nearby = Services.EntityService.GetEntities(16)
+local using = Services.ItemService.IsUsing()
+print(pos and pos.Y or "No world", #nearby, using)
+```
+
+Even in a world, `Services.ItemService.GetItem(slot)` and `GetHeldItem()` return nil for an empty slot. In the list from `Services.ItemService.GetItems()`, empty slots have `Empty = true`.
+
+### First world after startup
+
+Save this as `scripts/autorun/welcome.mlua`. It waits for the first world instead of reading player data in the menu. Execute it manually while in a world to try the other branch. For every future join, register `run.WorldJoined:Connect(welcome)` outside the condition.
+
+```lua
+-- scripts/autorun/welcome.mlua
+local run = Services.RunService
+local function welcome()
+  print("Welcome", Services.PlayerService.GetName())
+end
+if run.IsInGame() then welcome() else run.WorldJoined:Once(welcome) end
+```
 
 ## 2. Runtime: threads, waiting and events
 
@@ -119,7 +235,16 @@ Part 2 (generated from the source code) lists every service function, every obje
 | `require(name)` | Loads a module or an import, see section 4 |
 
 **Signals** (`MouseButton1Click`, `RunService.Heartbeat`, `FishService.OnBite`, `EffectService.OnEffectAdded` and so on) have
-`:Connect(fn)` (returns a connection with `:Disconnect()`), `:Once(fn)` and `:Wait(timeoutSeconds)`.
+`:Connect(fn)` (returns a connection with `:Disconnect()`), `:Once(fn)` and `:Wait(timeoutSeconds)`. Disconnect your own connection when other code shares the signal.
+Use `:DisconnectAll()` on a signal you own to remove every listener. You can connect again afterwards.
+
+```lua
+local ready = Signal.new()
+ready:Connect(function() print("Old listener") end)
+ready:DisconnectAll()
+ready:Once(function(name) print("Ready", name) end)
+ready:Fire("hat.glb") -- prints only Ready and the file name
+```
 
 ```lua
 -- Typical structure of a script
@@ -131,7 +256,7 @@ Services.BindService.CreateBind({ bind = Enum.KeyCode.G, bindstart = function()
   Services.ChatService.ActionBar("My feature: " .. (enabled and "ON" or "off"))
 end })
 
--- The connection keeps this run alive until Reset.
+-- The connection keeps this run alive until Clear.
 Services.RunService.Heartbeat:Connect(function()
   if enabled and ps.InGame() then
     -- work every tick
@@ -248,6 +373,27 @@ print(game.Blocks.Target, game.World.Time, #game.Inventory:GetChildren())
 ```
 
 ## 4. Libraries and modules (`require`)
+
+### A self-updating window
+
+Install **panels** under **Addons → Libraries**. The first update runs on the next Heartbeat. The interval is a positive whole number of ticks. Updates skip overlapping calls. The returned connection can be disconnected early.
+
+```lua
+local Panels = require("panels")
+local win = Panels.Window("Height")
+local tab = win:Tab("Player")
+local label = Panels.Place(tab, "TextLabel", 4, 4, 180, 20, "Waiting")
+win:CloseButton()
+win:Every(10, function(tick)
+  local p = Services.PlayerService.GetBlockPosition()
+  label.Text = p and ("Height " .. p.Y) or "No world"
+end)
+Services.CursorService.Unlock()
+```
+
+`win:CloseButton()` returns the same X on repeated calls. Closing the window disconnects listeners registered through `win:On` and `win:Every`. If the callback waits, check `win.Closed` after resuming. A callback error disconnects that timer.
+
+### Import a module
 
 `require("name")` loads `scripts/name.lua`, `scripts/libraries/name.lua`, `scripts/lib/name.lua` or `scripts/imports/name.lua`
 (in that order; the old `scripts/addons/` folder still works), runs it once per script and returns what the file returns. Circular requires raise
@@ -408,7 +554,7 @@ whether `t[i]` means a list index or a table key).
 
 With ScratchCode on, the **Scripts** tab gets a puzzle button: **New block script**. You snap blocks together like in
 Scratch, and the launcher turns them into a normal Lua script named `name.blocks.lua`. The game runs it like any other
-script (Run, Reset, the in-game panel), and opening it in the launcher shows the blocks again. The **Lua** button next to
+script (Execute, Clear, the in-game panel), and opening it in the launcher shows the blocks again. The **Lua** button next to
 Save shows the code the blocks make, so block scripts are also a way to learn Lua.
 
 * **Events** start the code: *when the script starts*, *every tick*, *every N seconds*, *when [key] is pressed / held /
@@ -647,6 +793,94 @@ logo.MouseButton1Click:Connect(function() print("logo clicked") end)
   seconds or `{Time, Style = Enum.EasingStyle.Quad, Direction = Enum.EasingDirection.Out, RepeatCount, Reverses, Delay}`.
 * The UI is drawn above inventories and chests and stays clickable there.
 
+### Make a keyboard-friendly rename panel
+
+Execute, hover the text box and press Tab or Shift+Tab to move between controls. Activate **Select color**. The first four letters are highlighted. Type a replacement. Drag the top of the panel, Clear and execute the same saved script again to check the restored position.
+
+```lua
+local create = Services.InstanceService.Create
+local root = create("LocalGui")
+local panel = create("Frame", root)
+panel.Size = UDim2.fromOffset(240, 108)
+panel.Position = UDim2.fromOffset(20, 20)
+panel.Draggable = true
+panel.RememberPosition = "rename-panel"
+local box = create("TextBox", panel)
+box.Size = UDim2.fromOffset(216, 26)
+box.Position = UDim2.fromOffset(12, 28)
+box.Text = "Blue hat"
+box.ClearTextOnFocus = false
+box.Tooltip = "Select the color word"
+box.TabIndex = 1
+local button = create("TextButton", panel)
+button.Size = box.Size
+button.Position = UDim2.fromOffset(12, 64)
+button.Text = "Select color"
+button.TabIndex = 2
+button.Activated:Connect(function()
+  box:CaptureFocus()
+  box:SelectText(1, 5)
+  local _, _, text = box:GetSelection()
+  print(box.SelectionStart, box.CursorPosition, text)
+end)
+Services.CursorService.Unlock()
+```
+
+- `Tooltip` shows plain hover text on positioned controls. `TabIndex` is an integer on buttons, text boxes, toggles, checkboxes, sliders and dropdowns. The lowest index goes first. Equal values follow draw order. A negative value skips Tab navigation.
+- Set `RememberPosition` on a Frame or ScrollingFrame **after** Position. A string identifies this frame in the script's storage. True uses its current Name. Use unique keys. Dropping the frame saves it. False disables saving without erasing the old position.
+- `CaptureFocus()` and `ReleaseFocus()` apply to interactive controls. An inactive or hidden control cannot take focus. Use `IsFocused()` to check. Disable ClearTextOnFocus to keep text during selection.
+- `SelectText(1, 5)` selects positions 1 through 4. Positions count Unicode code points, starting at 1. `SelectText(1)` moves the caret without selecting. `GetSelection()` returns anchor, caret and text. A backward selection has SelectionStart greater than CursorPosition. These are different units from chat suggestion ranges.
+
+### Local 3D models
+
+Put a .glb file, or an .obj with its .mtl and PNG files, in `scripts/workspace/models/` of the instance. Scripts use the path from there, e.g. `models/hat.glb`. Keep the model and its files within 16 MiB in total. In **Docs → Learn**, open **Wear a local model** to try it. Use third person to see the model. Only your client renders it. Clear removes all attachments and models.
+
+**Helmet clearance.** To move a head attachment up by one model pixel, use `worn:Set({Offset = Vector3.new(0, 1/16, 0)})`. Offset replaces the previous vector. Add the extra height to an existing Y value if needed. For automatic clearance use `worn:Set({FitEquipment = true})`, applied before the attachment's own scale. It lifts Head by 1/16 block for a helmet and moves Back outward by 1/16 for chest equipment or 3/16 for wings. It defaults to off. `HideWhenSleeping = true` hides the model while the wearer sleeps.
+
+This example loads `scripts/workspace/hat.glb` directly.
+
+```lua
+local ok, model = pcall(Services.ModelService.Load, "hat.glb")
+if not ok then warn(tostring(model)) return end
+local hat = model:AttachTo(Services.Players.LocalPlayer, Enum.BodyPart.Head, {
+  Offset = Vector3.new(0, 0.25, 0), Rotation = Vector3.new(0, 0, 0),
+  Scale = 1, Color = Color3.new(1, 1, 1), Transparency = 0, HideInFirstPerson = true
+})
+print(model.Name, model.Size, model.VertexCount, model.TriangleCount)
+wait(3)
+hat:Set({ Scale = 0.8 })
+wait(3)
+hat:Remove()
+model:Unload()
+```
+
+Offset uses blocks and Rotation uses degrees. Transparency goes from 0 (opaque) to 1 (invisible). HideInFirstPerson defaults to true. Choose Head, Body (torso), Back, RightHand, LeftHand, RightLeg or LeftLeg from `Enum.BodyPart`.
+
+### Play a GLB animation
+
+Replace the path with your own model. `LoadAsync` yields while parsing in the background. Use it in a script, spawned function or signal listener. A synchronous packet hook cannot yield. Static models return an empty clip list. Each clip has a Name and Duration in seconds.
+
+```lua
+local ok, model = pcall(Services.ModelService.LoadAsync, "models/bird/bird.glb")
+if not ok then warn(tostring(model)) return end
+local clip = model:GetAnimations()[1]
+if not clip then print("Static model") model:Unload() return end
+if not Services.RunService.IsInGame() then model:Unload() return end
+local bird = model:AttachTo(Services.Players.LocalPlayer, Enum.BodyPart.RightHand)
+print(clip.Name, clip.Duration)
+model:PlayAnimation(clip.Name, true, 1)
+wait(2)
+model:SetAnimationSpeed(0)
+wait(1)
+model:SetAnimationSpeed(0.5)
+wait(2)
+model:StopAnimation()
+bird:Remove()
+model:Unload()
+```
+
+Playback affects every attachment of this model. PlayAnimation restarts a clip, looping at speed 1 by default. Change speed from 0 (pause) to 16 without restarting. StopAnimation restores the rest pose. Load a second model for independent playback.
+
 ## 6. ESP and billboards
 
 `Services.BillboardService` draws labels, boxes, health bars and tracers on entities, blocks and points, visible through walls.
@@ -676,6 +910,8 @@ every frame, so a line to an entity follows it smoothly. `from` / `to` / `target
 
 ```lua
 local r = Services.RenderService
+local zombie = Services.EntityService.GetNearest(24, Enum.Entities.Zombie)
+if not zombie then print("No nearby zombie") return end
 local tracer = r.DrawLine("camera", zombie, { Color = Color3.fromRGB(255, 80, 80), Thickness = 2 })
 local box = r.DrawBox(zombie, { Color = Color3.new(1, 1, 1), FillTransparency = 0.8 })
 ```
@@ -687,18 +923,18 @@ local ESP = require("esplib")
 local esp = ESP.new({ Boxes = true, Tracers = true, Names = true, Health = true, MaxDistance = 64,
   Filter = function(e) return e.TypeName == "Monster" or e.IsPlayer end })
 esp:Start()               -- esp:Stop(), esp:Count(), esp:Set("Tracers", false)
-local one = ESP.Add(Services.EntityService.GetTarget(), { Color = Color3.new(1, 1, 0) })   -- one entity; one:Remove()
+local target = Services.EntityService.GetTarget()
+if target then ESP.Add(target, { Color = Color3.new(1, 1, 0) }) end
 ```
 
 Block ESP marks blocks instead of entities. It rescans with `FindBlocks` every `Interval` ticks (default 20):
 
 ```lua
+local ESP = require("esplib")
 local beacons = ESP.Blocks({ Blocks = { Enum.Blocks.Beacon, "minecraft:spawner" }, Tracers = true, MaxDistance = 128,
   Color = Color3.fromRGB(80, 220, 255) }):Start()   -- beacons:GetBlocks(), :Count(), :Stop()
 local one = ESP.AddBlock(Services.Blocks.GetBlock(10, 64, 10))   -- one block; one:Remove()
 ```
-
-The example script `esp_players_beacons.lua` shows players and beacons together (P / B toggle them).
 
 ## 6a. Inventory
 
@@ -713,6 +949,10 @@ inv.SwapSlots(1, 36)
 inv.ToOffhand("totem")         -- slot number, item object or item query
 inv.FromOffhand()              -- to the first empty slot, or inv.FromOffhand(9)
 ```
+
+**Windows.** `inv.Close({nopackets = true})` closes the window only in your game, so the server thinks it is still open.
+`inv.SaveScreen()` remembers the open window and `saved:Restore()` shows it again. To close it only on the server, send
+`Services.PacketService.InventoryPackets.InventoryClose`.
 
 **Durability.** Every item tells how worn it is; no extra service is needed:
 
@@ -739,99 +979,502 @@ print(game_.IsInGame(), game_.IsInMenu(), game_.CurrentMenuId(), game_.CurrentMe
 game_.OnMenuChange:Connect(function(id, old) print("menu", old, "->", id) end)
 game_.OnGameJoin:Connect(function() print("joined", game_.GetServer().Address) end)
 game_.OnGameLeave:Connect(function() print("left") end)
-game_.CloseMenu()    -- closes the open menu
-game_.ResetGame()    -- undoes every game change made by code (the Reset button does this and ends all code)
+-- game_.CloseMenu()    -- closes the open menu
+-- game_.ResetGame()    -- restores reversible game changes (the Clear button does this and ends all code)
 ```
 
 `GetServer()` returns `{InGame, Singleplayer, Address, Name, Dimension, Players}`. `GetMenuIds()` lists the known ids.
 
-## 6c. Packets and the packet spy
+### Read a screen and inspect its contents
 
-Packets are the main way services act. `PacketService.Block(name, direction)` cancels packets, `Modify` edits them, and the spy
-records everything the client sends and receives:
+Open a chest and execute from the launcher while it is still open. The screen name tells you what you see. The menu is the server-backed inventory behind it. This script totals the items outside your own inventory. Open another chest and run again to compare.
+
+```lua
+local inv = Services.InventoryService
+local menu, reason = inv.GetMenuState()
+if not menu then print(reason or "Join a world first") return end
+local total = 0
+for _, slot in ipairs(menu.Slots) do
+  if not slot.PlayerSlot and not slot.Empty then total = total + slot.Count end
+end
+print(Services.UserInputService.GetOpenScreen() or "No screen", menu.MenuId, total)
+```
+
+Slot numbers here start at 1. `PlayerSlot` is a boolean. `PlayerSlotIndex` is the corresponding player inventory number, when present. `StateId` tracks menu updates. For a live counter, connect to `inv.OnMenuStateChanged` and read `inv.GetMenuState(after.MenuId)` when `after` exists. The event's small snapshots omit Slots.
+
+To inspect a different screen, open chat and type part of a slash command until suggestions appear. Run this from the launcher. It only reads the popup. `Selected` is an index in the full list and `First` is where this slice starts.
+
+```lua
+local popup = Services.ChatService.GetCommandSuggestions()
+if not popup then print("Open command suggestions first") return end
+local item = popup.Items[popup.Selected - popup.First + 1]
+if item then print("Suggestion", item.Text, item.Tooltip or "") end
+```
+
+**Preview sign edits.** Execute, open a sign and change the first line. The first call shows the current state. The callback prints the side, maximum width in pixels and first line after changes. Closing the editor supplies nil. This example never submits text.
+
+```lua
+local blocks = Services.Blocks
+local function preview(editor)
+  if not editor then print("Sign editor closed") return end
+  print(editor.Side, editor.MaxWidth, editor.Lines[1])
+end
+preview(blocks.GetSignEditor())
+blocks.OnSignEditorChanged:Connect(function(_, current)
+  preview(current)
+end)
+```
+
+### Explore a command before asking for suggestions
+
+Start with the command tree already sent to your client. This reads the first page of root commands and then one level below the first branch. The root path is empty. Continue a branch with `parent .. " " .. child.Name`. An Argument uses its declared name, even when the value you would type is a player name. Do not follow redirects indefinitely. The empty redirect points back to the root.
+
+```lua
+local chat = Services.ChatService
+local roots, nextOffset = chat.GetCommandChildren("", 0, 32)
+if not roots then print("Join a world first") return end
+for _, root in ipairs(roots) do
+  if root.Children > 0 then
+    print("Branch", root.Name, root.Children)
+    local nodes, why = chat.GetCommandChildren(root.Name, 0, 16)
+    if not nodes then print(why) return end
+    for _, node in ipairs(nodes) do
+      print(node.Name, node.Kind, node.ArgumentType, node.Executable)
+    end
+    return
+  end
+end
+print("No branch here", nextOffset)
+```
+
+Paths contain at most 32 names. Pages have 1–128 nodes. Use the returned offset with the same path for another page. After a reload, `unknown_path` means you should start again at the root.
+
+For actual completions, close chat first. **The server may see the command text.** Use public input only. This asks for suggestions without executing the command. The timeout is 1–100 ticks, default 100. The input starts with / and has at most 256 characters. A pending request can return `busy`. Handle `chat_open`, `cancelled`, `timeout`, `no_world` and `world_changed` before reading Items.
+
+```lua
+-- This can send the input to the server for completion. It does not execute the command.
+local result, reason = Services.ChatService.RequestCommandSuggestions("/he", 40)
+if result then
+  for _, suggestion in ipairs(result.Items) do print(suggestion.Text) end
+else
+  print(reason)
+end
+```
+
+The result has no Selected or FirstVisible. For the existing on-screen chat popup use `GetCommandSuggestions()` instead. Each suggestion's Start and End are zero-based UTF-16 offsets with an exclusive end.
+
+### Inspect a registry and find a tag
+
+Read the connected client's catalog before using a modded ID. `GetRegistries(0, 32)` lists registry names. `GetRegistryEntries` lists values. A tag groups several values. Read its name first and then its members. Returned tag names omit #. Either form is accepted as input.
+
+```lua
+local world = Services.WorldService
+local registries = world.GetRegistries(0, 32)
+if not registries then print("Join a world first") return end
+print("First registry", registries[1])
+local kind = "minecraft:block"
+local entries, reason = world.GetRegistryEntries(kind, 0, 8)
+if not entries then print(reason) return end
+print("First block", entries[1])
+local tags = world.GetRegistryTags(kind, 0, 16)
+if not tags or not tags[1] then print("No visible tag") return end
+local members, cursor = world.GetRegistryTagMembers(kind, "#" .. tags[1], 0, 16)
+if not members then print(cursor) return end
+print(tags[1], table.concat(members, ", "), cursor)
+```
+
+Use 1–256 results per page. Only use the second return as an offset if the first is a table. Otherwise it can be `unknown_registry` or `unknown_tag`. For a known block or item, `GetTags("Item", "minecraft:oak_log")` finds its tags. `GetTagMembers("Block", "minecraft:logs")` reads a known group without paging.
+
+### Watch deletions and book changes
+
+Execute once and keep the console open. A signed chat line changed to a deletion marker fires OnMessageDeleted. Clearing chat or losing an old line to scrolling history does not count. The watcher checks the newest 1000 lines every two ticks. The example avoids logging private chat content or signatures.
+
+```lua
+Services.ChatService.OnMessageDeleted:Connect(function(message)
+  print("Signed line deleted", message.AddedTick)
+end)
+local function report(label, changes)
+  print(label, #changes.Added, #changes.Updated, #changes.Removed)
+  if changes.Truncated then print("Rescan", label) end
+end
+Services.CraftingService.OnRecipesChanged:Connect(function(changes)
+  report("Recipes", changes)
+end)
+Services.PlayerService.OnAdvancementsChanged:Connect(function(changes)
+  report("Advancements", changes)
+end)
+```
+
+The two lists of changes are sampled every ten ticks. Recipe IDs are numeric display IDs for this session. Use GetRecipeDetails for current entries and OnRecipeBookChanged for settings. Advancement IDs are strings. Updated means the progress record was replaced. GetAdvancement gives the actual criteria. If Truncated is true, rebuild from GetRecipeBook or GetAdvancements. A batch can include 256 changes and the scan stops at 65536 rows.
+
+### Tell a server notice from a local change
+
+Use `Services.EntityService`, `Services.Blocks` and `Services.WorldService` to compare incoming notices with current client data.
+
+- To show who hit you, subscribe to `EntityService.OnHurtPacket`. Match `event.EntityId` to your player. `CauseId` can identify the attacker and `DirectId` the projectile. Both are optional. Compare with `EntityService.GetLastDamageSource(player, 40)` for the last two seconds at 20 ticks per second. It can return nil. The client can predict damage. Check current health separately.
+- To refresh an inventory counter, watch `EntityService.OnItemPickup` for your `CollectorId`, then read the slot. An XP orb can also trigger a pickup. To update a block overlay, iterate `batch.Positions` from `Blocks.OnBlockUpdates` and read the blocks again. Positions can repeat. A full chunk load does not trigger this signal.
+- All three report incoming packets on the next client tick. A later hook can still cancel or edit a packet. If `Truncated` is true, refresh from current state. The limits are 256 notices per event or 512 block positions per tick.
+
+For a status panel, page through `EntityService.GetEffectIndex(offset, 32)` or `GetAttributeIndex(offset, 32)`. Use `row.UUID` as the key. These scan up to 32 loaded entities and return visible living ones. Continue from the second result even on an empty page. Read `WorldService.GetRespawnPoint()` for the world's default spawn, which may differ from your bed. Subscribe to `OnRespawnPointChanged` for updates every ten ticks. `GetTickState()` and `OnTickStateChanged` on the same service expose the client simulation state. A single step can set `RunsNormally` while `Frozen` stays true.
+
+For a smooth progress indicator, keep `RunService.OnFrame` short. It fires after frames even in menus. `RenderStepped` still follows ticks. Refresh cached resource names on `RunService.ResourcesReloaded`. Connect `model:GetAnimationEndedSignal():Connect(function(clip) print(clip) end)` before playing a non-looping clip. Only natural completion fires it. Read `model:GetAnimationProgress()` for `Time` and `Duration` in seconds, or nil in the rest pose.
+
+### Read a book at a station
+
+Open a lectern with a book. Read the current page and request the next one if available. To see the new text, read the station again after the page changes. A lectern only exposes the current page text. A draft can have no title or author.
+
+```lua
+local inv = Services.InventoryService
+local book = inv.GetStation()
+if not book or book.Type ~= "Lectern" then print("Open a lectern") return end
+if not book.Page then print("No readable page") return end
+print(book.Title or "Draft", book.Author or "", book.Page, book.Text or "")
+if book.Page < book.PageCount then
+  local sent, reason = inv.SetLecternPage(book, book.Page + 1)
+  print(sent and "Page requested" or reason)
+end
+```
+
+For a furnace use the same station check with `Type == "Furnace"` and inspect `Progress` and `FuelRemaining`. `OnStationChanged(before, after)` samples every four ticks. Either value may be nil on open or close. For a cartography table inspect `Map`, `Additional` and `Result`.
+
+### Find a recipe and draw its grid
+
+Learn a crafting recipe, then run this to find the first shaped display and print the alternatives for each cell. The detail record describes ingredients. The grid preserves empty spaces. Display IDs only belong to this session.
+
+```lua
+local book = Services.CraftingService
+local offset = 0
+repeat
+  local rows, nextOffset, reason = book.GetRecipeBook(offset, 32)
+  if not rows then print("Join a world first") return end
+  for _, row in ipairs(rows) do
+    local grid = book.GetRecipeGrid(row.Id)
+    if grid and grid.Shaped then
+      local detail = book.GetRecipeDetails(row.Id)
+      print(row.Name or row.Id, grid.Width, grid.Height, detail and detail.Station)
+      for _, cell in ipairs(grid.Slots) do
+        print(cell.Row, cell.Column, cell.Empty and "-" or table.concat(cell.Choices, " or "))
+      end
+      return
+    end
+  end
+  if reason then print(reason) return end
+  offset = nextOffset
+  if offset then waitTicks(1) end
+until not offset
+print("No shaped recipe found")
+```
+
+**How paging works.** Start `offset` at 0. `limit` is the maximum number scanned this call. Continue with the returned `nextOffset` even for an empty page. Stop at nil. A missing first result means no world. A third result of `"scan_limit"` marks an incomplete scan at 65,536. Yield between pages to share time with the game. Lists are live. Restart on world changes and use UUIDs to deduplicate players or entities.
+
+| Pages | Default limit | Maximum |
+|---|---|---|
+| GetRecipeBook, GetAdvancements, GetEquipmentIndex | 128 | 128 |
+| GetActiveCooldowns | 256 | 256 |
+| GetEntityIndex, GetOnlinePlayers, GetLoadedChunks | 256 | 1024 |
+
+For example, find every visible helmet. Equipment scans skip invisible entities and can return an empty page before a match. Visibility here does not test walls.
+
+```lua
+local offset, seen, count = 0, {}, 0
+repeat
+  local rows, nextOffset, reason = Services.EntityService.GetEquipmentIndex(offset, 32)
+  if not rows then print("No world") return end
+  for _, row in ipairs(rows) do
+    local hat = row.Equipment.head
+    if hat and not seen[row.UUID] then
+      seen[row.UUID], count = true, count + 1
+      print(row.UUID, hat.Id)
+    end
+  end
+  if reason then print(reason) end
+  offset = nextOffset
+  if offset then waitTicks(1) end
+until not offset
+print("Helmets", count)
+```
+
+### Act on a fresh snapshot
+
+A snapshot is a record made at the instant you read something. For the five actions below, keep the original object. Luancher checks the world and menu identities again before submitting. Numeric IDs can be reused after a reconnect. A stale record can point at the wrong object even if the screen looks identical.
+
+Use a private test world. A true result means one packet was sent. Check the next read for the outcome. Clear cannot undo an accepted action. On false, inspect the reason and ask the player to confirm the new target before retrying. Do not retry on a timer.
+
+**Disable a Crafter slot.** Open a Crafter with an empty first cell and an empty cursor. The grid is numbered 1–9. To enable the slot again, take a fresh snapshot and pass true.
+
+```lua
+local inv = Services.InventoryService
+local station = inv.GetStation()
+if not station or station.Type ~= "Crafter" then print("Open a Crafter") return end
+if not station.Grid[1].Empty then print("Empty cell 1 first") return end
+local sent, reason = inv.SetCrafterSlot(station, 1, false)
+print(sent and "Disable requested" or reason)
+```
+
+**Select an item inside a bundle.** Put a filled bundle in hotbar slot 1 and open your inventory. Convert the player slot to the current menu slot. Select the first entry, or pass 0 to clear the selection. This changes selection only.
+
+```lua
+local inv = Services.InventoryService
+local slot = inv.GetContainerSlot(1)
+if not slot then print("Open your inventory") return end
+local bundle, reason = inv.GetBundle(slot)
+if not bundle then print(reason or "No bundle") return end
+if bundle.SelectableCount == 0 then print("Bundle is empty") return end
+local sent, why = inv.SelectBundleItem(bundle, 1)
+print(bundle.Items[1].Id, sent and "Selection requested" or why)
+```
+
+**Show only craftable recipes.** Keep the current open/closed state. Use false for the last argument to show all known recipes again. Other book types are FURNACE, BLAST_FURNACE and SMOKER.
+
+```lua
+local book = Services.CraftingService
+local state = book.GetRecipeBookState()
+if not state then print("Join a world first") return end
+local sent, reason = book.SetRecipeBookSettings(state, "CRAFTING", state.Settings.CRAFTING.Open, true)
+print(sent and "Filter requested" or reason)
+```
+
+**Pick the item under the crosshair.** In Creative, aim at a nearby block or entity. Run once from the launcher. The optional second argument requests extra data and defaults to false. A block from a coordinate lookup lacks the required targeting context.
+
+```lua
+local entities, blocks = Services.EntityService, Services.Blocks
+local entity = entities.GetTarget()
+local sent, reason
+if entity then
+  sent, reason = entities.PickEntity(entity, false)
+else
+  local block = blocks.GetTargetBlock()
+  if not block then print("Aim at a nearby target") return end
+  sent, reason = blocks.PickBlock(block, false)
+end
+print(sent and "Pick requested" or reason)
+```
+
+If you get `menu_changed` or `world_changed`, reopen the intended screen and read again. `state_changed`, `item_changed` or `target_changed` means the settings, stack or aim changed. `unchanged` means the requested value is already set. Empty the cursor on `cursor_busy`. Passing malformed arguments can raise a Lua error before any packet is sent.
+
+### Keep waypoints per save
+
+In singleplayer, points are scoped to the save directory and dimension. Renaming that directory changes the ID. Multiplayer uses the server address and dimension. To migrate a point, first join the correct dimension and inspect shared legacy names. They contain no world identifier. Change `copyName` only after checking the coordinates. Existing points stay intact.
+
+```lua
+local points = Services.WaypointService
+local copyName = ""
+local old = points.GetLegacy()
+print("Shared points", #old)
+for _, point in ipairs(old) do
+  print(point.Name, point.Position)
+  if point.Name == copyName and copyName ~= "" and not points.Get(copyName) then
+    points.Add(copyName, point.Position)
+    print("Copied", copyName)
+  end
+end
+```
+
+With the waypoints library, run `require("waypoints").RegisterCommands()`, then use `/wp legacy` and `/wp import base`. Import keeps the old list and skips existing names.
+
+### Follow a player with a local sound
+
+PlayOn follows an entity. Pass the entity, LocalPlayer or its numeric ID. PlayAt stays at one position. Volume defaults to 1 (0–4), pitch to 1 (0.5–2), looping to false. Match the numeric handle because other sounds from your script can finish first.
+
+```lua
+local sounds = Services.SoundService
+local sound, why = sounds.PlayOn("entity.player.levelup", Services.Players.LocalPlayer, 0.5)
+if not sound then warn(why) return end
+local connection
+connection = sounds.OnEnded:Connect(function(handle, reason)
+  if handle == sound.Handle then
+    print("Playback ended", reason)
+    connection:Disconnect()
+  end
+end)
+```
+
+OnEnded reports `finished`, `removed`, `entity_removed` or `world_changed`. Call `sound:Remove()` to stop early. This signal covers the script's PlayAt and PlayOn sounds only.
+
+### Color a local particle
+
+The third argument is velocity in blocks per tick. Omit it or use nil for zero. Each component must be within −16 to 16. The fourth argument selects dust colors or a block. Use a Color3 or RGB integer, Scale from 0.01 to 4, and a block ID, Block or Enum. A particle can return nil and a reason, so check the first result before calling Remove.
+
+```lua
+-- A flame that rises above your head. Only you see it.
+if not Services.PlayerService.InGame() then return end
+local above = Services.PlayerService.GetPosition() + Vector3.new(0, 2.2, 0)
+local render = Services.RenderService
+render.SpawnParticle("minecraft:flame", above, Vector3.new(0, 0.05, 0))
+render.SpawnParticle("dust_color_transition", above, nil, {
+  Color = Color3.fromRGB(0, 200, 255), TargetColor = 0xFF8800, Scale = 1.5
+})
+render.SpawnParticle("block", above, nil, {Block = "minecraft:oak_planks"})
+```
+
+### Read the cost of your own script
+
+Use Shift+F5 in the game editor for this saved script. Open the console after a few ticks. GetScriptProfile works in menus too. Enabled is false on a normal run and the timing list is empty. MemoryKiB covers the current Lua state. EventsDropped counts queue overflow. Compare MeanMs with MaxMs to distinguish typical work from spikes. Waits and debugger pauses are excluded.
+
+```lua
+local run = Services.RunService
+local samples = 0
+local connection = run.Heartbeat:Connect(function()
+  samples = samples + 1
+end)
+waitTicks(5)
+connection:Disconnect()
+local profile = run.GetScriptProfile()
+print("Samples", samples, "Profiling", profile.Enabled, profile.MemoryKiB)
+for _, row in ipairs(profile.Callbacks) do
+  print(row.Callback, row.Resumes, row.MeanMs, row.MaxMs)
+end
+```
+
+## 6c. Packets
+
+A packet is one message between your game and the server. `hookfunction` runs your function before a packet goes on. The packet
+then goes on by itself, unless you say otherwise:
+
+| In the function | What happens |
+|---|---|
+| nothing | The packet goes on. |
+| `packet:Cancel()` | The packet is stopped for good. |
+| `packet:Delay(0.5)` | The packet goes on half a second later. |
+| `packet:Hold()` | The packet waits until you call `packet:Send()`. |
+| `packet:Get("x")` | Read a field. `packet.Fields` has all of them. |
+| `packet:Set("x", 5)` | Change a field before the packet goes on. |
+
+### Cancel a packet
+
+```lua
+hookfunction(Enum.Packet.Attack, function(packet)
+  packet:Cancel()
+end)
+```
+
+Hit a mob in singleplayer. It takes no damage. Clear removes the hook. To remove it earlier, keep the result and call `Unhook`:
+
+```lua
+local hook = hookfunction(Enum.Packet.Attack, function(packet) packet:Cancel() end)
+wait(5)
+hook:Unhook()
+```
+
+### Delay packets
+
+```lua
+hookfunction(Enum.Packet.Attack, function(packet)
+  packet:Delay(0.5)
+end)
+```
+
+To send them when you want, hold them in a table. This keeps inventory clicks until you press V:
+
+```lua
+local waiting = {}
+hookfunction(Enum.Packet.Container_Click, function(packet)
+  table.insert(waiting, packet:Hold())
+end)
+
+Services.BindService.CreateBind({ bind = Enum.KeyCode.V, bindstart = function()
+  for _, packet in ipairs(waiting) do packet:Send() end
+  waiting = {}
+end })
+```
+
+`packet:Cancel()` on a held packet throws it away. So do Clear and leaving the server.
+
+### Send a packet
 
 ```lua
 local packets = Services.PacketService
-packets.StartCapture()
-Services.ActionService.Jump()
-wait(0.5)
-packets.StopCapture()
-local list = packets.GetPackets({ direction = "out" })   -- {Id, Name, Class, Direction, Time, Blocked}
-for _, pk in ipairs(list) do print(pk.Direction, pk.Name) end
-local pk = list[1]
-if pk then
-  print(packets.GetFields(pk))                   -- {x = 10.5, y = 64, onGround = true, ...}
-  packets.Resend(pk)                             -- send it again (outgoing) or process it again (incoming)
-  packets.Resend(pk, { onGround = true })        -- with changed fields
-  print(packets.ToCode(pk))                      -- Lua code that creates this packet
-end
-local p = packets.Create("ServerboundSetCarriedItemPacket", { slot = 2 })
+packets.Send(packets.InventoryPackets.SetHeldSlot, 3)
+
+-- Any other packet, built from its fields:
+packets.Resend(packets.Create("set_carried_item", { slot = 0 }, "out"))
 ```
 
-Also `StartCapture/StopCapture/ClearCapture/GetPackets(filter)`, `GetFieldTypes`, `ToString`, `Process`, `GetKnownPackets`.
-The packet spy is in the **tools** library (Addons tab, Libraries): `require("tools").packetspy.load()` opens it,
-**K** hides / shows the window and **M** frees the mouse. It records, filters, shows fields, edits and resends, blocks
-and copies code.
+`packets.GetFieldTypes("set_carried_item", "out")` lists the fields of a packet. A script can send 40 packets per tick.
 
-### Hooks: see, change or drop a packet (HookService)
+### Good to know
 
-`Services.HookService.HookPacket(name?, fn, direction?)` calls `fn(packet)` for every matching packet **before** it is sent
-(`"out"`) or **before** the game handles it (`"in"`, default both). The hook runs on the game thread, in order, so what it
-returns decides what happens to the packet:
+* The name is `Enum.Packet.Attack` or `"attack"`. Type `Enum.Packet.` in the editor to see them all. `"*"` catches every packet.
+* Some names exist in both directions. Add `"out"` (you send it) or `"in"` (the server sends it) as the third argument.
+* Do not use `wait` inside the function. Use `packet:Delay` or `packet:Hold`.
+* A name that matches nothing shows a warning in the console (F9).
+* Your own client still plays the swing and the hit sound. `Services.EventService.OnAttack` with `event:Cancel()` stops the hit
+  before a packet exists.
+* A hook does not see packets sent by its own script, e.g. by `entity:Attack()`.
+
+### Packet names
+
+| You want to catch | Packet | Direction |
+|---|---|---|
+| You hit an entity. This is the packet that deals damage. Cancel it to stop the hit. | `attack` | out |
+| Arm swing on a left click. Cancelling it hides the swing but the hit still counts. | `punch` | out |
+| You right-click an entity, e.g. a villager. | `interact` | out |
+| You use the held item, e.g. eat, throw or draw a bow. | `use_item` | out |
+| You right-click a block with a hand: place, open or press. | `use_item_on` | out |
+| You start, stop or finish mining, drop an item, swap hands, release an item or stab with a spear. | `player_action` | out |
+| You move without turning. | `move_player_pos` | out |
+| You move and turn. | `move_player_pos_rot` | out |
+| You turn without moving. | `move_player_rot` | out |
+| You start or stop sprinting, leave a bed or start gliding. | `player_command` | out |
+| Your movement keys, jump and sneak changed. | `player_input` | out |
+| Outgoing: you start or stop flying. Incoming: flight and speed set by the server. | `player_abilities` | both |
+| You select a hotbar slot. | `set_carried_item` | out |
+| You click a slot in a chest, inventory or other menu. | `container_click` | out |
+| A menu closes. | `container_close` | both |
+| You press a menu button, e.g. an enchantment. | `container_button_click` | out |
+| You pick a villager offer. | `select_trade` | out |
+| You click a recipe in the recipe book. | `place_recipe` | out |
+| You send a chat message. | `chat` | out |
+| You send a command. The text has no slash. | `chat_command` | out |
+| You respawn or ask for statistics. | `client_command` | out |
+| Sent every tick. | `client_tick_end` | out |
+| Another player or mob swings an arm. | `swing_animation` | in |
+| Your health and food changed. | `set_health` | in |
+| An entity shows the hurt effect. | `hurt_animation` | in |
+| An entity took damage, with its cause. | `damage_event` | in |
+| Velocity of an entity. Knockback on you also comes this way. | `set_entity_motion` | in |
+| An explosion, with your knockback. | `explode` | in |
+| The server moves you, e.g. a teleport. | `player_position` | in |
+| A message from the server or a plugin. | `system_chat` | in |
+| A chat message from a player. | `player_chat` | in |
+| The server opens a menu. | `open_screen` | in |
+| All items of a menu. | `container_set_content` | in |
+| One slot of a menu changed. | `container_set_slot` | in |
+| One block changed. | `block_update` | in |
+| Several blocks changed at once. | `section_blocks_update` | in |
+| An entity appears. | `add_entity` | in |
+| Entities disappear. | `remove_entities` | in |
+| A sound at a position. | `sound` | in |
+| Particles appear. | `level_particles` | in |
+| World time. | `set_time` | in |
+
+**Server rules.** Flying, disabling fall damage, changing speed and sending custom packets break the rules of many servers. Use singleplayer or obtain explicit permission. A local change or a successful send does not guarantee that a server accepts the action.
+
+### Hook functions and metamethods
+
+`hookfunction` also takes a function of `Services`. It replaces that function for your script and returns the old one:
 
 ```lua
-local hooks = Services.HookService
-
--- Drop every arm swing (the server never sees it).
-local h = hooks.HookPacket("punch", function(packet) return false end, "out")
-
--- Change a field of an incoming packet before the game handles it.
-hooks.HookPacket("set_health", function(packet)
-  print(packet.Name, packet:Get("health"))
-  packet:Set("health", 20)            -- the game sees full health
-end, "in")
-
--- Look at everything that goes out.
-hooks.HookPacket(nil, function(packet) print(packet:ToString()) end, "out")
-
-wait(5)
-print(h.Count, h.Cancelled)           -- how many packets the hook saw and dropped
-h:Unhook()                            -- or h:SetEnabled(false); hooks.UnhookAll()
+local old
+old = hookfunction(Services.ChatService.Send, function(text)
+  print("sending", text)
+  return old(text)
+end)
 ```
 
-* `name` is a packet name from the spy (`move_player_pos`, `set_health`, `punch`), part of one, or a class
-  (`ServerboundUseItemPacket`); `nil` hooks every packet.
-* `packet.Name`, `packet.Class`, `packet.Direction` ("Outgoing" or "Incoming"), `packet.Fields` (all fields), `packet:Get(field)`,
-  `packet:Set(field, value)`, `packet:Cancel()`, `packet:IsCancelled()`, `packet:ToString()`.
-* Return `false` (or call `packet:Cancel()`) to drop it. Changes made with `Set` (or a returned table of fields) are applied to the packet.
-* Packets that the hook's own script sends while the hook runs are not hooked again, so a hook can send packets safely.
-* `HookService.GetHooks()` lists the hooks of the script; they end with the run (Reset).
+`hookmetamethod(object, name, fn)` replaces a metamethod for every object of that kind, e.g. all blocks. `"__index"` runs when a field is
+read, `"__newindex"` when it is set and `"__namecall"` when a method is called. `getnamecallmethod()` tells which method it is:
 
-**Packet-based player mods.** `PlayerService.SetCriticals(true)` makes every attack on the ground a critical hit with packets (no jump; the hit reaches the server two ticks later, because Minecraft 26.3 allows only one position packet per tick). `PacketService.Resend` of a position packet also waits for a free tick.
-`PlayerService.SetNoFall(true)` edits outgoing move packets, so it works with any fly mode. `ItemService.Interact`, `UseItem`,
-`Hit`, `InteractStart/Stop` and `Entity:Attack()` use packets too and work while a menu is open.
-
-### Enum.Packet and the packet spy window
-
-`Enum.Packet` has every packet of the game: `Enum.Packet.Move_Player_Pos.Value` is `"move_player_pos"`, `.Type` is
-`"out"` (you send it), `"in"` (the server sends it) or `"both"`, `.Class` the Java class. Use it anywhere a packet name
-goes: `HookService.HookPacket(Enum.Packet.Attack, fn)`, `PacketService.Block(Enum.Packet.Attack)`.
-`HookPacket("*", fn)` hooks every packet.
-
-The packet spy window (`require("tools").packetspy.load()`, in the theme colour; K hides it, M frees the mouse):
-
-* **Left**: every packet type seen, the newest at the top, with its count and rate. Close your inventory and
-  `→ container_close x1` jumps to the top.
-* **Middle**: click a type to see every packet of that type, newest first, with its time and main fields.
-* **Right**: click a packet to see its fields as boxes. Change values and press **Send edited** to send a changed
-  copy; **Undo edits** puts the values back. **Resend** sends it again as it was (an incoming packet is handled by the
-  game again). **Block type** / **Hide type** work on every packet of that type. **Copy code** copies Lua code that
-  sends the packet, **Copy fields** all its fields, **Copy class** the Java class name.
-* **● Record** starts capturing, **Pause** freezes the lists, **Clear** empties them. **All / Out / In** pick the
-  direction; the filter box filters by name or class while you type. **Ticks** also shows packets sent every tick
-  (keep_alive, client_tick_end, ping). **Blocked** lists blocked and hidden types; click one to undo.
-* The header shows how many packets you send and receive per second.
-* Closing the window unblocks what it blocked.
+```lua
+local block = Services.Blocks.GetTargetBlock()
+if not block then return end
+local old
+old = hookmetamethod(block, "__namecall", function(self, ...)
+  print("called", getnamecallmethod())
+  return old(self, ...)
+end)
+block:Highlight()
+```
 
 ## 6e. Java code (JavaService)
 
@@ -931,6 +1574,7 @@ end)
 
 ```lua
 -- Every chest stays open 2 seconds longer.
+local E = Services.EventService
 E.OnInventoryClose:Connect(function(inventory, event)
   if inventory.IsPlayerInventory then return end
   E.CancelEvent(event)
@@ -972,7 +1616,7 @@ end)
 L.ShowLogsInChat(true)        -- every console line also appears in the chat
 ```
 
-* `warn("text")` writes a yellow line and the script goes on. `error("text")` stops the script with that error.
+* `warn("text")` writes a yellow line and the script goes on. `error("text")` raises an error. See **What happens after Execute?** for the difference between main code and callbacks.
 * In the chat, `/run print("hi")` or `/lua code` runs Lua like the F9 console; what it prints shows in the chat.
   Quotes around the code are optional: `/run "Services.PlayerService.Jump()"`.
 * `Services.ChatService.IsChatting()` is true while the chat (T or /) is open; `GetChatText()` is what is typed.
@@ -987,23 +1631,25 @@ G.Title.Reset()
 
 local W = G.Window
 print(W.GetSize().Width, W.GetSize().Height, W.GetPosition().X)
-W.SetSize(1280, 720)
-W.SetPosition(100, 100)
-W.Maximize(); W.Minimize(); W.Restore(); W.Focus()
-W.SetFullscreen(true)              -- like F11
+-- W.SetSize(1280, 720)
+-- W.SetPosition(100, 100)
+-- W.Maximize() or W.Minimize() or W.Restore()
+-- W.SetFullscreen(true)              -- like F11
 print(W.GetInfo())                 -- {X, Y, Width, Height, PixelWidth, PixelHeight, Fullscreen, Focused}
 ```
 
 Joining and leaving:
 
 ```lua
-G.Leave()                          -- to the main menu
-G.Connect("play.example.com", 25565)   -- or G.Connect("play.example.com:25565"); leaves the current world first
-G.Reconnect()                      -- the last server again
-print(G.GetWorlds())               -- singleplayer world folders
-G.JoinWorld("New World")
+local G = Services.GameService
+print(G.GetWorlds())
 print(G.GetAddress(), G.IsSingleplayer())
-G.Quit()                           -- closes Minecraft
+-- Choose one action only after checking the world or address.
+-- G.Leave()
+-- G.JoinWorld("New World")
+-- G.Connect("play.example.com", 25565)
+-- G.Reconnect()
+-- G.Quit() closes Minecraft.
 ```
 
 ## 6k. Hitboxes, targets and clicks
@@ -1027,10 +1673,7 @@ if mob then
 end
 
 local P = Services.PlayerService
-P.Click("Left")      -- a real click: attack / start mining; "Right" = use / place; "Middle" = pick block
-P.Attack()           -- hit the entity you look at (or P.Attack(entity))
-P.Interact()         -- right click what you look at (or P.Interact(entity))
-P.UseItem()          -- use the held item
+-- After checking the target, use P.Attack(mob) or P.Interact(mob) directly.
 P.OnClick:Connect(function(target, event) print(event.Button, target) end)   -- same as EventService.OnClick
 ```
 
@@ -1058,28 +1701,31 @@ TS.SetTexture({ Id = "minecraft:paper", Nbt = "secret" }, "https://example.com/i
 print(TS.GetFolder())                                                 -- where to put your PNG files
 ```
 
-The rules stay while the script runs (the script keeps running until you stop it). A PNG is drawn in menus, the
+The rules remain active until you remove them or use **Clear**. A PNG is drawn in menus, the
 hotbar and other screens; in the hand and the world use another item's look.
 
 ## 6n. Item editor (ItemService)
 
-`scripts/itemeditor.lua` is a ready item editor like the ones in server plugins: press **K**, change the name and lore
-(`&` colours and `&#RRGGBB`), count, durability, unbreakable, glint and enchantments (any level), or paste /give data.
-The same functions are in `ItemService`:
+Change an item like the editors in server plugins do: name and lore (`&` colours and `&#RRGGBB`), count, durability,
+unbreakable, glint and enchantments (any level), or paste /give data:
 
 ```lua
 local IS = Services.ItemService
 local d = IS.GetItemData()             -- the held item (or IS.GetItemData(slot))
+if not d then print("Hold an item first") return end
 print(d.Id, d.Count, d.Name, d.Damage, d.MaxDamage, d.Unbreakable)
 for _, e in ipairs(d.Enchantments) do print(e.Id, e.Level) end
 print(d.Give)                          -- minecraft:diamond_sword[...] 1, ready for /give
 
 print(IS.CanEditItems())               -- true in creative or in singleplayer
-IS.EditItem({                          -- the held item (or IS.EditItem(slot, {...}))
-  Name = "&6&lFire Sword", Lore = { "&7Burns", "&#FF8800orange" },
-  Enchantments = { sharpness = 7, fire_aspect = 2 }, Unbreakable = true, Glint = true,
-})
-IS.GiveItem('minecraft:stick[minecraft:custom_name="Wand"]', 5)   -- /give data into slot 5
+local apply = false                    -- only enable with a spare item in singleplayer
+if apply and Services.GameService.IsSingleplayer() and IS.CanEditItems() then
+  IS.EditItem({
+    Name = "&6&lFire Sword", Lore = { "&7Burns", "&#FF8800orange" },
+    Enchantments = { sharpness = 7, fire_aspect = 2 }, Unbreakable = true, Glint = true,
+  })
+  -- IS.GiveItem("minecraft:stick 1", 5) replaces slot 5.
+end
 print(#IS.GetEnchantmentList())        -- every enchantment id of the game
 ```
 
@@ -1112,23 +1758,23 @@ method expects. A mod's API is in its documentation or source code.
 
 ## 6p. Files and configs (FileService)
 
+Paths are relative to `scripts/workspace`. ReadFile returns nil for a missing file. Each text file is limited to **16 MiB in UTF-8** for reading and writing. AppendFile counts the existing bytes too. Oversized writes are rejected before truncating a file. Split large exports across files and use `pcall` to report write errors. Recursive listings walk at most 16 levels.
+
 `FileService` reads and writes files in `scripts/workspace` (and only there). Paths are relative to it.
 
 ```lua
 local F = Services.FileService
-F.WriteFile("notes/todo.txt", "find diamonds\n")
-F.AppendFile("notes/todo.txt", "build a house\n")
-print(F.ReadFile("notes/todo.txt"), F.Exists("notes"), F.IsFolder("notes"))
-for _, f in ipairs(F.ListFiles("notes")) do print(f.Name, f.Size, f.IsFolder) end
-F.WriteJSON("data.json", { kills = 3, friends = { "Steve" } })
-print(F.ReadJSON("data.json").kills)
-
--- a config that remembers changes: the defaults fill in what the file is missing
-local cfg = F.LoadConfig("aura", { Range = 4, Enabled = true })
-cfg.Range = 5
-F.SaveConfig("aura", cfg)              -- workspace/aura.json
-F.Move("data.json", "old/data.json") F.Delete("old")
-print(F.GetFolder())                   -- the full path of the workspace folder
+local path = "docs-sample.txt"
+if not F.Exists(path) then
+  F.WriteFile(path, "Find diamonds")
+  F.AppendFile(path, " and build a house")
+  print(F.ReadFile(path))
+  F.Delete(path)
+end
+local cfg = F.LoadConfig("docs-prefs", { Range = 4, Enabled = true })
+print(cfg.Range)
+if not F.Exists("docs-prefs.json") then F.SaveConfig("docs-prefs", cfg) end
+print(F.GetFolder())
 ```
 
 ## 6q. The Luancher logo
@@ -1201,6 +1847,7 @@ if z:IsLookingAt() then print("it looks at you") end      -- or z:IsLookingAt(ot
 
 ```lua
 local it = Services.ItemService.GetHeldItem()
+if not it then print("Hold an item first") return end
 print(it.DurabilityPercent, it.Unbreakable, it.Glint, it.Enchantable, it.RepairCost, it.Cooldown, it.CustomData)
 print(it.IsBlock, it.BlockId)                             -- blocks you can place
 print(it.EquipSlot, it.ArmorValue, it.ArmorToughness)     -- armour: "Head", "Chest", "Legs", "Feet"
@@ -1244,7 +1891,7 @@ local info = A.GetInfo()           -- {Name, UUID, Type = "microsoft" | "offline
 print(info.Name, info.Type)
 if A.IsMicrosoft() then print("premium account") end
 print(A.GetName(), A.GetUUID(), A.IsOffline(), A.GetAccountType())
-A.SetName("Player1")               -- offline account only, in the main menu: the next world or server uses it
+-- A.SetName("Player1")               -- offline account only, in the main menu: the next world or server uses it
 ```
 
 ## 6m. Discord status (DiscordPresenceService)
@@ -1398,24 +2045,29 @@ dialog.Closed:Connect(function() print("closed") end)
 | `ServerService` | `GetInfo()`, `GetPing()`, `GetPlayers()` (the whole tab list), `IsOnline(name)`, `Disconnect()`, `Connect(address)`, `Reconnect()` |
 
 ```lua
-local trades = Services.VillagerService.GetTrades()
-for i, t in ipairs(trades) do print(i, t.Output[1], t.Price, t.Uses .. "/" .. t.MaxUses) end
+local villagers = Services.VillagerService
+if villagers.IsTrading() then
+  for i, t in ipairs(villagers.GetTrades()) do print(i, t.Output[1], t.Price, t.Uses .. "/" .. t.MaxUses) end
+end
 Services.SwarmService.OnMessage:Connect(function(text, from) print(from, text) end)
-Services.SwarmService.Send("follow me")
+-- Services.SwarmService.Send("follow me")
 ```
 
 ## 7. Camera, including human-like aim
 
 ```lua
 local cam = Services.CameraService
-cam.LookAt(block)                         -- instant
-cam.LookAt(block, 8)                      -- 8 degrees per tick, linear
-cam.LookAt(entity, "human")               -- like a hand on a mouse: eased, slightly curved, small overshoot
-cam.LookAt(pos, { Human = true, Speed = 1.5 })
-cam.SetHumanize(true)                     -- every LookAt / SetRotation of this script becomes human
-cam.WaitForRotation(2)                    -- wait until the move is done (max 2 s)
-cam.Track(entity, 1, true)                -- keep aiming at a moving entity; cam.StopTracking()
-local yaw, pitch = cam.GetRotation()
+local block = Services.Blocks.GetTargetBlock()
+local entity = Services.EntityService.GetNearest(12)
+if block then
+  cam.LookAt(block, 8)
+  cam.WaitForRotation(2)
+elseif entity then
+  cam.Track(entity, 1, true)
+  wait(2)
+  cam.StopTracking()
+end
+print(cam.GetRotation())
 ```
 
 Also: `SetFreecam(on, speed)`, `SetFreelook(on)`, `SetZoom(z)`, `SetDistance(d, clip)`, `SetNoHurtCam(on)`, `SetViewBobbing(on)`,
@@ -1426,24 +2078,14 @@ stays where you look. In F5 you see the head and body turn. An entity target is 
 until it is cleared, replaced, its seconds pass, or the script ends.
 
 ```lua
-cam.SilentLookAt(entity)                  -- same as Services.PlayerService.LookAt(entity)
-cam.SilentLookAt(block, 2, 10)            -- for 2 seconds, turning 10 degrees per tick (default 25, 0 = instant)
-cam.SilentRotation(90, 30)                -- with angles
-cam.IsSilentTurning()                     -- still turning?
-cam.ClearSilentLook()                     -- PlayerService.ClearLook(); cam.IsSilentLooking()
-```
-
-### Simulated buttons
-
-`ActionService` presses keys and mouse buttons like a real player, so Minecraft bindings react (attack, use, walk...):
-
-```lua
-local a = Services.ActionService
-a.Press(Enum.UserInputType.MouseButton1)       -- one tap (attack)
-a.Press(Enum.KeyCode.E, 0.2)                    -- pressed for 0.2 s, then let go
-a.Hold(Enum.UserInputType.MouseButton2)         -- hold use (eat, draw a bow) until Release
-a.Hold(Enum.KeyCode.W, 2)                       -- hold W for 2 seconds (does not wait)
-a.Release(Enum.UserInputType.MouseButton2)      -- let go; a.ReleaseAll() lets go of everything
+local cam = Services.CameraService
+local target = Services.EntityService.GetNearest(12) or Services.Blocks.GetTargetBlock()
+if target then
+  cam.SilentLookAt(target, 2, 10)
+  print("Turning", cam.IsSilentTurning())
+  wait(2)
+  cam.ClearSilentLook()
+end
 ```
 
 ### Keys and mouse buttons (UserInputService)
@@ -1462,12 +2104,13 @@ local key = Services.BindService.WaitForKey(5)  -- the next key or mouse button 
 ```
 
 Buttons: `1`-`5` (4 and 5 are the side buttons), `"Left"`, `"Right"`, `"Middle"`, `"M1"`, `"mouse2"` or
-`Enum.UserInputType.MouseButton1`. `U.Click`, `U.Press`, `U.Hold`, `U.Release` simulate input like `ActionService`.
+`Enum.UserInputType.MouseButton1`. Read input for shortcuts. For actions, call a service directly.
 
 **With a window open.** Minecraft ignores key bindings while a window (inventory, chest, chat) is open. A script can
 change that:
 
 ```lua
+local U = Services.UserInputService
 U.SetMenuInput(true)     -- walking, jumping, attack and mining, use, hotbar keys keep working with a window open
 U.SetMissDelay(false)    -- a left click on air no longer blocks attacking and mining for half a second
 -- both end with the script; U.IsMenuInput(), U.IsMissDelay()
@@ -1477,7 +2120,9 @@ U.SetMissDelay(false)    -- a left click on air no longer blocks attacking and m
 
 ## 8. Cookbook: complete scripts
 
-Each recipe is a whole script: paste it into a new file and press Run. They are written to be read, so change the numbers
+For shorter editable projects, open **Docs → Recipes** or **Quick recipes** in LUANCHER-FULL.md. Try a menu with two switches, saved settings, a coordinate HUD, slot changes, chat notifications, a packet preview, an animated GLB hat or an HTTP response.
+
+Paste each recipe into a new file and choose **Execute**. They are written to be read, so change the numbers
 and the logic to fit what you want. Recipes that fight or move for you break the rules of most servers; try them in
 singleplayer.
 
@@ -1559,9 +2204,11 @@ Services.RunService.Heartbeat:Connect(function()
   eating = true
   spawn(function()
     local before = ps.GetHunger()
+    if not before then eating = false return end
     items.InteractStart(food)                     -- holds "use" with that item, even with a menu open
     local started = os.clock()
-    while ps.GetHunger() <= before and os.clock() - started < 3 do wait(0.1) end
+    while ps.InGame() and ps.GetHunger() <= before and os.clock() - started < 3 do wait(0.1) end
+    if not ps.InGame() then eating = false return end
     items.InteractStop()
     print(("Ate %s: hunger %d -> %d"):format(food.Name, before, ps.GetHunger()))
     eating = false
@@ -1815,30 +2462,6 @@ end)
 print("Cast your rod, the rest is automatic")
 ```
 
-### Rare drop alert to Discord
-
-```lua
--- drops.lua: when a rare item lands in your inventory, a Discord message is sent (once per stack change).
-local WEBHOOK = "https://discord.com/api/webhooks/..."   -- your webhook URL
-local RARE = { diamond = true, netherite_scrap = true, enchanted_golden_apple = true, totem_of_undying = true }
-local http = Services.HttpService
-
-Services.ItemService.OnItemAmountChange:Connect(function(old, new, item)
-  local id = (item.Id or ""):gsub("^minecraft:", "")
-  if new > old and RARE[id] then
-    local me = Services.PlayerService.GetName()
-    spawn(function()
-      local ok, err = pcall(http.SendWebhook, WEBHOOK, { username = "Luancher", embeds = { {
-        title = ("%s got %d x %s"):format(me, new - old, item.Name),
-        description = ("Now %d in the inventory"):format(Services.ItemService.CountItem(item)),
-        color = 0x3DDC84,
-      } } })
-      if not ok then warn("webhook failed: " .. tostring(err)) end
-    end)
-  end
-end)
-```
-
 ### Low health warning
 
 ```lua
@@ -1966,34 +2589,159 @@ local line = Services.SidebarService.Find("Money")
 if line then print(string.getnumber(string.removeformat(line.Text or tostring(line)))) end
 ```
 
-## 9. HTTP
+## HTTP and JSON
 
-`Services.HttpService` downloads (GET) and sends (POST, PUT, PATCH, DELETE), up to 8 MB, with no cookies.
+`Services.HttpService` supports HTTP and HTTPS with no automatic cookies. GET, HEAD, POST, PUT, PATCH and DELETE are available. The request body and response body each have an **8 MiB** limit. Request headers fit in **64 KiB** of UTF-8 JSON. At most **16 requests per script** can be pending. Await or cancel outstanding work before starting more.
+
+The connection timeout is 10 seconds. The whole exchange has 20 seconds including DNS, up to 4 redirects and the response body. HTTPS cannot redirect to HTTP. Redirects to a different origin only allow a bodyless GET or HEAD, drop custom headers and reject local destinations. Requests can wait for network I/O, so keep them out of synchronous packet hooks. Never put a secret in a public script or log.
+
+**Cancel a slow request.** Request returns an HttpRequest immediately. Poll returns nil while pending. Await yields until a response is ready. Cancel returns true once if it discards a pending request. It cannot undo work already accepted by a remote server.
+
+```lua
+local job = Services.HttpService.Request({Url = "https://example.com/"})
+wait(2)
+if not job:Poll() then job:Cancel() end
+local response = job:Await()
+if response.Cancelled then print("Cancelled") return end
+print(job.Status, response.StatusCode, response.ByteLength)
+```
+
+A cancelled request has StatusCode 0 and Cancelled set to true. With `Binary = true` the Body is base64. On success `response:ReadBytes(1, 16)` gives up to 16 raw bytes, starting at byte 1. Each call reads at most 65536 bytes. See **Recipes → Cancel a slow download** for a complete example.
+
+**Try JSON locally.** GenerateGUID returns an uppercase ID with braces by default. UrlEncode escapes one URL component.
 
 ```lua
 local http = Services.HttpService
-local ok, body = pcall(http.HttpGet, "https://example.com/data.json")
-if ok then
-  local data = http.JSONDecode(body)
-end
-http.HttpGetAsync(url, function(ok, bodyOrError) end)      -- without blocking
-
--- Send data
-http.PostAsync("https://example.com/api", { score = 10 })  -- a table is sent as JSON; returns the answer
-local r = http.RequestAsync({ Url = "https://example.com/api", Method = "PUT", Body = "text",
-  Headers = { ["Authorization"] = "Bearer ..." } })         -- {Success, StatusCode, StatusMessage, Body, Headers}
-local answer = http.PostJson("https://example.com/api", { a = 1 })   -- the answer decoded from JSON
-
--- Discord webhook
-http.SendWebhook(webhookUrl, "Hello from Luancher")
-http.SendWebhook(webhookUrl, { username = "Bot", embeds = { { title = "Diamonds!", description = "Found 3", color = 0x3DDC84 } } })
+local text = http.JSONEncode({ id = http.GenerateGUID(false), title = "Blue hat" })
+local ok, item = pcall(http.JSONDecode, text)
+if ok then print(item.id, "?title=" .. http.UrlEncode(item.title)) else warn(tostring(item)) end
 ```
+
+**Read text.** HttpGet and GetAsync wait and raise an error for unsuccessful responses. For background work, HttpGetAsync takes a callback with a boolean and text. HttpGetJson also decodes JSON.
+
+```lua
+local http = Services.HttpService
+local ok, text = pcall(http.HttpGet, "https://example.com/")
+if ok then print(text:sub(1, 80)) else warn(tostring(text)) end
+-- http.GetAsync(url) also waits for the response.
+```
+
+**Inspect the response.** Get, Post and RequestAsync wait for a response table. Success means HTTP 2xx. A transport failure can return status 0. Header keys are lowercase. Invalid arguments can raise an error before a request starts.
+
+```lua
+-- GET by default. Change the URL and method only for your own endpoint.
+local http = Services.HttpService
+local ok, r = pcall(http.RequestAsync, {
+  Url = "https://example.com/", Method = "GET", Headers = { Accept = "text/html" }
+})
+if not ok then warn(tostring(r)) return end
+if r.Success then print(r.Body:sub(1, 80)) else warn(r.StatusCode, r.StatusMessage) end
+```
+
+**Send a payload.** Supply an endpoint you control. A table body becomes JSON. PostAsync returns text, PostJson attempts to decode the reply, and both raise on non-2xx.
+
+```lua
+local url = ""
+local http = Services.HttpService
+local request = { Url = url, Method = "POST", Body = { score = 10 } }
+if url == "" then print(http.JSONEncode(request.Body)) return end
+local ok, r = pcall(http.RequestAsync, request)
+if not ok then warn(tostring(r)) return end
+print(r.StatusCode, r.Success and r.Body or r.StatusMessage)
+```
+
+### Rare drop alert to Discord
+
+Keep your webhook URL private. This example previews one alert locally until you set the URL. The first boolean from pcall means the Lua call finished. SendWebhook returns a separate success flag.
+
+```lua
+local url = ""
+local connection
+connection = Services.ItemService.OnItemAmountChange:Connect(function(old, new, item)
+  if new <= old or not item or item.Id ~= "minecraft:diamond" then return end
+  connection:Disconnect()
+  local message = "Diamonds gained: " .. (new - old)
+  if url == "" then print(message) return end
+  spawn(function()
+    local ok, sent, err = pcall(Services.HttpService.SendWebhook, url, message)
+    if not ok then warn(tostring(sent)) elseif not sent then warn(err) end
+  end)
+end)
+```
+
+## 9. Troubleshooting
+
+| Symptom | First check |
+|---|---|
+| A target is nil | Enter a world, aim at a loaded target and guard the result with an if. |
+| A callback prints twice | Each Execute adds a connection. Disconnect it or use Clear before retesting. |
+| The UI is missing | Check Parent, Visible, Enabled, ShowOn and Size. Free the cursor to interact. |
+| A model fails to load | Check the relative path, OBJ sidecars and PNG names in scripts/workspace. |
+| Changes persist | Clear cannot reverse file writes, messages or completed server actions. |
+
+### Common errors
+
+Open **Docs → What can go wrong?** or paste a console message into the Reference search. Start with the first error in the console. Match the message after the file and line number. Some entries show the stable part of a longer message. Lowercase codes are returned as the second result on refusal. Check the value passed on that line, fix one cause and run again. In the in-game editor F8 visits the error in the current file.
+
+| Engine message or fragment | Meaning | Fix |
+|---|---|---|
+| `Connect: expected a function` | The signal received a result or nil. | Pass `button.Activated:Connect(refresh)`. Writing `refresh()` calls it immediately. |
+| `spawn: expected a function` | The worker was called before scheduling. | Use `spawn(function() wait(1) print("Ready") end)`. |
+| `expected Enum.Events.X or a name for your own event` | The event key is empty or has the wrong type. | Use a member of Enum.Events or a nonempty string such as `"LowHealth"` for a custom event. |
+| `GetBlock: expected a Vector3 or x, y, z` | One or more coordinates are missing or non-numeric. | Pass `Services.PlayerService.GetBlockPosition()` or three numbers. |
+| `Create: unknown class` | This UI class name is unavailable. | Use exact case, e.g. `Services.InstanceService.Create("TextLabel", gui)`. |
+| `Parent: expected a UI object, game.UserInterface or nil` | Parent received a name or an invalid object. | Create a LocalGui and pass the returned object as the parent. |
+| `AnchorPoint: expected Vector2.new(x, y)` | The alignment point has the wrong type. | Use `Vector2.new(0.5, 0.5)` for the center. Size and Position take UDim2. |
+| `Options: expected a list of strings` | The dropdown options are not a table. | Use `picker.Options = {"Head", "Body"}`. |
+| `was destroyed (Destroy)` | A callback still uses a deleted control. | Disconnect its update listener before Destroy and create a fresh control next time. |
+| `requires itself (circular require)` | A module imports itself, possibly through another module. | Move shared functions into an independent third module. |
+| `The script ran too long in one tick` | Work exceeded the time or memory budget. | Yield with `waitTicks(1)` in long loops and bound stored lists. |
+| `Hooks must be quick and cannot wait().` | A synchronous hook exceeded its budget. | Copy only the needed values and process them later outside the hook. |
+| `PacketService: limit 40 packets per tick` | Send and Resend used the shared allowance. | Remove duplicate listeners and stop repeated sends. |
+| `GetField: give a field name` | The name is empty or missing. | Inspect GetFieldTypes for the direction, then pass the exact key as a string. |
+| `Http: expected a URL string` | The URL argument is missing or has the wrong type. | Pass the URL string to Get. For RequestAsync use a table with a Url field. |
+| `JSONDecode: expected a string` | A whole response or an already decoded value was passed. | Check response.Success and decode response.Body once. HttpGetJson already decodes it. |
+| `ModelService.Load: use a relative path inside scripts/workspace` | The path is absolute or escapes the workspace. | Keep the models/ prefix and omit the workspace root. |
+| `ModelService.Load: expected an .obj or .glb file` | The selected asset is not a supported model. | Select the OBJ itself with its MTL and PNG nearby, or use GLB. |
+| `Model.AttachTo: join a world first` | The player is unavailable in the menu. | Check IsInGame and wait for RunService.WorldJoined if needed. |
+| `Model.AttachTo: model has been unloaded` | Unload released the model. | Load it again before attaching. Remove only the attachment when reusing the model. |
+| `Attachment.Set: attachment has been removed` | Set received a stale attachment. | Call AttachTo again and store its new return value. |
+| `Model.PlayAnimation: expected a clip name from GetAnimations()` | A clip name is missing or empty. | Check that the clips list is nonempty, then pass `clips[1].Name`. |
+| `Signal.Wait: cannot wait in a synchronous hook` | A packet hook must finish before the game can continue. | Decide immediately and defer other work to a regular event. |
+| `PacketService: expected a packet from GetPackets or Create, or its Id` | Resend got something else. | Pass the packet returned by `Services.PacketService.Create`. |
+| `Http: too many requests at once` | This script has 16 pending requests. | Await pending work or call `job:Cancel()` on requests you no longer need. |
+| `Http: cookie headers are not supported` | A request included a cookie header. | Remove that header. Choose an endpoint that does not require cookies. |
+| `Http: the body is larger than 8 MiB` | The request body is over the byte limit. | Send a smaller payload. Measure encoded bytes before submitting. |
+| `Http: request headers exceed 64 KiB` | The UTF-8 header JSON is too large. | Remove unnecessary headers. Keep data in the body. |
+| `Expected a relative path inside scripts/workspace` | A path escapes the workspace. | Use a relative name such as `settings/hud.json`. |
+| `FileService: the resulting file would exceed 16 MiB (UTF-8)` | The new contents, including previously appended text, exceed the per-file limit. | Start a new file before the next write. |
+| `ModelService: unknown option` | A model option is misspelled or unavailable in this build. | Check `Model:AttachTo` for the exact keys and case. Use Offset for manual clearance. |
+| `Model and related files exceed 16 MiB` | Combined geometry, materials and images are too large. | Reduce mesh complexity or downsize textures before importing again. |
+| `expected an offset from 0 to 65535` | A page starts outside the scan range. | Begin at 0 and use the returned nextOffset until nil. |
+| `expected a limit from 1 to` | The requested page is empty or too large. | Omit limit to use the service default. GetRecipeBook accepts at most 128. |
+| `SetCrafterSlot: expected a Crafter snapshot from GetStation()` | The open station has the wrong type or no supported menu exists. | Open a Crafter, call `Services.InventoryService.GetStation()` and check Type. |
+| `SelectBundleItem: expected an index from 1 to SelectableCount, or 0 to clear` | The selected bundle entry is unavailable. | Refresh with `Services.InventoryService.GetBundle(slot)` and check SelectableCount. |
+| `SetRecipeBookSettings: unknown book type` | The requested kind has no settings. | Check `state.Settings.CRAFTING` or use FURNACE, BLAST_FURNACE or SMOKER. |
+| `PickBlock: expected the block from GetTargetBlock() or OnTarget` | A coordinate lookup lacks the crosshair context. | Aim at the block and read `Services.Blocks.GetTargetBlock()` immediately before picking. |
+| `menu_changed` | The action returned false because the current menu no longer matches the original one. | Read a new snapshot and confirm the intended slot before acting. |
+| `world_changed` | The saved context belongs to a different world. | Discard targets on world change. Read again after joining. |
+| `target_changed` | The crosshair moved or the target changed identity. | Read the target again. Avoid caching it across waits. |
+| `state_changed` | The menu revision, slot state or recipe filter changed. | Recheck the new state and skip any action that is no longer needed. |
+| `item_changed` | The bundle or its selected stack changed. | Read the slot and selection again before making a new choice. |
+| `RequestCommandSuggestions: expected a single /command up to 256 characters` | The prefix is missing, too long or contains a control character. | Start with / and send one short line. Never include a secret. |
+| `ReadBytes expects signed bytes` | The packet field is not a signed byte array. | Check its type, then try `chunkData.buffer` on a captured chunk. |
+| `Measure needs live packets from GetPackets or GetPage` | A summary or file record lacks live IDs, classes or directions. | Measure a fresh page's Packets before exporting it. |
+| `Expected a unit quaternion` | A rotation has the wrong length. | Supply X, Y, Z and W with a sum of squares of 1. Identity is `{X=0,Y=0,Z=0,W=1}`. |
+| `SpawnParticle: expected Scale from 0.01 to 4` | The scale is outside the supported range. | Try `{Scale=1}` as the fourth argument. |
+| `TabIndex: expected an integer` | The focus order is fractional or outside the supported range. | Use 0 for default order or -1 to skip the control. |
+| `GetSelection: expected a TextBox` | Another control has keyboard focus or the wrong receiver was used. | Store the TextBox itself and call `box:GetSelection()` on it. |
+| `Expected a variable, not flag, or a scalar comparison such as count >= 5` | The conditional breakpoint uses unsupported syntax. | Compare one local variable with a literal. For a table field, first assign it to a local. |
 
 ## 10. Running code from the launcher or VS Code
 
 While the game runs, the mod listens on `127.0.0.1` only, with a random port and a secret token written to
-`<instance>/luancher-bridge.json`. The launcher's Scripts tab (**Run**, **Reset**) and Console tab (**Lua prompt**),
-and the Luancher VS Code extension use it to run code, reset and stream the Lua log.
+`<instance>/luancher-bridge.json`. The launcher's Scripts tab (**Execute**, **Clear**) and Console tab (**Lua prompt**),
+and the Luancher VS Code extension use it to execute code, clear changes and stream the Lua log.
 
 ### VS Code
 
@@ -2002,17 +2750,18 @@ Install `extensions/luancher-lua-<version>.vsix` from the repository (Extensions
 * the languages **mLua**, **mPy** and **mBlock** with their icons. A `.lua` or `.py` file that uses the Luancher API
   (`Services.`, `Enum.`, `Color3.new`, a Luancher library) or lives in an instance's `scripts` folder opens as mLua /
   mPy by itself (setting `luancher.detectLanguage`; the right click menu switches back);
-* completions, hovers with examples, signatures and checks of `Services.X` / `Enum.X` names;
+* completions, hovers with examples, signatures and checks for `Services.X` and `Enum.X` names. For `local p = Services.PacketService`, type `p.Creat()` and use the quick fix to select `Create`.
 * **the block editor**: `.mblock`, `.block` and `.blocks.lua` files open as blocks, the same blocks as in the launcher
   (drag them from the categories, Tidy up, Show Lua, Run). A Lua file can become blocks: right click, Convert this
   script to blocks;
 * **the debugger**: breakpoints in the gutter, Ctrl+F5 (or Run and Debug, "Run in Minecraft") runs the script in the
   game; when it stops, VS Code shows the line, the variables (locals, upvalues) and the call stack; Continue, Step and
   Stop work like in the launcher;
-* the status bar (connection, Execute, Reset, Run on save), **CodeLens** Run / Debug / Reset above every script, a
+* the status bar (connection, Execute, Clear), **CodeLens** Execute / Debug / Clear above every script, a
   **colour picker** on `Color3.fromRGB` / `Color3.new` / `Color3.fromHex`, **go to definition** on `require("name")` and
-  on your functions, the **outline** (functions, chat commands, binds, events), **run on save** (`luancher.runOnSave`),
+  on your functions, the **outline** (functions, chat commands, binds, events),
   **New script from a template** and snippets (`ltick`, `lcommand`, `ltoggle`, `lwindow`, `limage`, `lrequire`...);
+* Optional **Run on save** (`luancher.runOnSave`, off by default) executes saved instance scripts. Use **Luancher: Toggle run on save** or the active status bar indicator. This is separate from `scripts/autorun/`.
 * F5 runs the file, Ctrl+Enter the selection, and the Luancher scripts view in the Explorer lists the game's scripts.
 
 ### Debugger
@@ -2032,6 +2781,376 @@ more than 10 minutes goes on by itself. Code typed in the Lua prompt never stops
 
 ## 11. Sandbox limits
 
-No `io`, no `os.execute`, no bytecode loading, no direct Java access from Lua (only through `JavaService`, see 6e). A single resume may run at most 100 ms, memory is limited to 64 MB.
-`require` only reads `.lua` files from the scripts folder. Note that fly, speed, reach, packets, aura and
+No `io`, no `os.execute`, no bytecode loading, review JavaService and ModService calls before execution. A single resume may run at most 100 ms, memory is limited to 64 MB.
+`require` reads `.lua` and `.mlua` modules from the scripts folder. Note that fly, speed, reach, packets, aura and
 x-ray break the rules of most servers; use them in singleplayer or where the server owner allows it.
+
+## All methods
+
+Every method you can call on an object, with a colon: `block:Break()`, `packet:Cancel()`, `entity:Attack()`. Select one in **Docs → Reference** for an example.
+
+### attachment
+
+| Method | What it does |
+|---|---|
+| `attachment:Set(opts)` | Update Offset, Rotation, Scale, Color, Transparency or HideInFirstPerson on this attachment. |
+| `attachment:Remove()` | Detach this instance while keeping the model loaded. Safe to repeat. |
+
+### billboard
+
+| Method | What it does |
+|---|---|
+| `billboard:SetTarget(target, y?, z?)` | Follow an entity or ID, block, Vector3 or x, y, z coordinates. |
+| `billboard:Remove()` | Remove the billboard. |
+| `billboard:Destroy()` | Alias of Remove. |
+
+### bind
+
+| Method | What it does |
+|---|---|
+| `bind:Delete()` | bind:Delete(): removes it. bind:SetEnabled(on): pauses it (an active Hold / Toggle bind ends). |
+| `bind:SetEnabled(on)` | Turn the bind on or off without removing it. |
+| `bind:IsActive()` | bind:IsActive(): true while a Hold bind is held or a Toggle bind is on. |
+| `bind:SetActive(on)` | bind:SetActive(on): switches a Toggle bind by code (runs bindstart / bindend). |
+| `bind:Trigger()` | bind:Trigger(): runs bindstart now, as if the key was pressed. |
+| `bind:SetKey(key)` | bind:SetKey(key): moves the bind to another key or mouse button. |
+
+### block
+
+| Method | What it does |
+|---|---|
+| `block:ResetTransparency()` | Make the block look normal again after SetTransparency. |
+| `block:Delete()` | Hide the block on your screen and walk through it. The server keeps it. Undo with UnDelete. |
+| `block:UnDelete()` | Bring back a block hidden with Delete. |
+| `block:Refresh()` | Read the block again at the same coordinates and return this object. |
+| `block:Highlight(color)` | Draw an outline around the block until Unhighlight. Color is optional. |
+| `block:Unhighlight()` | Remove the outline. |
+| `block:Interact()` | Right-click the block, e.g. open a chest or press a button. |
+| `block:GetBreakTime()` | block:GetBreakTime(): seconds to mine it with the held item (nil = can't be mined). |
+| `block:PacketMine(extraTicks?)` | block:PacketMine(extraTicks?) sends START, then STOP only for slower blocks. A change of tool or target aborts the pending dig. Returns true if the client observes air within two ticks of the last packet. A fast generator can replace the block before this is visible. Call again on a fresh block to send a new START. |
+| `block:PacketMineStart()` | block:PacketMineStart() sends a single START immediately. Repeat START for every new one-hit block. If you just changed hotbar slots, waitTicks(1) first so the server knows which item you hold. |
+| `block:PacketMineStop()` | Send the packet that finishes digging this block. |
+| `block:PacketMineAbort()` | Send the packet that cancels digging this block. |
+| `block:Place(options?)` | block:Place(options?): places the held block here. Against a neighbouring block, or right in the air when there is none (airplace). options: {Face = "up" / "down" / "north" / "south" / "east" / "west", Offhand = true, Airplace = false (only against a block), Swing = false (no hand swing)}. The server still checks the reach. |
+| `block:Break(timeout?)` | Break(timeout?) returns whether the client sees air after mining for at most timeout seconds (default 10). The client can predict removal before the server replies. Changing the tool or target aborts the attempt. |
+| `block:DistanceTo(o)` | Distance in blocks to a position, block or entity. |
+| `block:GetNeighbor(face)` | Adjacent block in the given direction, for example "north". |
+| `block:GetNeighbors()` | Map with keys up, down, north, south, east and west. |
+| `block:Above()` | The block above this one. |
+| `block:Below()` | The block below this one. |
+| `block:Undelete()` | Alias of UnDelete. |
+
+### bossBar
+
+| Method | What it does |
+|---|---|
+| `bossBar:Remove()` | Remove this local bar. |
+| `bossBar:Destroy()` | Alias of Remove. |
+
+### color
+
+| Method | What it does |
+|---|---|
+| `color:Lerp(o, t)` | A color between this one and another. 0 is this one, 1 the other. |
+| `color:ToHex()` | The color as text such as "#3DDC84". |
+
+### connection
+
+| Method | What it does |
+|---|---|
+| `connection:Disconnect()` | Stop listening. Calling this again is safe. |
+
+### dialog
+
+| Method | What it does |
+|---|---|
+| `dialog:IsOpen()` | dialog:IsOpen(): true while your dialog is on screen. |
+| `dialog:Close()` | dialog:Close(): closes it (no button runs). |
+
+### drawing
+
+| Method | What it does |
+|---|---|
+| `drawing:Remove()` | Remove this 3D drawing. |
+| `drawing:Destroy()` | Alias of Remove. |
+
+### entity
+
+| Method | What it does |
+|---|---|
+| `entity:Refresh()` | Refresh this entity in place. False means it could no longer be found. |
+| `entity:ResetData(dataType)` | ResetData(dataType): undo what code changed on this entity (Enum.DataType.Hitbox, "Glow", "Highlight", "Billboard", "All"). |
+| `entity:IsAlive()` | IsAlive() returns false for a dead or unloaded entity. |
+| `entity:Attack()` | Hit the entity with the held item. |
+| `entity:Interact()` | Right-click the entity, e.g. trade with a villager. |
+| `entity:LookAt(speed)` | Turn your view toward the entity. |
+| `entity:Highlight(color)` | Draw an outline around the entity until Unhighlight. Color is optional. |
+| `entity:Unhighlight()` | Remove the outline. |
+| `entity:Glow(on, color?)` | entity:Glow(on, color?): the glow outline, seen through walls. With a color (Color3) the outline has that color (Chams). |
+| `entity:GetExplosionDamage(pos, power)` | entity:GetExplosionDamage(pos, power): damage an explosion at pos would do to this entity (see WorldService). |
+| `entity:DistanceTo(o)` | Distance in blocks to a position, block or entity. |
+| `entity:PredictPosition(seconds?)` | entity:PredictPosition(seconds): where the entity will be if it keeps its velocity (for aiming at moving targets). |
+| `entity:IsLookingAt(target?, maxAngle?)` | entity:IsLookingAt(target?, maxAngle?): true when the entity looks at target (a position, block or entity; you by default) within maxAngle degrees (default 15). |
+
+### event
+
+| Method | What it does |
+|---|---|
+| `event:Cancel()` | event:Cancel() / event:UnCancel() / event:IsCancelled(): the same as the EventService functions. |
+| `event:UnCancel()` | Undo a cancellation. A delayed call may replay an action while its stored data is available. |
+| `event:IsCancelled()` | Read the cancellation state for this dispatch. |
+
+### face
+
+| Method | What it does |
+|---|---|
+| `face:LookAt(speed?)` | face:LookAt(speed?): turns the camera to the face's AimPoint (speed as CameraService.LookAt). |
+| `face:SilentLookAt(seconds?, speed?)` | face:SilentLookAt(seconds?, speed?): the player (not the camera) turns to the AimPoint, see CameraService.SilentLookAt. |
+
+### ghostInventory
+
+| Method | What it does |
+|---|---|
+| `ghostInventory:Close()` | Close the local menu. |
+| `ghostInventory:IsOpen()` | True while the local menu is on screen. |
+
+### hitbox
+
+| Method | What it does |
+|---|---|
+| `hitbox:Reset()` | Restore the original box. |
+| `hitbox:ResetSize()` | Restore the original dimensions. |
+| `hitbox:SetSize(size)` | Set dimensions with a Vector3. |
+| `hitbox:Show(color?)` | Show the box locally. |
+| `hitbox:Hide()` | Hide the box. |
+
+### httpRequest
+
+| Method | What it does |
+|---|---|
+| `httpRequest:Cancel()` | Discard a pending request. True on successful cancellation. |
+| `httpRequest:Poll()` | Response or nil while pending. |
+| `httpRequest:Await()` | Yield until completion or cancellation. |
+
+### httpResponse
+
+| Method | What it does |
+|---|---|
+| `httpResponse:ReadBytes(first?, count?)` | Binary responses only. Raw string starting at byte 1 by default, up to 65536 bytes per call. |
+
+### element
+
+| Method | What it does |
+|---|---|
+| `element:Destroy()` | Destroy the instance and its descendants. Use IsDestroyed before accessing a stale reference. |
+| `element:GetChildren()` | List of the direct children. |
+| `element:GetDescendants()` | List of all children, their children and so on. |
+| `element:FindFirstChild(name, recursive?)` | First child with this Name, or nil. Pass true to search deeper. |
+| `element:FindFirstChildOfClass(cls)` | First child of this class, or nil. |
+| `element:WaitForChild(name, timeout?)` | Wait until a child with this Name exists and return it. Returns nil after the timeout. |
+| `element:ClearAllChildren()` | Destroy every child. |
+| `element:IsA(cls)` | IsA("Frame"), IsA("Gui") (LocalGui / MinecraftGui / WorldGui), IsA("Element") (anything drawn inside a gui), IsA("Modifier") (Corner, Stroke, Gradient, Padding), IsA("Instance") (everything). |
+| `element:GetProperties()` | GetProperties(): every property and its value (a copy). |
+| `element:GetFullName()` | Path of names from the root, separated by dots. |
+| `element:GetPropertyChangedSignal(prop)` | Get a Signal for one property. Read its new value from the instance in the callback. |
+| `element:GetVisibleRows(rowHeight, count, overscan?)` | GetVisibleRows(rowHeight, count, overscan?) returns the inclusive one-based range of fixed-height rows in a ScrollingFrame, or 1, 0 before layout or when empty. Set CanvasHeight to rowHeight * count. |
+| `element:IsFocused()` | IsFocused() returns true if this control has keyboard focus. |
+| `element:GetSelection()` | GetSelection() returns anchor, cursor and selected text. Positions start at 1 and count Unicode code points. |
+| `element:SelectText(anchor, cursor?)` | SelectText(anchor, cursor?) selects up to but excluding cursor. A single position collapses the selection. |
+| `element:CaptureFocus()` | CaptureFocus() gives an interactive control keyboard focus. |
+| `element:ReleaseFocus()` | ReleaseFocus() releases this control's keyboard focus. |
+| `element:IsDestroyed()` | True after Destroy. |
+| `element:Clone()` | Copy the element with its children. Set Parent to show it. |
+| `element:Remove()` | Alias of Destroy. |
+
+### item
+
+| Method | What it does |
+|---|---|
+| `item:IsDamageable()` | Durability: item.Durability (uses left), item.MaxDurability, item.Damage and item.DurabilityPercent are fields. item:GetDurability() -> left, max, percent (nil for items that do not wear out or are unbreakable). item:IsDamageable(), item:IsLowDurability(percent?) (default 10 %). |
+| `item:GetDurability()` | Uses left, the maximum and percent left. Nil for items that do not wear out. |
+| `item:IsLowDurability(percent?)` | True at or under this percent of durability (10 by default). |
+| `item:Drop(all?)` | Drop(all?) throws one item or the whole stack from its slot. Returns whether the click was sent. |
+| `item:Equip(hotbar)` | Put the item in your hand. |
+| `item:MoveTo(slot, count)` | Move the item to another slot. |
+| `item:CountAll()` | How many of this item you carry in total. |
+| `item:IsArmor()` | True for armor. |
+| `item:IsFood()` | True for food. |
+| `item:IsTool()` | True for tools. |
+| `item:IsWeapon()` | True for weapons. |
+| `item:Select()` | puts it in your hand (hotbar slot, or swaps it into the hotbar). Returns true when it is held. |
+| `item:Interact()` | selects it and uses it (right click). |
+| `item:Hit()` | selects it and attacks with it (left click). |
+| `item:InteractStart()` | selects it and starts holding use (bow, food, shield). |
+| `item:InteractStop()` | lets go of use. |
+| `item:Refresh()` | the item in its slot now. |
+
+### object
+
+| Method | What it does |
+|---|---|
+| `object:Call(name, ...)` | Java proxy returned by ModService. |
+| `object:Get(field)` | Java proxy returned by ModService. |
+| `object:Set(field, value)` | Java proxy returned by ModService. |
+| `object:GetClassName()` | Java proxy returned by ModService. |
+| `object:ToString()` | Java proxy returned by ModService. |
+| `object:IsClass()` | Java proxy returned by ModService. |
+| `object:GetMembers()` | Java proxy returned by ModService. |
+| `object:ToTable()` | Java proxy returned by ModService. |
+| `object:Release()` | Java proxy returned by ModService. |
+
+### localEffect
+
+| Method | What it does |
+|---|---|
+| `localEffect:Remove()` | Remove() stops this local sound or particle. Returns false if it has already ended or been removed. |
+
+### model
+
+| Method | What it does |
+|---|---|
+| `model:AttachTo(entity, part, opts?)` | AttachTo(entity, part, opts?) returns a local Attachment. Use Services.Players.LocalPlayer or another entity and Enum.BodyPart.Head, Body, RightHand, LeftHand, RightLeg, LeftLeg or Back. Options are Offset (Vector3 in blocks), Rotation (Vector3 in degrees), Scale (0.000001 to 1024), Color (Color3), Transparency (0-1) and HideInFirstPerson (default true). FitEquipment adds room for worn gear. HideWhenSleeping hides the model during sleep. Both default to false. The living target must support render layers. The attachment follows its UUID across respawns and portals. Positive Y is up, positive Z is forward. Each Offset component must be between -1024 and 1024 blocks. |
+| `model:GetAnimationProgress()` | GetAnimationProgress() returns Name, Time and Duration in seconds, Progress (0 to 1), Loop, Speed, Playing and Finished. Returns nil in the rest pose, including after StopAnimation(). |
+| `model:GetAnimationEndedSignal()` | GetAnimationEndedSignal() returns a Signal that fires with the clip name on natural completion. Connect before PlayAnimation. Pausing and stopping do not fire it. Loops only end for zero-duration clips. Wait returns no values on stop, death or world change. Unload disconnects the signal. |
+| `model:GetAnimations()` | GetAnimations() returns a list of {Name, Duration} clips in seconds, empty for a static model. |
+| `model:PlayAnimation(name, loop?, speed?)` | PlayAnimation(name, loop?, speed?) restarts a GLB clip on every attachment of this model. Returns nothing. Loop defaults to true. Speed defaults to 1, with 0 for pause and 16 for the maximum speed. |
+| `model:SetAnimationSpeed(speed)` | SetAnimationSpeed(speed) changes playback without restarting the current clip. Use 0 to pause or 1 to resume. Accepts 0 to 16. Returns nothing. |
+| `model:StopAnimation()` | StopAnimation() restores the rest pose on every attachment of this model. Returns nothing. |
+| `model:Unload()` | Detach all instances and release the model. Safe to repeat. |
+
+### packet
+
+| Method | What it does |
+|---|---|
+| `packet:Get(field)` | Read one field of the packet by name. |
+| `packet:Set(field, value)` | Change one field before the packet goes on. |
+| `packet:Cancel()` | packet:Cancel(): the packet is dropped (not sent / not handled by the game). A held packet is thrown away. |
+| `packet:IsCancelled()` | True when a hook stopped this packet. |
+| `packet:ToString()` | The packet as readable text with all its fields. |
+| `packet:Hold()` | packet:Hold(): stop the packet and keep it until packet:Send(). Call it inside the hook. Put packets in a table to send them together later. Clear, a disconnect or changing servers forgets them unsent. |
+| `packet:Send()` | packet:Send(): let a held packet go now, with changes made by Set before Hold. Works once. Returns false if it is already gone. |
+| `packet:Delay(seconds)` | packet:Delay(seconds): stop the packet and send it by itself after this time. Call it inside the hook. |
+
+### hook
+
+| Method | What it does |
+|---|---|
+| `hook:Unhook()` | Remove the hook. Clear does this for you. |
+| `hook:SetEnabled(on)` | Pause the hook with false, resume it with true. |
+
+### rule
+
+| Method | What it does |
+|---|---|
+| `rule:Remove()` | rule:Remove(): the item looks normal again. |
+| `rule:Destroy()` | Alias of Remove. |
+
+### savedScreen
+
+| Method | What it does |
+|---|---|
+| `savedScreen:Restore()` | saved:Restore(): show the window again without asking the server. Returns false after changing worlds or dying. The server does not reopen it. If the server closed the container meanwhile, clicks in it do nothing there. |
+| `savedScreen:Discard()` | saved:Discard(): forget the window. One script can keep 16. |
+
+### signal
+
+| Method | What it does |
+|---|---|
+| `signal:Connect(fn)` | Register fn and return a Connection. Call Connection:Disconnect to release it. |
+| `signal:Once(fn)` | Disconnect immediately before the first callback. Returns a Connection. |
+| `signal:Wait(timeout?)` | Yield until the next event and return its arguments. Timeout is in seconds. |
+| `signal:Fire(...)` | Notify all current connections with the supplied arguments. |
+| `signal:DisconnectAll()` | Remove all listeners from this signal. The signal can be used again. |
+| `signal:HasConnections()` | True while at least one callback is connected. |
+
+### tween
+
+| Method | What it does |
+|---|---|
+| `tween:Play()` | Start the transition. |
+| `tween:Cancel()` | Stop the transition where it is. |
+| `tween:Pause()` | Alias of Cancel. |
+
+### uDim2
+
+| Method | What it does |
+|---|---|
+| `uDim2:Lerp(o, t)` | A value between this one and another. 0 is this one, 1 the other. |
+
+### vector
+
+| Method | What it does |
+|---|---|
+| `vector:Lerp(o, t)` | A point between this one and another. 0 is this one, 1 the other. |
+
+### vector
+
+| Method | What it does |
+|---|---|
+| `vector:Dot(o)` | Dot product with another vector. |
+| `vector:Cross(o)` | Cross product with another vector. |
+| `vector:Lerp(o, t)` | A point between this one and another. 0 is this one, 1 the other. |
+| `vector:DistanceTo(o)` | Measure straight-line distance to another Vector3. |
+| `vector:Floor()` | The same vector with whole numbers, rounded down. |
+
+## How the server sees it
+
+In a private vanilla 26.3 world, run one example at a time. Watch F9, then Clear. A hook sees a packet before delivery. A name matches a fragment. `Move_Player_Pos` also catches `Move_Player_Pos_Rot`. Registering both can run your change twice. Check `p.Name` inside one hook for an exact match.
+
+### Flight counts server ticks
+
+A tick is one game step, usually 1/20 second. With normal gravity and flight disallowed, unsupported hovering can disconnect you after more than 80 server ticks. A drop of exactly 0.03125 blocks still counts as hovering. Support, flight permission and effects also matter. Jump and compare heights. These are client steps, not the server counter.
+
+```lua
+local last
+hookfunction(Enum.Packet.Move_Player_Pos, function(p)
+  local y = p:Get("y")
+  if last then print("Vertical step", y - last) end
+  last = y
+end)
+```
+
+### Landing includes the last drop
+
+Walk down a step. The server adds downward travel before checking the ground flag. By default, on a normal block, four blocks cost one health point. Claiming a landing mid-fall can apply damage immediately. A rotation can carry that flag too.
+
+```lua
+local last
+hookfunction("move_player", function(p)
+  local ground = p:Get("onGround")
+  if ground ~= last then print("Ground flag", ground) end
+  last = ground
+end, "out")
+```
+
+### Mining starts with START
+
+Mine dirt, then break a flower. START can break a block immediately. Otherwise the server tracks the position and progress. STOP for that position finishes at 70% progress or can schedule a later break. A new instant break needs a fresh START. Stay in reach. Other actions such as dropping an item also use this packet.
+
+```lua
+hookfunction(Enum.Packet.Player_Action, function(p)
+  print("Dig action", p:Get("action"), p:Get("sequence"))
+end)
+```
+
+### Lag can group client ticks
+
+Several client steps can arrive in one server tick. A drop followed by a rise can leave the flight check seeing only the rise. Two positions before a client tick ends can disconnect you. Never hold or cancel tick markers. This counts the first three markers sent, not server ticks.
+
+```lua
+local n = 0
+hookfunction(Enum.Packet.Client_Tick_End, function()
+  n = n + 1
+  if n <= 3 then print("Client tick", n) end
+end)
+```
+
+### Prediction can be wrong
+
+Place a block. Your game may draw it before the server decides. An acknowledgement covers actions through a sequence number. It does not prove success. Read the block again after updates. A delayed hit can miss if the target moves. A delayed chest click is ignored after that menu closes.
+
+```lua
+hookfunction(Enum.Packet.Block_Changed_Ack, function(p)
+  print("Processed through", p:Get("sequence"))
+end)
+```

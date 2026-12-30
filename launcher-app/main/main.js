@@ -1,17 +1,31 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, clipboard, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, clipboard, screen, dialog } = require('electron');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const paths = require('./paths');
 const store = require('./store');
 const installer = require('./installer');
-const launcher = require('./launch');
+const launcher = onDemand(() => require('./launch'));
 const modrinth = require('./modrinth');
-const bridge = require('./bridge');
-const auth = require('./auth');
-const updater = require('./updater');
+const bridge = onDemand(() => require('./bridge'));
+const auth = onDemand(() => require('./auth'));
+const updater = onDemand(() => require('./updater'));
 const link = require('./link');
+const scriptFiles = require('./script-files');
+const { documentation } = require('./documentation');
+const { explain, runPool } = require('./net');
+const exportBackup = opts => require('./backup').exportBackup(opts);
+const importInstance = opts => require('./instance-import').importInstance(opts);
+const gallery = onDemand(() => require('./gallery'));
+const crashes = onDemand(() => require('./crashes'));
+const os = require('node:os');
+
+// Only load a feature when an IPC handler actually uses it.
+function onDemand(load) {
+  let module;
+  return new Proxy({}, { get: (_, key) => (module ??= load())[key] });
+}
 
 let win = null;
 let config = store.load();
@@ -38,10 +52,15 @@ migrateAccounts();
 const activeAccount = () => config.accounts.find(a => a.id === config.activeAccount) || null;
 function upsertAccount(a) {
   a.id = accountId(a);
-  const i = config.accounts.findIndex(x => x.id === a.id);
-  if (i >= 0) config.accounts[i] = { ...config.accounts[i], ...a }; else config.accounts.push(a);
-  config.activeAccount = a.id;
-  store.save(config);
+  const accounts = [...config.accounts];
+  const i = accounts.findIndex(x => x.id === a.id);
+  if (i >= 0) accounts[i] = { ...accounts[i], ...a }; else accounts.push(a);
+  saveAccounts(accounts, a.id);
+}
+function saveAccounts(accounts, activeAccount) {
+  try { store.save({ ...config, accounts, activeAccount }); }
+  catch (e) { throw explain(e); }
+  Object.assign(config, { accounts, activeAccount });
 }
 let busy = false;
 
@@ -50,11 +69,25 @@ const bundledModsDir = path.join(resourcesDir, 'mods');
 const exampleScriptsDir = path.join(resourcesDir, 'scripts');
 const importsDir = path.join(resourcesDir, 'imports');
 const docsDir = path.join(resourcesDir, 'docs');
-
-// Example scripts from older Luancher versions (Polish names). They are moved to scripts/old_examples once,
-// because the English versions replace them.
-const OLD_EXAMPLES = ['auto_atak.lua', 'auto_jedzenie.lua', 'auto_narzedzie.lua', 'bloki.lua', 'handel.lua', 'kopanie_tunel.lua',
-  'kopanie_zyla.lua', 'luancher_gui.lua', 'menu_konto.lua', 'menu_roblox.lua', 'panel_demo.lua', 'sklep_duch.lua', 'witaj.lua'];
+let ai;
+const assistant = () => ai ??= require('./ai').createAI({ root: paths.root, docsDir, safeStorage: require('electron').safeStorage,
+  clipboard, onWarning: data => send('storage:warning', data) });
+let storageTimer;
+function scheduleRecovery() {
+  clearTimeout(storageTimer);
+  if (store.retryDelay) storageTimer = setTimeout(store.retryPending, store.retryDelay);
+}
+store.onWarning(message => {
+  scheduleRecovery();
+  send('storage:warning', { message, action: store.action });
+});
+scheduleRecovery();
+const changingMods = new Set();
+let updating = false;
+let importing = false, backupJob = null;
+function checkBackup(id) {
+  if (backupJob?.id === id) throw new Error('Wait for the backup to finish or cancel it.');
+}
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -69,72 +102,27 @@ const gameDirOf = id => paths.instanceDir(findInstance(id).id);
 
 // Script names may contain sub-folders ("pvp/aura.lua"), but never leave the scripts folder.
 function safeScriptName(name) {
+  if (typeof name === 'string' && (/[\x00-\x1f]/.test(name) ||
+      name.split('/').some(part => /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part) || /[ .]$/.test(part)))) {
+    throw new Error('This file name is not allowed');
+  }
   if (typeof name !== 'string' || !/^([^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\/){0,4}[^\\/:*?"<>|.][^\\/:*?"<>|]{0,63}\.(lua|py|mlua|mpy|mblock|block)$/i.test(name)) {
     throw new Error('A script name must end with .lua, .py, .mlua, .mpy, .mblock or .block and must not contain \\ : * ? " < > |');
   }
   return name;
 }
 
-// Examples rewritten in a newer Luancher: name -> revision. An instance with an older copy gets the new one;
-// the old copy is kept as <name>.old.lua when it differs.
-const UPDATED_EXAMPLES = { 'modmenu.lua': 4 };
-
-// Copies bundled example scripts into the instance. Each example is copied once (tracked in .examples),
-// so examples added in a newer Luancher appear, and ones the user deleted do not come back.
-async function seedScripts(instanceId) {
-  const dir = path.join(paths.instanceDir(instanceId), 'scripts');
-  await fsp.mkdir(dir, { recursive: true });
-  // The fixed folders the game also makes: autorun (runs at start), workspace (files of scripts), libraries (require).
-  for (const f of ['autorun', 'workspace', 'libraries']) await fsp.mkdir(path.join(dir, f), { recursive: true });
-  const markerPath = path.join(dir, '.examples');
-  const oldMarker = path.join(dir, '.przyklady');
-  let copied;
-  try {
-    copied = new Set((await fsp.readFile(markerPath, 'utf8')).split(/\r?\n/).filter(Boolean));
-  } catch {
-    copied = new Set();
-    if (fs.existsSync(oldMarker)) {
-      // Upgrade from the Polish examples: move them out of the way once.
-      const old = path.join(dir, 'old_examples');
-      for (const name of OLD_EXAMPLES) {
-        const f = path.join(dir, name);
-        if (fs.existsSync(f)) {
-          await fsp.mkdir(old, { recursive: true });
-          await fsp.rename(f, path.join(old, name)).catch(() => {});
-        }
-      }
-    } else {
-      // First run: treat examples already present as copied.
-      for (const n of await fsp.readdir(dir)) if (n.endsWith('.lua')) copied.add(n);
-    }
-  }
-  let examples = [];
-  try { examples = (await fsp.readdir(exampleScriptsDir)).filter(n => n.endsWith('.lua')); } catch { return; }
-  for (const name of examples) {
-    if (copied.has(name)) continue;
-    const target = path.join(dir, name);
-    try { await fsp.copyFile(path.join(exampleScriptsDir, name), target, fs.constants.COPYFILE_EXCL); } catch { /* exists */ }
-    copied.add(name);
-  }
-  for (const [name, rev] of Object.entries(UPDATED_EXAMPLES)) {
-    const tag = name + '@' + rev;
-    if (copied.has(tag) || !examples.includes(name)) continue;
-    const target = path.join(dir, name);
-    try {
-      const fresh = await fsp.readFile(path.join(exampleScriptsDir, name));
-      const old = await fsp.readFile(target).catch(() => null);
-      if (old && !old.equals(fresh)) await fsp.writeFile(path.join(dir, name.replace(/\.lua$/, '.old.lua')), old);
-      await fsp.writeFile(target, fresh);
-    } catch { /* leave it */ }
-    copied.add(tag);
-  }
-  await fsp.writeFile(markerPath, [...copied].join('\n') + '\n');
-}
+const bundles = onDemand(() => require('./bundles').createBundles(exampleScriptsDir, importsDir));
+const seedScripts = id => bundles.seed(paths.instanceDir(id));
 
 async function stateFor() {
-  const instances = await Promise.all(config.instances.map(async i => ({
+  const source = config.instances;
+  const instances = await Promise.all(source.map(async i => ({
     ...i, installed: await installer.isInstalled(i), luaSupported: installer.luaSupported(i),
   })));
+  // Creating or removing an instance during the disk check can change both
+  // the list and the selection. Never combine two different revisions.
+  if (source !== config.instances) return stateFor();
   return {
     account: activeAccount() ? { id: activeAccount().id, name: activeAccount().name, type: activeAccount().type } : { name: '', type: 'offline' },
     accounts: config.accounts.map(a => ({ id: a.id, name: a.name, type: a.type, active: a.id === config.activeAccount,
@@ -143,11 +131,13 @@ async function stateFor() {
     selected: config.selected,
     closeOnLaunch: config.closeOnLaunch,
     theme: config.theme || '#3ddc84',
-    look: config.look || null,
+    look: config.look ? cleanLook(config.look) : null,
     instances,
     running: games.size ? [...games.values()][games.size - 1].instanceId : null,
     busy,
     dataDir: paths.root,
+    storageWarning: store.warning,
+    storageAction: store.action,
     version: app.getVersion(),
     luaVersion: installer.LUA_MC_VERSION,
   };
@@ -168,30 +158,33 @@ function initialBounds() {
   let width = Math.round(area.width * 0.78);
   let height = Math.round(width / 1.6);
   if (height > area.height * 0.86) { height = Math.round(area.height * 0.86); width = Math.round(height * 1.6); }
-  width = Math.max(900, Math.min(width, 1600, area.width));
-  height = Math.max(580, Math.min(height, 1000, area.height));
+  width = Math.min(area.width, Math.max(760, Math.min(width, 1600)));
+  height = Math.min(area.height, Math.max(520, Math.min(height, 1000)));
   return { width, height, x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2) };
 }
 
 function rememberBounds() {
-  if (!win || win.isDestroyed() || win.isMinimized()) return;
-  config.window = { ...(win.isMaximized() ? (config.window || {}) : win.getBounds()), maximized: win.isMaximized() };
-  store.save(config);
+  if (!win || win.isDestroyed() || win.isMinimized() || store.readOnly) return;
+  const window = { ...(win.isMaximized() ? (config.window || {}) : win.getBounds()), maximized: win.isMaximized() };
+  try { commitConfig({ window }); }
+  catch (e) { send('storage:warning', { message: e.message, action: store.action || 'reload' }); }
 }
 
 function createWindow() {
   const bounds = initialBounds();
   win = new BrowserWindow({
     ...bounds,
-    minWidth: 900,
-    minHeight: 580,
+    minWidth: 760,
+    minHeight: 520,
     frame: false,
     backgroundColor: '#0b0d12',
     title: 'Luancher',
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    icon: path.join(__dirname, '..', 'ui', 'icon-64.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.removeMenu();
+  win.webContents.on('will-navigate', event => event.preventDefault());
+  win.webContents.on('destroyed', () => ai?.stop());
   if (config.window && config.window.maximized) win.maximize();
   let boundsTimer = null;
   const queueBounds = () => { clearTimeout(boundsTimer); boundsTimer = setTimeout(rememberBounds, 600); };
@@ -213,7 +206,54 @@ ipcMain.handle('window:close', () => win.close());
 
 ipcMain.handle('state:get', () => stateFor());
 ipcMain.handle('update:check', () => updater.check());
-ipcMain.handle('update:install', () => updater.install());
+ipcMain.handle('update:install', async () => {
+  if (busy || updating || changingMods.size || importing || backupJob) throw new Error('An installation is in progress');
+  if (games.size) throw new Error('Close the game first');
+  updating = true;
+  try {
+    const result = await updater.install();
+    updating = result === 'restart';
+    return result;
+  } catch (e) { updating = false; throw e; }
+});
+
+// Provider access and local file pickers are restricted to the main frame.
+function mainHandle(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) throw new Error('Access denied');
+    return handler(...args);
+  });
+}
+mainHandle('update:previous', reveal => updater.previousVersion(reveal === true));
+mainHandle('update:ready', () => { if (!updating) return updater.ready(); });
+mainHandle('storage:folder', async scope => {
+  const dir = scope === 'ai' ? path.join(paths.root, 'ai') : paths.root;
+  if (await shell.openPath(dir)) throw new Error('Folder not allowed');
+});
+mainHandle('storage:recover', async (scope, action, token) => {
+  if (scope === 'ai') {
+    if (action === 'continue') await assistant().resume(token, config.selected);
+    return;
+  }
+  if (busy || signingIn || backupJob || changingMods.size || updating || importing) throw new Error('An installation is in progress');
+  if (action === 'continue') {
+    try { store.resume(config); } catch (e) { throw explain(e); }
+  } else if (action === 'reload') {
+    if (games.size) throw new Error('Close the game first');
+    config = store.load();
+    migrateAccounts();
+    scheduleRecovery();
+  }
+  return stateFor();
+});
+const aiHandle = (channel, handler) => mainHandle('ai:' + channel, handler);
+aiHandle('settings', () => assistant().settings());
+aiHandle('configure', input => assistant().configure(input));
+aiHandle('history', id => assistant().history(findInstance(id).id));
+aiHandle('rename', (id, chat, provider, name) => assistant().rename(findInstance(id).id, chat, provider, name));
+aiHandle('remove', (id, chat) => assistant().remove(findInstance(id).id, chat));
+aiHandle('send', (id, input) => assistant().send(findInstance(id).id, input, (text, state) => send('ai:delta', { id, text, state })));
+aiHandle('stop', () => ai?.stop());
 
 ipcMain.handle('account:set', (_e, name) => {
   if (typeof name !== 'string' || !/^[A-Za-z0-9_]{3,16}$/.test(name)) {
@@ -224,80 +264,192 @@ ipcMain.handle('account:set', (_e, name) => {
 });
 ipcMain.handle('account:select', (_e, id) => {
   if (!config.accounts.some(a => a.id === id)) throw new Error('Unknown account');
-  config.activeAccount = id;
-  store.save(config);
+  saveAccounts(config.accounts, id);
   return stateFor();
 });
 ipcMain.handle('account:remove', (_e, id) => {
-  config.accounts = config.accounts.filter(a => a.id !== id);
-  if (config.activeAccount === id) config.activeAccount = config.accounts[0] ? config.accounts[0].id : null;
-  store.save(config);
+  const accounts = config.accounts.filter(a => a.id !== id);
+  saveAccounts(accounts, config.activeAccount === id ? accounts[0]?.id || null : config.activeAccount);
   return stateFor();
 });
 
 // Microsoft account: online play (servers with online-mode). The login window is Microsoft's own page.
-ipcMain.handle('account:microsoft', async () => {
-  upsertAccount(await auth.login(win));
-  return stateFor();
+let signingIn = false, profileReview;
+function confirmProfile(name) {
+  return new Promise(resolve => {
+    const id = require('node:crypto').randomUUID();
+    const timeout = setTimeout(() => profileReview?.finish(false), 90000);
+    profileReview = { id, finish(ok) {
+      clearTimeout(timeout);
+      profileReview = null;
+      resolve(ok);
+    } };
+    send('account:review', { id, name });
+  });
+}
+mainHandle('account:confirm', (id, accepted) => {
+  if (profileReview && profileReview.id === id) profileReview.finish(accepted === true);
+});
+mainHandle('account:microsoft', async () => {
+  if (signingIn) throw new Error('Sign in in the Microsoft window');
+  signingIn = true;
+  try {
+    upsertAccount(await auth.login(win, confirmProfile));
+    return await stateFor();
+  } finally { signingIn = false; }
 });
 
+// A rejected save must not reappear later through the next resize or close.
+function commitConfig(patch) {
+  try { store.save({ ...config, ...patch }); }
+  catch (e) { throw explain(e); }
+  Object.assign(config, patch);
+}
 ipcMain.handle('option:set', (_e, key, value) => {
-  if (key === 'closeOnLaunch') config.closeOnLaunch = Boolean(value);
+  if (key === 'closeOnLaunch') commitConfig({ closeOnLaunch: Boolean(value) });
   if (key === 'theme' && /^#[0-9a-f]{6}$/i.test(String(value))) {
-    config.theme = String(value).toLowerCase();
+    commitConfig({ theme: String(value).toLowerCase() });
     pushThemeToGames();
   }
-  if (key === 'look' && value && typeof value === 'object') config.look = cleanLook(value);
-  store.save(config);
+  if (key === 'look' && value && typeof value === 'object') commitConfig({ look: cleanLook(value) });
   return stateFor();
 });
 
 ipcMain.handle('instance:select', (_e, id) => {
   findInstance(id);
-  config.selected = id;
-  store.save(config);
+  commitConfig({ selected: id });
   return stateFor();
 });
 
 ipcMain.handle('instance:save', (_e, data) => {
   const inst = findInstance(data.id);
+  checkBackup(data.id);
+  if (busy) throw new Error('An installation is in progress');
   const memory = Number(data.memoryMb);
-  Object.assign(inst, {
-    name: String(data.name || inst.name).slice(0, 40),
+  const updated = { ...inst,
+    name: String(data.name || '').trim().slice(0, 40) || inst.name,
     memoryMb: Number.isFinite(memory) ? Math.min(32768, Math.max(1024, Math.round(memory))) : inst.memoryMb,
     width: Math.max(640, Number(data.width) || inst.width),
     height: Math.max(480, Number(data.height) || inst.height),
     jvmArgs: String(data.jvmArgs || ''),
-    javaPath: String(data.javaPath || ''),
-  });
-  store.save(config);
+    javaPath: String(data.javaPath || '').trim(),
+  };
+  const patch = { instances: config.instances.map(i => i === inst ? updated : i) };
+  if (typeof data.closeOnLaunch === 'boolean') patch.closeOnLaunch = data.closeOnLaunch;
+  commitConfig(patch);
   return stateFor();
 });
 
 ipcMain.handle('instance:create', (_e, data) => {
-  const name = String(data.name || 'New instance').slice(0, 40);
+  const name = String(data.name || '').trim().slice(0, 40) || 'New instance';
   const mcVersion = String(data.mcVersion || installer.LUA_MC_VERSION);
   if (!/^[0-9][0-9a-z.\-]{1,20}$/i.test(mcVersion)) throw new Error('Unknown Minecraft version');
   const loader = data.loader === 'vanilla' ? 'vanilla' : 'fabric';
   let id = store.slug(name);
-  while (config.instances.some(i => i.id === id)) id += '-2';
-  config.instances.push({ ...store.DEFAULT_INSTANCE, id, name, mcVersion, loader, loaderVersion: null });
-  config.selected = id;
-  store.save(config);
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(id)) id = 'instance-' + id;
+  const base = id;
+  let index = 2;
+  while (config.instances.some(i => i.id === id) || fs.existsSync(paths.instanceDir(id))) id = base + '-' + index++;
+  const instance = { ...store.DEFAULT_INSTANCE, id, name, mcVersion, loader, loaderVersion: null };
+  commitConfig({ instances: [...config.instances, instance], selected: id });
   return stateFor();
 });
 
 ipcMain.handle('instance:delete', (_e, id) => {
+  checkBackup(id);
+  if (busy || changingMods.has(id)) throw new Error('An installation is in progress');
   if (config.instances.length <= 1) throw new Error('At least one instance has to stay');
   if (runningOn(id)) throw new Error('Close the game first');
   // Only removes it from the list. Files stay on disk so worlds and scripts are never lost.
-  config.instances = config.instances.filter(i => i.id !== id);
-  if (config.selected === id) config.selected = config.instances[0].id;
-  store.save(config);
+  const instances = config.instances.filter(i => i.id !== id);
+  commitConfig({ instances, selected: config.selected === id ? instances[0].id : config.selected });
   return stateFor();
 });
 
 ipcMain.handle('versions:list', () => installer.listReleases());
+
+mainHandle('backup:start', async id => {
+  const instance = findInstance(id);
+  if (busy || importing || backupJob || updating || changingMods.has(id)) throw new Error('An installation is in progress');
+  if (runningOn(id)) throw new Error('Close the game first');
+  const controller = new AbortController();
+  backupJob = { id, controller };
+  try {
+    const choice = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'] });
+    if (choice.canceled || choice.filePaths.length !== 1 || config.selected !== id) return null;
+    backupJob.pending = exportBackup({ instances: paths.instances, instance, parent: choice.filePaths[0], signal: controller.signal,
+      progress: data => send('backup:progress', { id, ...data }) });
+    return await backupJob.pending;
+  } catch (e) {
+    if (controller.signal.aborted) return null;
+    throw explain(e);
+  } finally { backupJob = null; }
+});
+mainHandle('backup:cancel', id => {
+  if (backupJob && backupJob.id === id) backupJob.controller.abort();
+});
+mainHandle('instance:import', async kind => {
+  if (kind !== 'restore' && kind !== 'mrpack') throw new Error('Access denied');
+  if (busy || importing || backupJob || updating) throw new Error('An installation is in progress');
+  const controller = new AbortController();
+  backupJob = { id: null, controller };
+  try {
+    const options = kind === 'restore' ? { properties: ['openDirectory', 'dontAddToRecent'] } : {
+      properties: ['openFile', 'dontAddToRecent'], filters: [{ name: 'Modrinth', extensions: ['mrpack'] }],
+    };
+    const choice = await dialog.showOpenDialog(win, options);
+    if (choice.canceled || choice.filePaths.length !== 1) return null;
+    backupJob.pending = importInstance({
+      instances: paths.instances, source: choice.filePaths[0], kind, defaults: store.DEFAULT_INSTANCE,
+      slug: store.slug, taken: id => config.instances.some(i => i.id.toLowerCase() === id.toLowerCase()),
+      signal: controller.signal, progress: data => send('instance:progress', data),
+      commit: instance => {
+        const base = instance.name;
+        const names = new Set(config.instances.map(i => i.name.toLowerCase()));
+        for (let n = 2; names.has(instance.name.toLowerCase()); n++) {
+          const suffix = ' (' + n + ')';
+          instance.name = base.slice(0, 40 - suffix.length) + suffix;
+        }
+        const instances = [...config.instances, instance];
+        store.save({ ...config, instances });
+        config.instances = instances;
+      },
+    });
+    const instance = await backupJob.pending;
+    return instance.id;
+  } catch (e) {
+    if (controller.signal.aborted) return null;
+    throw explain(e);
+  } finally { backupJob = null; }
+});
+mainHandle('memory:get', () => ({
+  total: Math.floor(os.totalmem() / 1048576), free: Math.floor(os.freemem() / 1048576),
+}));
+mainHandle('gallery:list', (id, type) => gallery.list(paths.instances, findInstance(id).id, type));
+mainHandle('gallery:preview', (id, type, item) => gallery.preview(paths.instances, findInstance(id).id, type, item));
+mainHandle('gallery:folder', async (id, type, item) => {
+  findInstance(id);
+  const dir = item ? await gallery.resolve(paths.instances, id, type, item) : await gallery.folder(paths.instances, id, type, true);
+  if (item && type === 'screenshots') return shell.showItemInFolder(dir);
+  if (await shell.openPath(dir)) throw new Error('Folder not allowed');
+});
+mainHandle('gallery:trash', async (id, type, item) => {
+  findInstance(id);
+  checkBackup(id);
+  if (busy || updating || changingMods.has(id)) throw new Error('An installation is in progress');
+  if (runningOn(id)) throw new Error('Close the game first');
+  changingMods.add(id);
+  try {
+    const file = await gallery.resolve(paths.instances, id, type, item);
+    await shell.trashItem(file);
+  } finally { changingMods.delete(id); }
+});
+mainHandle('crashes:list', id => crashes.listCrashes(paths.instances, findInstance(id).id));
+mainHandle('crashes:excerpt', (id, name) => crashes.excerpt(paths.instances, findInstance(id).id, name));
+mainHandle('crashes:show', async (id, name) => {
+  const file = await crashes.reportPath(paths.instances, findInstance(id).id, name);
+  shell.showItemInFolder(file);
+});
 
 ipcMain.handle('folder:open', async (_e, id, sub) => {
   const allowed = ['', 'mods', 'scripts', 'logs', 'screenshots', 'saves', 'scripts/imports', 'scripts/libraries', 'scripts/autorun', 'scripts/workspace', 'config'];
@@ -308,41 +460,92 @@ ipcMain.handle('folder:open', async (_e, id, sub) => {
 });
 
 // ---------------------------------------------------------------- scripts
-async function listLua(root, rel = '') {
+async function listLua(root, rel = '', skipped = () => {}) {
   const out = [];
-  let entries = [];
-  try { entries = await fsp.readdir(path.join(root, rel), { withFileTypes: true }); } catch { return out; }
+  const stats = [];
+  let entries;
+  try {
+    // A failed seed (including an unsafe scripts folder) no longer stops
+    // listing, so the reader must independently reject directory links.
+    const dir = path.join(root, rel);
+    if ((!rel && !(await fsp.lstat(path.dirname(root))).isDirectory()) || !(await fsp.lstat(dir)).isDirectory()) {
+      skipped();
+      return out;
+    }
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    if (e.code === 'ENOENT') return out;
+    if (rel) { skipped(); return out; }
+    throw explain(e);
+  }
   for (const e of entries) {
     if (e.name.startsWith('.')) continue;
     const r = rel ? rel + '/' + e.name : e.name;
-    if (e.isDirectory() && rel.split('/').length < 4) out.push(...await listLua(root, r));
+    if (e.isDirectory() && rel.split('/').length < 4) out.push(...await listLua(root, r, skipped));
     else if (e.isFile() && /\.(lua|py|mlua|mpy|mblock|block)$/i.test(e.name)) {
-      const st = await fsp.stat(path.join(root, r));
-      out.push({ name: r, size: st.size, modified: st.mtimeMs });
+      stats.push(async () => {
+        try {
+          const st = await fsp.lstat(path.join(root, r));
+          if (st.nlink > 1) skipped();
+          else if (st.isFile()) out.push({ name: r, size: st.size, modified: st.mtimeMs });
+        } catch (e) {
+          // A file can disappear between enumeration and stat.
+          if (e.code !== 'ENOENT') skipped();
+        }
+      });
     }
   }
+  await runPool(stats, 8);
   return out;
 }
 
+let lastWarning;
+function scriptWarning(id, incomplete) {
+  if (!incomplete) { if (lastWarning === id) lastWarning = null; return; }
+  if (lastWarning !== id && config.selected === id) {
+    lastWarning = id;
+    send('scripts:warning', { id, message: require('./bundles').skipped });
+  }
+}
 ipcMain.handle('scripts:list', async (_e, id) => {
   const inst = findInstance(id);
-  if (installer.luaSupported(inst)) await seedScripts(id);
-  const files = await listLua(path.join(paths.instanceDir(id), 'scripts'));
+  let incomplete = !store.readOnly && installer.luaSupported(inst) && backupJob?.id !== id && await seedScripts(id);
+  const files = await listLua(path.join(paths.instanceDir(id), 'scripts'), '', () => { incomplete = true; });
+  scriptWarning(id, incomplete);
   return files.sort((a, b) => (a.name.includes('/') - b.name.includes('/')) || a.name.localeCompare(b.name));
 });
 
-ipcMain.handle('scripts:read', (_e, id, name) =>
-  fsp.readFile(path.join(gameDirOf(id), 'scripts', safeScriptName(name)), 'utf8'));
-
-ipcMain.handle('scripts:write', async (_e, id, name, content) => {
-  const file = path.join(gameDirOf(id), 'scripts', safeScriptName(name));
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  await fsp.writeFile(file, String(content));
-  return true;
+ipcMain.handle('scripts:read', async (_e, id, name) => {
+  const file = await scriptFiles.scriptPath(gameDirOf(id), safeScriptName(name));
+  return fsp.readFile(file, 'utf8');
 });
 
-ipcMain.handle('scripts:delete', (_e, id, name) =>
-  shell.trashItem(path.join(gameDirOf(id), 'scripts', safeScriptName(name))));
+mainHandle('scripts:history', (id, name, version) =>
+  scriptFiles.history(gameDirOf(id), safeScriptName(name), version));
+
+ipcMain.handle('scripts:write', async (_e, id, name, content, createOnly, expected) => {
+  checkBackup(id);
+  if (typeof content !== 'string' || (expected !== undefined && typeof expected !== 'string')) {
+    throw new Error('The script changed on disk. Save your edits under another name and reopen the file.');
+  }
+  return scriptFiles.save(gameDirOf(id), safeScriptName(name), content, createOnly === true, expected);
+});
+
+ipcMain.handle('scripts:create', async (_e, id, name, content) => {
+  checkBackup(id);
+  safeScriptName(name);
+  if (!/^[^/\\\x00-\x1f]+\.lua$/i.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)\./i.test(name)) {
+    throw new Error('This file name is not allowed');
+  }
+  return scriptFiles.save(gameDirOf(id), name, content, true);
+});
+
+ipcMain.handle('scripts:delete', (_e, id, name) => {
+  checkBackup(id);
+  const root = gameDirOf(id);
+  const file = path.join(root, 'scripts', safeScriptName(name));
+  return scriptFiles.change(file, async () => shell.trashItem(await scriptFiles.scriptPath(root, name)));
+});
 
 // ---------------------------------------------------------------- mods (Modrinth)
 const modsDirOf = id => path.join(gameDirOf(id), 'mods');
@@ -355,10 +558,25 @@ ipcMain.handle('mods:search', (_e, id, query, offset, sort) => {
 
 ipcMain.handle('mods:list', (_e, id) => modrinth.list(modsDirOf(id)));
 
-ipcMain.handle('mods:install', async (_e, id, projectId) => {
+ipcMain.handle('mods:updates', (_e, id) => {
+  const instance = findInstance(id);
+  if (instance.loader !== 'fabric') throw new Error('Mods need a Fabric instance');
+  return modrinth.updates({ mcVersion: instance.mcVersion, modsDir: modsDirOf(id) });
+});
+
+function modAction(channel, action) {
+  ipcMain.handle(channel, async (event, id, ...args) => {
+    checkBackup(id);
+    if (busy || updating || changingMods.has(id)) throw new Error('An installation is in progress');
+    if (runningOn(id)) throw new Error('Close the game first');
+    changingMods.add(id);
+    try { return await action(event, id, ...args); } finally { changingMods.delete(id); }
+  });
+}
+
+modAction('mods:install', async (_e, id, projectId) => {
   const inst = findInstance(id);
   if (inst.loader !== 'fabric') throw new Error('Mods need a Fabric instance');
-  if (runningOn(id)) throw new Error('Close the game first, mods load only at start');
   if (typeof projectId !== 'string' || !/^[A-Za-z0-9]{4,16}$/.test(projectId)) throw new Error('Bad project id');
   return modrinth.install({
     projectId, mcVersion: inst.mcVersion, loader: 'fabric', modsDir: modsDirOf(id),
@@ -368,15 +586,14 @@ ipcMain.handle('mods:install', async (_e, id, projectId) => {
 
 function safeModFile(file) {
   if (typeof file !== 'string' || !/^[^\\/:*?"<>|]{1,120}\.jar$/i.test(file)) throw new Error('Bad file name');
+  if (modrinth.protectedFile(file)) throw new Error('Bad file name');
   return file;
 }
-ipcMain.handle('mods:toggle', async (_e, id, file, enabled) => {
-  if (runningOn(id)) throw new Error('Close the game first');
+modAction('mods:toggle', async (_e, id, file, enabled) => {
   await modrinth.setEnabled(modsDirOf(id), safeModFile(file), Boolean(enabled));
   return modrinth.list(modsDirOf(id));
 });
-ipcMain.handle('mods:remove', async (_e, id, file) => {
-  if (runningOn(id)) throw new Error('Close the game first');
+modAction('mods:remove', async (_e, id, file) => {
   const dir = modsDirOf(id);
   safeModFile(file);
   for (const f of [file, file + '.disabled']) if (fs.existsSync(path.join(dir, f))) await shell.trashItem(path.join(dir, f));
@@ -385,46 +602,15 @@ ipcMain.handle('mods:remove', async (_e, id, file) => {
 });
 
 // ---------------------------------------------------------------- imports (bundled Lua modules for require)
-async function importManifest() {
-  try { return JSON.parse(await fsp.readFile(path.join(importsDir, 'imports.json'), 'utf8')); } catch { return []; }
-}
-const importsDirOf = id => path.join(gameDirOf(id), 'scripts', 'libraries');
-// where older versions installed them (scripts/imports, and before that scripts/addons); still read by require
-const oldImportDirsOf = id => [path.join(gameDirOf(id), 'scripts', 'imports'), path.join(gameDirOf(id), 'scripts', 'addons')];
-ipcMain.handle('imports:list', async (_e, id) => {
-  const list = await importManifest();
-  return Promise.all(list.map(async a => {
-    let installed = false, outdated = false;
-    for (const d of [importsDirOf(id), ...oldImportDirsOf(id)]) {
-      try {
-        const [mine, bundled] = await Promise.all([fsp.readFile(path.join(d, a.file), 'utf8'), fsp.readFile(path.join(importsDir, a.file), 'utf8')]);
-        installed = true;
-        outdated = d !== importsDirOf(id) || mine !== bundled;
-        break;
-      } catch { /* not there */ }
-    }
-    return { ...a, installed, outdated };
-  }));
-});
+ipcMain.handle('imports:list', (_e, id) => bundles.list(gameDirOf(id)));
 ipcMain.handle('imports:install', async (_e, id, importId) => {
-  const a = (await importManifest()).find(x => x.id === importId);
-  if (!a) throw new Error('Unknown import');
-  const dir = importsDirOf(id);
-  await fsp.mkdir(dir, { recursive: true });
-  await fsp.copyFile(path.join(importsDir, a.file), path.join(dir, a.file));
-  for (const d of oldImportDirsOf(id)) {
-    const old = path.join(d, a.file);
-    if (fs.existsSync(old)) await shell.trashItem(old);
-  }
+  checkBackup(id);
+  await bundles.install(gameDirOf(id), importId);
   return true;
 });
 ipcMain.handle('imports:remove', async (_e, id, importId) => {
-  const a = (await importManifest()).find(x => x.id === importId);
-  if (!a) throw new Error('Unknown import');
-  for (const d of [importsDirOf(id), ...oldImportDirsOf(id)]) {
-    const f = path.join(d, a.file);
-    if (fs.existsSync(f)) await shell.trashItem(f);
-  }
+  checkBackup(id);
+  await bundles.remove(gameDirOf(id), importId, file => shell.trashItem(file));
   return true;
 });
 
@@ -455,6 +641,7 @@ ipcMain.handle('addons:list', async (_e, id) => {
   return ADDONS.map(a => ({ ...a, enabled: st[a.id] === true }));
 });
 ipcMain.handle('addons:set', async (_e, id, addonId, enabled) => {
+  checkBackup(id);
   if (!ADDONS.some(a => a.id === addonId)) throw new Error('Unknown addon');
   const st = await addonState(id);
   st[addonId] = Boolean(enabled);
@@ -464,12 +651,12 @@ ipcMain.handle('addons:set', async (_e, id, addonId, enabled) => {
 });
 
 // ---------------------------------------------------------------- docs
-ipcMain.handle('docs:get', async () => fsp.readFile(path.join(docsDir, 'LUA-API.md'), 'utf8'));
+ipcMain.handle('docs:get', async () => (await documentation(docsDir)).text);
 ipcMain.handle('docs:api', async () => JSON.parse(await fsp.readFile(path.join(docsDir, 'api.json'), 'utf8')));
 ipcMain.handle('docs:completions', async () => {
   try { return await fsp.readFile(path.join(docsDir, 'completions.txt'), 'utf8'); } catch { return ''; }
 });
-ipcMain.handle('docs:open', () => shell.showItemInFolder(path.join(docsDir, 'LUA-API.md')));
+ipcMain.handle('docs:open', async () => shell.showItemInFolder((await documentation(docsDir)).file));
 ipcMain.handle('clipboard:write', (_e, text) => { clipboard.writeText(String(text)); return true; });
 
 // ---------------------------------------------------------------- bridge to the running game
@@ -480,7 +667,11 @@ ipcMain.handle('bridge:scripts', (_e, id, pid) => bridge.scripts(gameDirOf(id), 
 ipcMain.handle('bridge:logs', (_e, id, since, pid) => bridge.logs(gameDirOf(id), since, pid));
 ipcMain.handle('bridge:eval', (_e, id, code, pid) => bridge.evalCode(gameDirOf(id), code, pid));
 ipcMain.handle('bridge:run', (_e, id, name, pid) => bridge.run(gameDirOf(id), safeScriptName(name), pid));
-ipcMain.handle('bridge:reset', (_e, id, pid) => bridge.reset(gameDirOf(id), pid));
+ipcMain.handle('bridge:profileRun', (_e, id, name, pid) => bridge.profileRun(gameDirOf(id), safeScriptName(name), pid));
+ipcMain.handle('bridge:profileRead', (_e, id, name, pid, execution) =>
+  bridge.profileRead(gameDirOf(id), safeScriptName(name), pid, execution));
+ipcMain.handle('bridge:reset', (_e, id, pid, name) =>
+  bridge.reset(gameDirOf(id), pid, name == null || name === 'console' ? name : safeScriptName(name)));
 ipcMain.handle('bridge:debugBreakpoints', (_e, id, name, lines, pid) => bridge.debugBreakpoints(gameDirOf(id), safeScriptName(name), lines, pid));
 ipcMain.handle('bridge:debugState', (_e, id, pid) => bridge.debugState(gameDirOf(id), pid));
 ipcMain.handle('bridge:debugCommand', (_e, id, command, pid) => bridge.debugCommand(gameDirOf(id), command, pid));
@@ -489,13 +680,21 @@ ipcMain.handle('bridge:debugCommand', (_e, id, command, pid) => bridge.debugComm
 async function writeGameTheme(id) {
   const file = path.join(gameDirOf(id), 'config', 'luancher-client.json');
   let cfg = {};
-  try { cfg = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { /* new file */ }
+  try {
+    cfg = JSON.parse(await fsp.readFile(file, 'utf8'));
+    if (!cfg || Array.isArray(cfg) || typeof cfg !== 'object') throw Error();
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      send('log', { level: 'WARN', text: '[Luancher] Cannot read luancher-client.json. Check the file. The game theme was left unchanged.' });
+      return;
+    }
+  }
   const accent = config.theme || '#3ddc84';
   if (cfg.accent === accent) return;
   cfg.accent = accent;
   try {
     await fsp.mkdir(path.dirname(file), { recursive: true });
-    await fsp.writeFile(file, JSON.stringify(cfg, null, 2), 'utf8');
+    await scriptFiles.write(file, JSON.stringify(cfg, null, 2));
   } catch (err) { send('log', { level: 'WARN', text: `[Luancher] Could not save the game theme: ${err.message}` }); }
 }
 
@@ -509,7 +708,7 @@ function cleanLook(v) {
     tone: pick(v.tone, ['midnight', 'graphite', 'navy', 'oled', 'tinted', 'forest', 'wine']),
     pattern: pick(v.pattern, ['grid', 'blueprint', 'dots', 'diagonal', 'hex', 'none']),
     patternStrength: num(v.patternStrength, 0, 100), patternSize: num(v.patternSize, 16, 64),
-    radius: num(v.radius, 0, 20), scale: num(v.scale, 80, 130),
+    radius: num(v.radius, 0, 20), scale: num(v.scale, 80, 200),
     glow: typeof v.glow === 'boolean' ? v.glow : undefined, motion: typeof v.motion === 'boolean' ? v.motion : undefined,
     gridCards: typeof v.gridCards === 'boolean' ? v.gridCards : undefined,
   };
@@ -534,7 +733,9 @@ function pushThemeToGames() {
 ipcMain.handle('game:play', (_e, id, accId) => play(id, accId));
 
 async function play(id, accId) {
-  if (busy) throw new Error('An installation is in progress');
+  if (store.readOnly) throw new Error(store.warning);
+  checkBackup(id);
+  if (busy || changingMods.has(id) || updating) throw new Error('An installation is in progress');
   const acc = accId ? config.accounts.find(a => a.id === accId) : activeAccount();
   if (!acc) throw new Error('Add an account first');
   for (const g of games.values()) {
@@ -544,13 +745,18 @@ async function play(id, accId) {
   busy = true;
   send('status', { state: 'installing', instanceId: id });
   try {
+    let lastProgress = 0;
     const plan = await installer.prepare(instance, {
       bundledModsDir,
-      report: (stage, label, done, total) => send('progress', { stage, label, done, total }),
+      report: (stage, label, done, total) => {
+        if (done && done !== total && Date.now() - lastProgress < 100) return;
+        lastProgress = Date.now();
+        send('progress', { stage, label, done, total });
+      },
     });
     store.save(config); // persists the resolved Fabric loader version
     if (installer.luaSupported(instance)) {
-      await seedScripts(id);
+      scriptWarning(id, await seedScripts(id));
       await writeGameTheme(id);
     }
     const loaderText = instance.loader === 'fabric' ? `, Fabric ${instance.loaderVersion}` : '';
@@ -560,30 +766,36 @@ async function play(id, accId) {
     }
     let account = { name: acc.name };
     if (acc.type === 'msa') {
-      const r = await auth.ensureToken(acc);
+      const r = await auth.ensureToken(acc, refresh => {
+        acc.refresh = refresh;
+        store.save(config);
+      });
       Object.assign(acc, r.account);
       store.save(config);
       account = { type: 'msa', name: r.account.name, uuid: r.account.uuid, xuid: r.account.xuid, accessToken: r.token };
     }
+    if (!config.accounts.includes(acc)) throw new Error('Unknown account');
     const runId = nextRun++;
     const logName = runningOn(id) ? `${instance.id}-${acc.name}` : instance.id;
     const child = launcher.start(plan, instance, account, {
       logName,
-      onLine: line => send('log', games.size > 1 ? { ...line, text: `[${acc.name}] ${line.text}` } : line),
+      onLine: line => send('log', { ...line, instanceId: id, text: games.size > 1 ? `[${acc.name}] ${line.text}` : line.text }),
       onExit: (code, logFile) => {
         games.delete(runId);
         send('log', { level: code === 0 ? 'INFO' : 'ERROR', text: `[Luancher] Game of ${acc.name} closed (code ${code}). Log: ${logFile}` });
         send('status', { state: games.size ? 'running' : 'idle', code });
-        if (win && !win.isVisible()) win.show();
+        if (win && !win.isDestroyed() && !win.isVisible()) win.show();
       },
     });
+    await require('events').once(child, 'spawn').catch(() => { throw new Error('Java could not start. Check Custom Java and JVM arguments.'); });
     games.set(runId, { child, instanceId: id, accountId: acc.id, name: acc.name, pid: child.pid });
     send('status', { state: 'running', instanceId: id });
     if (config.closeOnLaunch) setTimeout(() => games.has(runId) && win && win.hide(), 4000);
     return runId;
   } catch (err) {
-    send('status', { state: 'error', message: err.message });
-    throw err;
+    const failure = explain(err);
+    send('status', { state: 'error', instanceId: id, message: failure.message });
+    throw failure;
   } finally {
     busy = false;
   }
@@ -633,5 +845,12 @@ function startLink() {
 }
 
 app.whenReady().then(() => { createWindow(); startLink(); });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', async () => {
+  const job = backupJob;
+  if (job) {
+    job.controller.abort();
+    await job.pending?.catch(() => {});
+  }
+  app.quit();
+});
 app.on('will-quit', () => link.stop());

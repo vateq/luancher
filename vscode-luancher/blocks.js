@@ -23,12 +23,20 @@ class BlocksEditorProvider {
   constructor(context, api) {
     this.context = context;
     this.api = api;           // { runFile(uri), resetGame() }
-    this.root = vscode.Uri.file(path.join(context.extensionPath, 'blocks'));
+    const packed = available(context);
+    const ui = path.join(context.extensionPath, '..', 'launcher-app', 'ui');
+    this.root = vscode.Uri.file(packed ? path.join(context.extensionPath, 'blocks') : ui);
+    this.devEditor = packed ? null : vscode.Uri.file(path.join(context.extensionPath, 'webview'));
   }
 
   html(webview, fileName) {
     const n = nonce();
-    const src = f => webview.asWebviewUri(vscode.Uri.joinPath(this.root, ...f.split('/'))).toString();
+    const src = file => {
+      const root = this.devEditor && file === 'editor.js' ? this.devEditor : this.root;
+      if (this.devEditor && file.startsWith('blockly/')) file = 'vendor/' + file;
+      if (this.devEditor && file === 'luaparse.js') file = 'vendor/luaparse/luaparse.js';
+      return webview.asWebviewUri(vscode.Uri.joinPath(root, ...file.split('/'))).toString();
+    };
     const media = src('blockly/media') + '/';
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -51,8 +59,8 @@ class BlocksEditorProvider {
 </style></head>
 <body>
 <div id="bar">
-  <button class="primary" id="run" title="Save and run in the game (F5)">&#9654; Run</button>
-  <button id="reset" title="End all running code and undo its game changes">Reset</button>
+  <button class="primary" id="run" title="Save and run in the game (F5)">&#9654; Execute</button>
+  <button id="reset" title="Stop this script and undo its game changes">Clear</button>
   <button id="tidy" title="Put the blocks in a tidy column">Tidy up</button>
   <button id="showLua" title="The Lua the blocks make">Show Lua</button>
   <button id="text" title="Open the file as text">Open as text</button>
@@ -69,7 +77,11 @@ ${SCRIPTS.map(f => `<script nonce="${n}" src="${src(f)}"></script>`).join('\n')}
 
   async resolveCustomTextEditor(document, panel) {
     const name = path.basename(document.fileName);
-    panel.webview.options = { enableScripts: true, localResourceRoots: [this.root] };
+    if (this.devEditor && !fs.existsSync(path.join(this.root.fsPath, 'scratch.js'))) {
+      panel.webview.html = '<p>Missing block editor files. Reinstall the Luancher VSIX or use Open as text.</p>';
+      return;
+    }
+    panel.webview.options = { enableScripts: true, localResourceRoots: [this.root, this.devEditor].filter(Boolean) };
     panel.webview.html = this.html(panel.webview, name);
     let lastSent = null;      // the text the webview made last (so its own edits are not sent back)
     let ready = false;
@@ -87,7 +99,11 @@ ${SCRIPTS.map(f => `<script nonce="${n}" src="${src(f)}"></script>`).join('\n')}
     });
     panel.onDidDispose(() => changeSub.dispose());
 
-    panel.webview.onDidReceiveMessage(async msg => {
+    // Webview events can arrive while a workspace edit is still in flight.
+    // Execute must wait for all preceding edits and never run stale source.
+    let pending = Promise.resolve();
+    let unapplied = false;
+    async function receive(msg) {
       switch (msg.type) {
         case 'ready':
           ready = true;
@@ -95,19 +111,25 @@ ${SCRIPTS.map(f => `<script nonce="${n}" src="${src(f)}"></script>`).join('\n')}
           sendText();
           break;
         case 'edit': {
+          unapplied = false;
           if (norm(msg.text) === norm(document.getText())) return;
+          unapplied = true;
           lastSent = norm(msg.text);
           const edit = new vscode.WorkspaceEdit();
           edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), msg.text);
-          await vscode.workspace.applyEdit(edit);
+          if (!(await vscode.workspace.applyEdit(edit))) {
+            lastSent = null;
+            vscode.window.showErrorMessage('Could not update the script. Check whether the file is read-only and retry before executing.');
+          } else unapplied = false;
           break;
         }
         case 'run':
-          await document.save();
-          this.api.runFile(document.uri);
+          if (unapplied) return vscode.window.showWarningMessage('Execution cancelled. Fix the file permissions and edit the blocks again to sync the Lua source.');
+          // Execute already saves dirty documents. A second save could also trigger Run on Save.
+          await this.api.runFile(document.uri);
           break;
         case 'reset':
-          this.api.resetGame();
+          await this.api.resetGame(document.uri);
           break;
         case 'text':
           vscode.commands.executeCommand('vscode.openWith', document.uri, 'default');
@@ -116,6 +138,13 @@ ${SCRIPTS.map(f => `<script nonce="${n}" src="${src(f)}"></script>`).join('\n')}
           vscode.window.showErrorMessage('Luancher blocks: ' + msg.text);
           break;
       }
+    }
+    panel.webview.onDidReceiveMessage(msg => {
+      pending = pending.then(() => receive.call(this, msg)).catch(error => {
+        lastSent = null;
+        vscode.window.showErrorMessage('Luancher blocks: ' + error.message);
+      });
+      return pending;
     });
   }
 }
@@ -129,12 +158,14 @@ function register(context, api) {
     }),
     vscode.commands.registerCommand('luancher.openBlocks', uri => {
       uri = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri;
-      if (uri) vscode.commands.executeCommand('vscode.openWith', uri, 'luancher.blocks');
+      if (!uri) return vscode.window.showInformationMessage('Open a block script first or create one with Luancher: New script.');
+      return vscode.commands.executeCommand('vscode.openWith', uri, 'luancher.blocks');
     }),
     vscode.commands.registerCommand('luancher.openAsText', uri => {
       const tab = vscode.window.tabGroups && vscode.window.tabGroups.activeTabGroup.activeTab;
       uri = uri instanceof vscode.Uri ? uri : tab && tab.input && tab.input.uri;
-      if (uri) vscode.commands.executeCommand('vscode.openWith', uri, 'default');
+      if (!uri) return vscode.window.showInformationMessage('Open a block script to view its Lua source.');
+      return vscode.commands.executeCommand('vscode.openWith', uri, 'default');
     }),
   );
   return provider;

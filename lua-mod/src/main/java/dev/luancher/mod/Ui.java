@@ -14,8 +14,12 @@ final class Ui {
     static final int TEXT = 0xFFE8EBF2;
     static final int MUTED = 0xFF8B93A7;
     /** The theme colour: the launcher's theme (config/luancher-client.json "accent"), green by default. */
-    static int ACCENT = accentFromConfig();
+    static int ACCENT = 0xFF3DDC84;
     static int ACCENT_DARK = darker(ACCENT);
+
+    static void loadTheme() {
+        setAccent(accentFromConfig(), false);
+    }
 
     private static int accentFromConfig() {
         try {
@@ -68,8 +72,8 @@ final class Ui {
     static void sharp(GuiGraphicsExtractor g, Font font, String s, int x, int y, int color, boolean shadow) {
         if (SmoothFont.enabled() && SmoothFont.draw(g, SmoothFont.SANS, s, x, y, color, shadow)) return;
         boolean pushed = pushSnap(g, x, y);
-        g.text(font, s, x, y, color, shadow);
-        if (pushed) g.pose().popMatrix();
+        try { g.text(font, s, x, y, color, shadow); }
+        finally { if (pushed) g.pose().popMatrix(); }
     }
 
     /** Monospace text for the code editor. */
@@ -93,34 +97,7 @@ final class Ui {
 
     /** Word wrap to lines no wider than maxW (long words are broken). § codes take no space. */
     static java.util.List<String> wrap(Font font, String s, int maxW) {
-        java.util.List<String> out = new java.util.ArrayList<>();
-        for (String para : s.split("\n", -1)) {
-            if (widthF(font, para) <= maxW) { out.add(para); continue; }
-            StringBuilder line = new StringBuilder();
-            int i = 0;
-            while (i < para.length()) {
-                int j = i;
-                while (j < para.length() && para.charAt(j) != ' ') j++;
-                String word = para.substring(i, j);
-                String candidate = line.length() == 0 ? word : line + " " + word;
-                if (widthF(font, candidate) <= maxW) {
-                    line.setLength(0);
-                    line.append(candidate);
-                } else {
-                    if (line.length() > 0) { out.add(line.toString()); line.setLength(0); }
-                    while (widthF(font, word) > maxW && word.length() > 1) {
-                        int k = word.length() - 1;
-                        while (k > 1 && widthF(font, word.substring(0, k)) > maxW) k--;
-                        out.add(word.substring(0, k));
-                        word = word.substring(k);
-                    }
-                    line.append(word);
-                }
-                i = j + 1;
-            }
-            out.add(line.toString());
-        }
-        return out;
+        return TextLayout.wrap(s, maxW, part -> widthF(font, part));
     }
 
     private static boolean pushSnap(GuiGraphicsExtractor g, int x, int y) {
@@ -135,15 +112,7 @@ final class Ui {
     }
 
     static String fit(Font font, String s, int width) {
-        if (widthF(font, s) <= width) return s;
-        String dots = "…";
-        float w = width - widthF(font, dots);
-        StringBuilder out = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            if (widthF(font, out.toString() + s.charAt(i)) > w) break;
-            out.append(s.charAt(i));
-        }
-        return out + dots;
+        return TextLayout.fit(s, width, part -> widthF(font, part));
     }
 
     /** Flat button. Returns nothing; hit-testing is done by the caller with {@link #inside}. */

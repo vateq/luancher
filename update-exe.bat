@@ -21,7 +21,10 @@ echo [1/3] Building the mod...
 cd /d "%ROOT%\lua-mod"
 call "%ROOT%\tools\gradle-9.9.0\bin\gradle.bat" build -q
 if errorlevel 1 goto buildfailed
-copy /y "build\libs\luancher-lua-0.2.0.jar" "%ROOT%\launcher-app\resources\mods\" >nul
+set "MODVER="
+for /f "tokens=2 delims==" %%v in ('findstr /b "mod_version=" gradle.properties') do set "MODVER=%%v"
+if not defined MODVER goto buildfailed
+copy /y "build\libs\luancher-lua-%MODVER%.jar" "%ROOT%\launcher-app\resources\mods\" >nul
 if errorlevel 1 goto buildfailed
 
 echo [2/3] Building the launcher (takes a minute)...

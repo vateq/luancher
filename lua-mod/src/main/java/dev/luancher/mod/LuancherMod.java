@@ -14,51 +14,70 @@ import net.minecraft.resources.Identifier;
 
 /** Entry point: key bindings, the client tick loop and the HUD overlay. */
 public final class LuancherMod implements ClientModInitializer {
-    private static final KeyMapping.Category CATEGORY = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("luancher", "scripts"));
-
     static KeyMapping openConsole;
     static KeyMapping openPanel;
     static KeyMapping stopAll;
 
     @Override
     public void onInitializeClient() {
-        openConsole = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.luancher.console", InputConstants.KEY_F9, CATEGORY));
-        openPanel = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.luancher.panel", InputConstants.KEY_RSHIFT, CATEGORY));
-        stopAll = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.luancher.stop_all", InputConstants.KEY_END, CATEGORY));
+        ClientFeature.KEYS.run(LuancherMod::registerKeys);
+        ClientFeature.THEME.run(Ui::loadTheme);
+        ClientFeature.SCRIPT_TICK.run(ScriptManager::init);
+        ClientFeature.COMMANDS.run(ExtraApi::init);
+        ClientFeature.ACTIONS.run(ActionApi::init);
+        ClientFeature.BRIDGE.run(Bridge::start);
+        ClientFeature.MENUS.run(Overlay::init);
 
-        ScriptManager.init();
-        ExtraApi.init();
-        ActionApi.init();
-        Bridge.start();
-        Overlay.init();
+        try { ClientTickEvents.START_CLIENT_TICK.register(mc -> ClientFeature.PACKET_TICK.run(PacketHooks::beforeTick)); }
+        catch (Throwable failure) { ClientFeature.PACKET_TICK.fail(failure); }
+        try { ClientTickEvents.END_CLIENT_TICK.register(LuancherMod::endTick); }
+        catch (Throwable failure) { ClientFeature.SCRIPT_TICK.fail(failure); }
+        ClientFeature.CHAT.run(LuancherMod::registerMessages);
+        ClientFeature.HUD.run(() -> HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("luancher", "overlay"),
+            (g, tracker) -> ClientFeature.HUD.accept(g, LuancherMod::drawHud)));
+    }
 
-        ClientTickEvents.START_CLIENT_TICK.register(mc -> PacketHooks.beforeTick());
-        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
-            SilentLook.tick(mc);
-            Events.tick(mc);
-            while (openConsole.consumeClick()) mc.gui.setScreen(new ConsoleScreen(mc.gui.screen()));
-            while (openPanel.consumeClick()) ScriptsScreen.open();
-            while (stopAll.consumeClick()) ScriptManager.reset();
-            ScriptManager.tick(mc);
-            ServicesApi.tick(mc);
-            Swarm.tick();
-            SelfTest.tick(mc);
-        });
+    private static void registerKeys() {
+        var category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("luancher", "scripts"));
+        openConsole = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.luancher.console", InputConstants.KEY_F9, category));
+        openPanel = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.luancher.panel", InputConstants.KEY_RSHIFT, category));
+        stopAll = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.luancher.stop_all", InputConstants.KEY_END, category));
+    }
 
+    private static void registerMessages() {
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-            if (!overlay) ScriptManager.broadcast("chat", message.getString(), "system", ChatMessages.describe(message, "system", 0));
+            if (!overlay) ClientFeature.CHAT.run(() ->
+                ScriptManager.broadcast("chat", message.getString(), "system", ChatMessages.describe(message, "system", 0)));
         });
         ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) ->
-            ScriptManager.broadcast("chat", message.getString(), sender == null ? "" : sender.name(), ChatMessages.describe(message, "player", 0)));
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) -> ScriptManager.broadcast("join"));
+            ClientFeature.CHAT.run(() -> ScriptManager.broadcast("chat", message.getString(),
+                sender == null ? "" : sender.name(), ChatMessages.describe(message, "player", 0))));
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) ->
+            ClientFeature.CONNECTION.run(() -> ScriptManager.broadcast("join")));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
-            Controls.releaseAll();
-            ServicesApi.onLeave();
-            ChatMessages.onLeave();
-            ScriptManager.broadcast("leave");
+            ClientFeature.CONNECTION.cleanup(Controls::releaseAll);
+            ClientFeature.CONNECTION.cleanup(ServicesApi::onLeave);
+            ClientFeature.CHAT.cleanup(ChatMessages::onLeave);
+            ClientFeature.CONNECTION.cleanup(() -> ScriptManager.broadcast("leave"));
         });
+    }
 
-        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("luancher", "overlay"), (g, tracker) -> drawHud(g));
+    static void endTick(Minecraft mc) {
+        ClientFeature.SILENT_LOOK.accept(mc, SilentLook::tick);
+        ClientFeature.EVENTS.accept(mc, Events::tick);
+        if (openConsole != null) ClientFeature.CONSOLE.accept(mc, client -> {
+            while (openConsole.consumeClick()) client.gui.setScreen(new ConsoleScreen(client.gui.screen()));
+        });
+        if (openPanel != null) ClientFeature.PANEL.run(() -> {
+            while (openPanel.consumeClick()) ScriptsScreen.open();
+        });
+        if (stopAll != null) ClientFeature.CLEAR.cleanup(() -> {
+            while (stopAll.consumeClick()) ScriptManager.reset();
+        });
+        ClientFeature.SCRIPT_TICK.accept(mc, ScriptManager::tick);
+        ClientFeature.SERVICES.accept(mc, ServicesApi::tick);
+        ClientFeature.SWARM.run(Swarm::tick);
+        ClientFeature.SELF_TEST.accept(mc, SelfTest::tick);
     }
 
     /** The watermark in the top left corner: the Luancher logo (in the theme colour), the name and the mLua version. */
@@ -71,14 +90,19 @@ public final class LuancherMod implements ClientModInitializer {
         Ui.text(g, font, LuancherApi.MLUA_VERSION, x + size + 8 + w, y + 2, (Ui.ACCENT & 0xFFFFFF) | 0x99000000, true);
     }
 
+    private static void logo(GuiGraphicsExtractor g) {
+        var mc = Minecraft.getInstance();
+        if (!mc.getDebugOverlay().showDebugScreen()) drawLogo(g, mc.font);
+    }
+
     private static void drawHud(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
         var font = mc.font;
         for (LuaScript s : ScriptManager.executions()) {
             for (LuaScript.HudText t : s.hud.values()) Ui.text(g, font, t.text(), t.x(), t.y(), 0xFF000000 | t.color(), true);
         }
-        if (ClientConfig.get().showLogo && !mc.getDebugOverlay().showDebugScreen()) drawLogo(g, font);
-        DebugHud.draw(g);
+        if (ClientConfig.get().showLogo) ClientFeature.LOGO.accept(g, LuancherMod::logo);
+        ClientFeature.DEBUG_HUD.accept(g, DebugHud::draw);
         if (Overlay.hudDrawsUi()) UiApi.draw(g);
         long running = ScriptManager.runningCount();
         if (running > 0 && ClientConfig.get().showIndicator) {

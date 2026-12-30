@@ -38,24 +38,103 @@ public final class Hitboxes {
     static final Map<Integer, Integer> VISIBLE = new ConcurrentHashMap<>();
     static final Map<Integer, Style> STYLES = new ConcurrentHashMap<>();
 
-    static void set(int id, double x, double y, double z) {
-        if (Double.isNaN(x)) { if (SIZES.remove(id) != null) refresh(id); return; }   // ResetSize
-        SIZES.put(id, new Size(clamp(x), clamp(y), clamp(z)));
-        refresh(id);
+    // Each property has a separate writer. A failed color change cannot undo someone else's size.
+    private static final Map<Integer, Changes> changes = new java.util.HashMap<>();
+    private static final class Changes {
+        final LocalLayers<Size> sizes = new LocalLayers<>();
+        final LocalLayers<Offset> offsets = new LocalLayers<>();
+        final LocalLayers<Integer> visible = new LocalLayers<>(), color = new LocalLayers<>();
+        final LocalLayers<Double> transparency = new LocalLayers<>(), rotation = new LocalLayers<>();
+        final LocalLayers<Float> width = new LocalLayers<>();
+
+        void publish(int id) {
+            Size oldSize = SIZES.get(id);
+            Offset oldOffset = OFFSETS.get(id);
+            put(SIZES, id, sizes.get(null));
+            put(OFFSETS, id, offsets.get(null));
+            put(VISIBLE, id, visible.get(null));
+            if (color.get(null) == null && rotation.get(null) == null && transparency.get(null) == null && width.get(null) == null)
+                STYLES.remove(id);
+            else {
+                Style style = new Style();
+                if (color.get(null) != null) style.color = color.get(null);
+                if (transparency.get(null) != null) style.transparency = transparency.get(null);
+                if (rotation.get(null) != null) style.rotation = rotation.get(null);
+                if (width.get(null) != null) style.width = width.get(null);
+                STYLES.put(id, style);
+            }
+            if (!java.util.Objects.equals(oldSize, SIZES.get(id)) || !java.util.Objects.equals(oldOffset, OFFSETS.get(id)))
+                refresh(id);
+        }
+
+        boolean end(int id, LuaScript owner, boolean success) {
+            boolean changed = false, keep = false;
+            for (var field : java.util.List.of(sizes, offsets, visible, color, transparency, rotation, width)) {
+                changed |= field.end(owner, success);
+                keep |= field.hasPending() || field.get(null) != null;
+            }
+            if (changed) publish(id);
+            return !keep;
+        }
     }
 
-    static void offset(int id, double x, double y, double z) {
-        if (x == 0 && y == 0 && z == 0) OFFSETS.remove(id); else OFFSETS.put(id, new Offset(x, y, z));
-        refresh(id);
+    private static <T> void put(Map<Integer, T> map, int id, T value) {
+        if (value == null) map.remove(id); else map.put(id, value);
     }
 
-    static Style style(int id) { return STYLES.computeIfAbsent(id, k -> new Style()); }
+    static void end(LuaScript owner, boolean success) {
+        changes.entrySet().removeIf(entry -> entry.getValue().end(entry.getKey(), owner, success));
+    }
+
+    private static Changes edit(int id) { return changes.computeIfAbsent(id, key -> new Changes()); }
+
+    static void set(LuaScript owner, int id, double x, double y, double z) {
+        var c = edit(id);
+        c.sizes.put(owner, Double.isNaN(x) ? null : new Size(clamp(x), clamp(y), clamp(z)));
+        c.publish(id);
+    }
+
+    static void offset(LuaScript owner, int id, double x, double y, double z) {
+        var c = edit(id);
+        c.offsets.put(owner, x == 0 && y == 0 && z == 0 ? null : new Offset(x, y, z));
+        c.publish(id);
+    }
+
+    static void show(LuaScript owner, int id, int color) {
+        var c = edit(id);
+        c.visible.put(owner, color < 0 ? null : color);
+        c.publish(id);
+    }
+
+    static void style(LuaScript owner, int id, String key, double value) {
+        var c = edit(id);
+        switch (key) {
+            case "color" -> {
+                c.color.put(owner, (int) value);
+                if (VISIBLE.containsKey(id)) c.visible.put(owner, (int) value);
+            }
+            case "transparency" -> c.transparency.put(owner, Math.max(0, Math.min(1, value)));
+            case "rotation" -> c.rotation.put(owner, value);
+            case "width" -> c.width.put(owner, (float) Math.max(0.5, Math.min(10, value)));
+            default -> throw new IllegalArgumentException("Hitbox: unknown style " + key);
+        }
+        c.publish(id);
+    }
+
+    static void reset(LuaScript owner, int id) {
+        var c = changes.get(id);
+        if (c == null) return;
+        for (var field : java.util.List.of(c.sizes, c.offsets, c.visible, c.color, c.transparency, c.rotation, c.width))
+            if (!field.empty()) field.put(owner, null);
+        c.publish(id);
+    }
 
     static boolean modified(int id) { return SIZES.containsKey(id) || OFFSETS.containsKey(id); }
 
     private static double clamp(double v) { return Math.max(0.05, Math.min(64, v)); }
 
     static void reset(int id) {
+        changes.remove(id);
         boolean changed = SIZES.remove(id) != null;
         changed |= OFFSETS.remove(id) != null;
         if (changed) refresh(id);
@@ -64,6 +143,7 @@ public final class Hitboxes {
     }
 
     static void resetAll() {
+        changes.clear();
         var ids = new ArrayList<>(SIZES.keySet());
         ids.addAll(OFFSETS.keySet());
         SIZES.clear();

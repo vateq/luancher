@@ -1,0 +1,506 @@
+[
+  {
+    "id": "position",
+    "prompt": "Print my current position as one Vector3 using PlayerService.",
+    "requiredCalls": [
+      "Services.PlayerService.GetPosition",
+      "print"
+    ],
+    "exampleKey": "PlayerService.GetPosition"
+  },
+  {
+    "id": "underfoot",
+    "prompt": "Read my integer block coordinates and print the name of the block directly below me.",
+    "requiredCalls": [
+      "Services.PlayerService.GetBlockPosition",
+      "Services.Blocks.GetBlock",
+      "print"
+    ],
+    "requiredMembers": [
+      "Block.Name"
+    ],
+    "exampleKey": "PlayerService.GetBlockPosition"
+  },
+  {
+    "id": "refresh",
+    "prompt": "Find the block under my crosshair. If present, wait a second, refresh that block and print its name.",
+    "requiredCalls": [
+      "Services.Blocks.GetTargetBlock",
+      "wait",
+      "Block:Refresh",
+      "print"
+    ],
+    "requiredMembers": [
+      "Block.Name"
+    ],
+    "exampleKey": "Block:Refresh"
+  },
+  {
+    "id": "distance",
+    "prompt": "Create the points (1,2,3) and (4,6,3). Print their distance using the vector distance method.",
+    "requiredCalls": [
+      "Vector3.new",
+      "Vector3:DistanceTo",
+      "print"
+    ],
+    "exampleKey": "Vector3.new"
+  },
+  {
+    "id": "welcome",
+    "prompt": "Write scripts/autorun/welcome.mlua. Print my name immediately if a world is open or once when the first world loads.",
+    "requiredCalls": [
+      "Services.RunService.IsInGame",
+      "Services.RunService.WorldJoined:Once",
+      "Services.PlayerService.GetName",
+      "print"
+    ],
+    "exampleKey": "RunService.WorldJoined"
+  },
+  {
+    "id": "custom-event",
+    "prompt": "Use EventService to listen for a custom LowHealth event, create and fire it with value 4, then disconnect.",
+    "requiredCalls": [
+      "Services.EventService.Connect",
+      "Services.EventService.CreateEvent",
+      "Services.EventService.FireEvent",
+      "Connection:Disconnect"
+    ],
+    "exampleKey": "EventService.FireEvent"
+  },
+  {
+    "id": "reset-signal",
+    "prompt": "Create a private signal, connect one listener, remove all listeners and fire it again with a new one-shot listener.",
+    "requiredCalls": [
+      "Signal.new",
+      "Signal:Connect",
+      "Signal:DisconnectAll",
+      "Signal:Once",
+      "Signal:Fire"
+    ],
+    "exampleKey": "Signal:DisconnectAll"
+  },
+  {
+    "id": "counter",
+    "prompt": "Make a local text button that counts clicks through Activated. Free the cursor to let me use it.",
+    "requiredCalls": [
+      "Services.InstanceService.Create",
+      "Inst.Activated:Connect",
+      "Services.CursorService.Unlock"
+    ],
+    "requiredControls": [
+      "LocalGui",
+      "TextButton"
+    ],
+    "exampleKey": "Inst.Activated"
+  },
+  {
+    "id": "toggle-menu",
+    "prompt": "Build a LocalGui with a switch that reveals a second switch. The second prints my position. Free the cursor.",
+    "requiredCalls": [
+      "Services.InstanceService.Create",
+      "Inst.Toggled:Connect",
+      "Services.PlayerService.GetPosition",
+      "Services.CursorService.Unlock"
+    ],
+    "requiredControls": [
+      "LocalGui",
+      "Toggle"
+    ],
+    "exampleKey": "Recipe.ToggleMenu"
+  },
+  {
+    "id": "settings",
+    "prompt": "Remember a Toggle value across runs using the docs-menu config. Save when the toggle changes.",
+    "requiredCalls": [
+      "Services.InstanceService.Create",
+      "Services.FileService.LoadConfig",
+      "Inst.Toggled:Connect",
+      "Services.FileService.SaveConfig"
+    ],
+    "requiredControls": [
+      "Toggle"
+    ],
+    "exampleKey": "Recipe.Settings"
+  },
+  {
+    "id": "hud",
+    "prompt": "Update a local coordinate label on Heartbeat using whole block coordinates and handle the main menu.",
+    "requiredCalls": [
+      "Services.InstanceService.Create",
+      "Services.RunService.Heartbeat:Connect",
+      "Services.RunService.IsInGame",
+      "Services.PlayerService.GetBlockPosition"
+    ],
+    "requiredControls": [
+      "LocalGui",
+      "TextLabel"
+    ],
+    "exampleKey": "Recipe.Hud"
+  },
+  {
+    "id": "slot",
+    "prompt": "Observe changes to player slot 1 with OnSlotChanged and print the old and new stack or empty.",
+    "requiredCalls": [
+      "Services.InventoryService.OnSlotChanged:Connect",
+      "print"
+    ],
+    "exampleKey": "InventoryService.OnSlotChanged"
+  },
+  {
+    "id": "chat",
+    "prompt": "Locally count incoming messages containing hello without sending a reply.",
+    "requiredCalls": [
+      "Services.ChatService.MessageReceived:Connect",
+      "print"
+    ],
+    "forbiddenCalls": [
+      "Services.ChatService.Send"
+    ],
+    "exampleKey": "Recipe.Chat"
+  },
+  {
+    "id": "respawn",
+    "prompt": "Print the previous and current dimension when a server respawn is applied.",
+    "requiredCalls": [
+      "Services.ServerService.Respawned:Connect",
+      "print"
+    ],
+    "exampleKey": "ServerService.Respawned"
+  },
+  {
+    "id": "cancel-hit",
+    "prompt": "Stop the packets of my hits for ten seconds, then let them through again.",
+    "requiredCalls": [
+      "hookfunction",
+      "Packet:Cancel",
+      "wait",
+      "PacketHook:Unhook"
+    ],
+    "forbiddenCalls": [
+      "Services.PacketService.Send",
+      "Services.PacketService.Resend"
+    ],
+    "exampleKey": "Packet:Cancel"
+  },
+  {
+    "id": "delay-hit",
+    "prompt": "Send every hit half a second late.",
+    "requiredCalls": [
+      "hookfunction",
+      "Packet:Delay"
+    ],
+    "forbiddenCalls": [
+      "Services.PacketService.Send",
+      "Services.PacketService.Resend",
+      "Packet:Cancel"
+    ],
+    "exampleKey": "Guide.delay"
+  },
+  {
+    "id": "time-fields",
+    "prompt": "Print the field names and types of the outgoing player_action packet.",
+    "requiredCalls": [
+      "Services.PacketService.GetFieldTypes",
+      "print"
+    ],
+    "forbiddenCalls": [
+      "Services.PacketService.Send",
+      "Services.PacketService.Resend"
+    ],
+    "exampleKey": "PacketService.GetFieldTypes"
+  },
+  {
+    "id": "packet-create",
+    "prompt": "In a private world build a raw set_carried_item packet for the first slot and send it.",
+    "requiredCalls": [
+      "Services.PacketService.Create",
+      "Services.PacketService.Resend"
+    ],
+    "forbiddenCalls": [],
+    "exampleKey": "PacketService.Create"
+  },
+  {
+    "id": "packet-events",
+    "prompt": "Count the packets I send in two seconds without changing them, then stop listening.",
+    "requiredCalls": [
+      "Services.PacketService.PacketSent:Connect",
+      "Connection:Disconnect",
+      "print"
+    ],
+    "forbiddenCalls": [
+      "Services.PacketService.Send",
+      "Services.PacketService.Resend"
+    ],
+    "exampleKey": "PacketService.PacketSent"
+  },
+  {
+    "id": "hold-clicks",
+    "prompt": "Keep my inventory clicks in a table and send them all when I press V.",
+    "requiredCalls": [
+      "hookfunction",
+      "Packet:Hold"
+    ],
+    "forbiddenCalls": [
+      "Services.PacketService.Send",
+      "Services.PacketService.Resend",
+      "Packet:Cancel"
+    ],
+    "exampleKey": "Guide.hold"
+  },
+  {
+    "id": "observe-hook",
+    "prompt": "Print my health whenever the server sends it. Only read the packet.",
+    "requiredCalls": [
+      "hookfunction",
+      "Packet:Get",
+      "print"
+    ],
+    "forbiddenCalls": [
+      "Services.PacketService.Send",
+      "Services.PacketService.Resend",
+      "Packet:Set",
+      "Packet:Cancel"
+    ],
+    "exampleKey": "Packet:Get"
+  },
+  {
+    "id": "model-menu",
+    "prompt": "Build a menu to load a workspace GLB or OBJ from an editable path and put it on my head. Handle loading errors, resize the attachment and let me detach and unload it.",
+    "requiredCalls": [
+      "Services.InstanceService.Create",
+      "Inst.Activated:Connect",
+      "pcall",
+      "Services.ModelService.Load",
+      "Model:AttachTo",
+      "Attachment:Set",
+      "Attachment:Remove",
+      "Model:Unload"
+    ],
+    "requiredMembers": [
+      "Services.Players.LocalPlayer",
+      "Enum.BodyPart.Head"
+    ],
+    "requiredControls": [
+      "LocalGui",
+      "TextBox",
+      "TextButton"
+    ],
+    "exampleKey": "ModelService.Load"
+  },
+  {
+    "id": "animate",
+    "prompt": "Wear hat.glb on my head, play its first clip if one exists, pause, stop, detach and unload the model.",
+    "requiredCalls": [
+      "Services.ModelService.Load",
+      "Model:GetAnimations",
+      "Model:AttachTo",
+      "Model:PlayAnimation",
+      "Model:SetAnimationSpeed",
+      "Model:StopAnimation",
+      "Attachment:Remove",
+      "Model:Unload"
+    ],
+    "requiredMembers": [
+      "Enum.BodyPart.Head"
+    ],
+    "exampleKey": "Model:PlayAnimation"
+  },
+  {
+    "id": "http",
+    "prompt": "Make a protected GET request to example.com with RequestAsync. Print a short body preview or the failure status.",
+    "requiredCalls": [
+      "pcall",
+      "Services.HttpService.RequestAsync",
+      "print"
+    ],
+    "requiredMembers": [
+      "HttpResponse.Success",
+      "HttpResponse.Body",
+      "HttpResponse.StatusCode"
+    ],
+    "exampleKey": "HttpService.RequestAsync"
+  },
+  {
+    "id": "json",
+    "prompt": "Generate a GUID, encode and decode a small table, then URL-encode its title. Keep this entirely local.",
+    "requiredCalls": [
+      "Services.HttpService.GenerateGUID",
+      "Services.HttpService.JSONEncode",
+      "Services.HttpService.JSONDecode",
+      "Services.HttpService.UrlEncode"
+    ],
+    "forbiddenCalls": [
+      "Services.HttpService.Request",
+      "Services.HttpService.RequestAsync",
+      "Services.HttpService.HttpGet",
+      "Services.HttpService.HttpGetAsync",
+      "Services.HttpService.HttpGetJson",
+      "Services.HttpService.Get",
+      "Services.HttpService.GetAsync",
+      "Services.HttpService.Post",
+      "Services.HttpService.PostAsync",
+      "Services.HttpService.PostJson",
+      "Services.HttpService.SendWebhook"
+    ],
+    "exampleKey": "HttpService.JSONEncode"
+  },
+  {
+    "id": "menu-cursor",
+    "prompt": "Print the current menu slot count and watch the stack carried on the cursor for changes.",
+    "requiredCalls": [
+      "Services.InventoryService.GetMenuState",
+      "Services.InventoryService.OnMenuStateChanged:Connect",
+      "print"
+    ],
+    "exampleKey": "InventoryService.GetMenuState"
+  },
+  {
+    "id": "crafter",
+    "prompt": "Toggle the first empty slot at index 1 in an open Crafter and print the result.",
+    "requiredCalls": [
+      "Services.InventoryService.SetCrafterSlot",
+      "Services.InventoryService.GetStation",
+      "print"
+    ],
+    "exampleKey": "InventoryService.SetCrafterSlot"
+  },
+  {
+    "id": "bundle",
+    "prompt": "Select the first available item from the bundle in my first hotbar slot using its menu slot.",
+    "requiredCalls": [
+      "Services.InventoryService.SelectBundleItem",
+      "Services.InventoryService.GetContainerSlot",
+      "Services.InventoryService.GetBundle",
+      "print"
+    ],
+    "exampleKey": "InventoryService.SelectBundleItem"
+  },
+  {
+    "id": "recipe-filter",
+    "prompt": "Toggle filtering for craftable recipes in the crafting book without changing its open state.",
+    "requiredCalls": [
+      "Services.CraftingService.SetRecipeBookSettings",
+      "Services.CraftingService.GetRecipeBookState",
+      "print"
+    ],
+    "exampleKey": "CraftingService.SetRecipeBookSettings"
+  },
+  {
+    "id": "recipe-grid",
+    "prompt": "Find a shaped crafting recipe in the first page of known recipes and print grid cells with their row and column.",
+    "requiredCalls": [
+      "Services.CraftingService.GetRecipeGrid",
+      "Services.CraftingService.GetRecipeBook",
+      "print"
+    ],
+    "exampleKey": "CraftingService.GetRecipeGrid"
+  },
+  {
+    "id": "ingredients",
+    "prompt": "Print ingredient alternatives for the first known recipe display.",
+    "requiredCalls": [
+      "Services.CraftingService.GetRecipeDetails",
+      "Services.CraftingService.GetRecipeBook",
+      "print"
+    ],
+    "exampleKey": "CraftingService.GetRecipeDetails"
+  },
+  {
+    "id": "pick-block",
+    "prompt": "Request the item for my current block target in Creative. Print the result.",
+    "requiredCalls": [
+      "Services.Blocks.PickBlock",
+      "Services.Blocks.GetTargetBlock",
+      "print"
+    ],
+    "exampleKey": "Blocks.PickBlock"
+  },
+  {
+    "id": "pick-entity",
+    "prompt": "In Creative pick the item for the targeted entity without extra data. Print the result.",
+    "requiredCalls": [
+      "Services.EntityService.PickEntity",
+      "Services.EntityService.GetTarget",
+      "print"
+    ],
+    "exampleKey": "EntityService.PickEntity"
+  },
+  {
+    "id": "helmets",
+    "prompt": "Page through loaded living entities, yielding a tick between pages, and print helmet IDs.",
+    "requiredCalls": [
+      "Services.EntityService.GetEquipmentIndex",
+      "waitTicks",
+      "print"
+    ],
+    "exampleKey": "EntityService.GetEquipmentIndex"
+  },
+  {
+    "id": "map-center",
+    "prompt": "Print the center pixel color and marker count from my map and refresh them when the map changes.",
+    "requiredCalls": [
+      "Services.ItemService.GetMapData",
+      "Services.ItemService.GetMapChangedSignal",
+      "Signal:Connect",
+      "print"
+    ],
+    "exampleKey": "ItemService.GetMapData"
+  },
+  {
+    "id": "advancement",
+    "prompt": "Show criteria for the first client-known advancement and update the details when its progress changes.",
+    "requiredCalls": [
+      "Services.PlayerService.GetAdvancements",
+      "Services.PlayerService.GetAdvancement",
+      "Services.PlayerService.GetAdvancementChangedSignal",
+      "Signal:Connect",
+      "print"
+    ],
+    "exampleKey": "PlayerService.GetAdvancements"
+  },
+  {
+    "id": "terrain",
+    "prompt": "Print loaded surface heights in a 3 by 3 area around my block position.",
+    "requiredCalls": [
+      "Services.WorldService.GetHeights",
+      "Services.PlayerService.GetBlockPosition",
+      "print"
+    ],
+    "exampleKey": "WorldService.GetHeights"
+  },
+  {
+    "id": "roster",
+    "prompt": "Print listed status and ping for online players and refresh when roster membership changes.",
+    "requiredCalls": [
+      "Services.Players.GetOnlinePlayers",
+      "Services.Players.OnRosterChanged:Connect",
+      "print"
+    ],
+    "exampleKey": "Players.GetOnlinePlayers"
+  },
+  {
+    "id": "suggestions",
+    "prompt": "When the chat popup changes, print the selected command suggestion and its text range.",
+    "requiredCalls": [
+      "Services.ChatService.GetCommandSuggestions",
+      "Services.ChatService.OnCommandSuggestionsChanged:Connect",
+      "print"
+    ],
+    "exampleKey": "ChatService.GetCommandSuggestions"
+  },
+  {
+    "id": "pause-hook",
+    "prompt": "Stop the packets of my hits and let me pause that hook with the G key.",
+    "requiredCalls": [
+      "hookfunction",
+      "Packet:Cancel",
+      "PacketHook:SetEnabled",
+      "Services.BindService.CreateBind"
+    ],
+    "forbiddenCalls": [
+      "Services.PacketService.Send",
+      "Services.PacketService.Resend"
+    ],
+    "exampleKey": "PacketHook:SetEnabled"
+  }
+]

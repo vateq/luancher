@@ -11,13 +11,15 @@ local traceback = debug.traceback
 local gcinfo, floor, concat, insert, remove = gcinfo, math.floor, table.concat, table.insert, table.remove
 local rawcollect = collectgarbage
 local MEMORY_LIMIT_KB = N.memoryLimitKb()
+-- A nil can be the last argument or result, including across coroutine yields.
+local function pack(...) return { n = select("#", ...), ... } end
 
 -- ---------------------------------------------------------------------------
 -- Native calls return (ok, ...). On failure the message is raised at the caller's line.
 local function call(fn, ...)
-  local r = { fn(...) }
+  local r = pack(fn(...))
   if not r[1] then rawerror(r[2], 3) end
-  return unpack(r, 2, table.maxn(r))
+  return unpack(r, 2, r.n)
 end
 local native = {}
 for k, fn in pairs(N) do
@@ -106,7 +108,18 @@ hook = function(ev, line)
     end
     return
   end
-  if over() then rawerror(KILL, 0) end
+  if over() then
+    -- Keep the interrupted user line through resume/pcall and the native boundary.
+    for level = 2, 16 do
+      local fi = getinfo(level, "Sl")
+      if not fi then break end
+      if fi.source == CHUNK and fi.currentline > 0 then
+        KILL = KILL .. ":" .. fi.currentline
+        break
+      end
+    end
+    rawerror(KILL, 0)
+  end
   if gcinfo() > MEMORY_LIMIT_KB then
     rawcollect("collect")                              -- garbage first: only live memory counts
     if gcinfo() > MEMORY_LIMIT_KB then rawerror(KILL, 0) end
@@ -142,25 +155,29 @@ os = { clock = os_clock, time = os_time, date = function(fmt, t)
   return os_date(fmt, t)
 end }
 
--- require("name"): loads scripts/name.lua, scripts/lib/name.lua or scripts/imports/name.lua once per script
+-- require("name") loads a .lua or .mlua file once per execution in the module search order below
 -- and returns what the module returns. Modules run in the same script, so they share Services and globals.
-local loadedModules = {}
-local loadingModules = {}
+local loadedModules, loadingModules, modulePaths = {}, {}, {}
 function require(name)
   if type(name) ~= "string" then rawerror("require: expected a module name", 2) end
-  local v = loadedModules[name]
-  if v ~= nil then return v end
-  if loadingModules[name] then rawerror("require: '" .. name .. "' requires itself (circular require)", 2) end
-  local src, path = native.readModule(name)
-  if not src then rawerror("require: module '" .. name .. "' not found (looked in scripts/, scripts/lib/ and scripts/imports/)", 2) end
+  local path = modulePaths[name]
+  if path and loadedModules[path] ~= nil then return loadedModules[path] end
+  local src
+  if not path or not loadingModules[path] then
+    src, path = native.readModule(name)
+    if not src then rawerror("require: module '" .. name .. "' not found (looked in scripts/, scripts/libraries/, scripts/lib/, scripts/imports/ and scripts/addons/)", 2) end
+    modulePaths[name] = path
+    if loadedModules[path] ~= nil then return loadedModules[path] end
+  end
+  if loadingModules[path] then rawerror("require: '" .. name .. "' requires itself (circular require)", 2) end
   local f, err = loadstring(src, "@" .. path)
   if not f then rawerror(err, 2) end
-  loadingModules[name] = true
+  loadingModules[path] = true
   local ok, r = pcall(f, name)
-  loadingModules[name] = nil
+  loadingModules[path] = nil
   if not ok then rawerror(r, 0) end
   if r == nil then r = true end
-  loadedModules[name] = r
+  loadedModules[path] = r
   return r
 end
 
@@ -210,7 +227,8 @@ function table.create(n, value)
   for i = 1, n do t[i] = value end
   return t
 end
-function table.pack(...) return { n = select("#", ...), ... } end
+-- table.pack(...) stores the exact argument count in n, including trailing nils.
+function table.pack(...) return pack(...) end
 table.unpack = unpack
 -- table.keys(t), table.values(t), table.count(t) (all keys, not just the list part).
 function table.keys(t) local o = {} for k in pairs(t) do o[#o + 1] = k end return o end
@@ -222,8 +240,9 @@ function table.filter(t, fn) local o = {} for i = 1, #t do if fn(t[i], i) then o
 -- table.reverse(t): a new list in reverse order.
 function table.reverse(t) local o, n = {}, #t for i = 1, n do o[i] = t[n - i + 1] end return o end
 
--- string.split(s, sep?): parts between sep (plain text, "," by default). "a,,b" gives {"a", "", "b"}.
-function string.split(s, sep)
+-- string.split(s, sep?, maxsplit?) returns parts between literal separators (default ",").
+-- "a,,b" gives {"a", "", "b"}. A nonnegative maxsplit leaves the remaining text in the last part.
+function string.split(s, sep, maxsplit)
   sep = sep or ","
   local out = {}
   if sep == "" then
@@ -231,12 +250,14 @@ function string.split(s, sep)
     return out
   end
   local start = 1
-  while true do
+  while not maxsplit or maxsplit < 0 or #out < maxsplit do
     local a, b = s:find(sep, start, true)
-    if not a then out[#out + 1] = s:sub(start); return out end
+    if not a then break end
     out[#out + 1] = s:sub(start, a - 1)
     start = b + 1
   end
+  out[#out + 1] = s:sub(start)
+  return out
 end
 function string.trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 function string.startswith(s, prefix) return s:sub(1, #prefix) == prefix end
@@ -302,24 +323,34 @@ end
 -- for every pcall would leak memory (about 1.4 KB each) in scripts that pcall many times per second.
 local DONE = {}                -- marks "f returned" (a yield of f is passed on to the scheduler instead)
 local pool = {}
-local function poolBody(f, ...)
-  local args = { f, ... }
-  while true do
-    local fn = args[1]
-    args = { co_yield(DONE, fn(unpack(args, 2, table.maxn(args)))) }
-  end
+local quietLog = setmetatable({}, { __mode = "k" })
+-- Clear the input references before parking the coroutine in the pool.
+local function invoke(job)
+  local fn, args = job.fn, job.args
+  job.fn, job.args = nil, nil
+  return fn(unpack(args, 1, args.n))
+end
+local function poolBody(job)
+  guard()
+  while job do job = co_yield(DONE, invoke(job)) end
 end
 local function protected(f, ...)
-  local co = remove(pool) or co_create(function(...) guard(); return poolBody(...) end)
-  local r = { co_resume(co, f, ...) }
+  local co = remove(pool) or co_create(poolBody)
+  quietLog[co] = quietLog[co_running()]
+  local r = pack(co_resume(co, { fn = f, args = pack(...) }))
   while r[1] and r[2] ~= DONE and co_status(co) == "suspended" do
-    local back = { co_yield(unpack(r, 2, table.maxn(r))) }
-    r = { co_resume(co, unpack(back, 1, table.maxn(back))) }
+    r = pack(co_resume(co, co_yield(unpack(r, 2, r.n))))
   end
   if r[1] and r[2] == DONE then
-    if #pool < 16 then pool[#pool + 1] = co end
-    return { true, unpack(r, 3, table.maxn(r)) }, co
+    if #pool < 16 then
+      pool[#pool + 1] = co
+    else
+      co_resume(co) -- retire the spare worker before removing its guard
+      sethook(co)
+    end
+    return pack(true, unpack(r, 3, r.n))
   end
+  sethook(co)
   return r, co
 end
 function pcall(f, ...)
@@ -327,21 +358,23 @@ function pcall(f, ...)
   if type(f) == "function" and co_running() then
     r = protected(f, ...)
   else
-    r = { rawpcall(f, ...) }
+    r = pack(rawpcall(f, ...))
   end
   if not r[1] and killed(r[2]) then rawerror(KILL, 0) end
-  return unpack(r, 1, table.maxn(r))
+  return unpack(r, 1, r.n)
 end
 function xpcall(f, handler)
   if type(f) == "function" and co_running() then
-    local r, co = protected(f)
-    if r[1] then return unpack(r, 1, table.maxn(r)) end
+    local r = protected(f)
+    if r[1] then return unpack(r, 1, r.n) end
     if killed(r[2]) then rawerror(KILL, 0) end
-    return false, handler(r[2])
+    local ok, err = pcall(handler, r[2])
+    if not ok then return false, "error in error handling" end
+    return false, err
   end
-  local r = { rawxpcall(f, function(e) if killed(e) then return KILL end return handler(e) end) }
+  local r = pack(rawxpcall(f, function(e) if killed(e) then return KILL end return handler(e) end))
   if not r[1] and killed(r[2]) then rawerror(KILL, 0) end
-  return unpack(r, 1, table.maxn(r))
+  return unpack(r, 1, r.n)
 end
 
 coroutine.create = function(f)
@@ -349,16 +382,17 @@ coroutine.create = function(f)
   return co_create(function(...) guard(); return f(...) end)
 end
 coroutine.resume = function(co, ...)
-  local r = { co_resume(co, ...) }
+  local r = pack(co_resume(co, ...))
+  if co_status(co) == "dead" then sethook(co) end
   if not r[1] and killed(r[2]) then rawerror(KILL, 0) end
-  return unpack(r, 1, table.maxn(r))
+  return unpack(r, 1, r.n)
 end
 coroutine.wrap = function(f)
   local co = coroutine.create(f)
   return function(...)
-    local r = { coroutine.resume(co, ...) }
+    local r = pack(coroutine.resume(co, ...))
     if not r[1] then rawerror(r[2], 2) end
-    return unpack(r, 2, table.maxn(r))
+    return unpack(r, 2, r.n)
   end
 end
 
@@ -390,9 +424,11 @@ local function joinArgs(...)
   return concat(out, "  ")
 end
 
--- Coroutines running a Luancher.OnConsoleLog handler: what they print is not sent to OnConsoleLog again.
-local quietLog = setmetatable({}, { __mode = "k" })
-local function logLine(level, ...) native.log(level, joinArgs(...), quietLog[coroutine.running()] or nil) end
+-- Service diagnostics and print share the caller's broadcast policy, including after a yield.
+local writeLog = native.log
+-- Java tells a script's own log.error() (three arguments) from a reported failure (four) by their count.
+native.log = function(level, text) return writeLog(level, text, quietLog[co_running()] == true, false) end
+local function logLine(level, ...) writeLog(level, joinArgs(...), quietLog[co_running()] or nil) end
 function print(...) logLine("INFO", ...) end
 -- warn(...): a yellow console line (the script keeps running). error(...) stops the script with an error.
 function warn(...) logLine("WARN", ...) end
@@ -408,30 +444,50 @@ inspect_value = function(v) return inspect(v, 0) end
 local tasks = {}
 local nowTick = 0
 
-local function report(err)
+-- main marks the script body: its error ends the script. A failing callback or spawn() is only logged.
+local function report(err, task)
   if killed(err) then rawerror(KILL, 0) end
-  native.log("ERROR", tostring(err))
+  -- resume has already returned to the scheduler. Only the failed coroutine knows its log origin.
+  writeLog("ERROR", tostring(err), quietLog[task.co] == true, task.main == true)
 end
 
 local function step(task, ...)
   local ok, res = co_resume(task.co, ...)
+  -- Lua 5.1 indexes debug hooks by raw thread address, so GC alone cannot remove those entries.
+  -- Leave sleeping tasks guarded, and keep the dead stack available to traceback.
+  if co_status(task.co) == "dead" then
+    sethook(task.co)
+    if ok then return false end
+  end
   if not ok then
-    report(traceback(task.co, tostring(res)):gsub("\n%s*%[C%]: in function 'step'.*$", ""))
+    if killed(res) then rawerror(KILL, 0) end
+    -- A user __tostring may itself fail. Report the original task in either case,
+    -- otherwise a main error escapes the scheduler as a nonfatal callback error.
+    local printable, message = rawpcall(tostring, res)
+    if not printable and killed(message) then rawerror(KILL, 0) end
+    if not printable or type(message) ~= "string" then message = "Cannot display this error. Pass a string to error()." end
+    local text = traceback(task.co, message):gsub("\n%s*%[C%]: in function 'step'.*$", "")
+    report(text, task)
     return false
   end
-  if co_status(task.co) == "dead" then return false end
-  task.wake = nowTick + (type(res) == "number" and res or 1)
+  task.wake = nowTick + (type(res) == "number" and res >= 1 and res or 1)
   return true
+end
+
+local function schedule(fn, quiet, ...)
+  local task = { co = coroutine.create(fn) }
+  quietLog[task.co] = quiet
+  if step(task, ...) then tasks[#tasks + 1] = task end
 end
 
 function spawn(fn, ...)
   if type(fn) ~= "function" then rawerror("spawn: expected a function", 2) end
-  local task = { co = coroutine.create(fn) }
-  if step(task, ...) then tasks[#tasks + 1] = task end
+  return schedule(fn, quietLog[co_running()], ...)
 end
 
 function waitTicks(n)
   n = floor(tonumber(n) or 1)
+  if n ~= n or n == math.huge then rawerror("waitTicks: expected a finite number of ticks", 2) end
   if n < 1 then n = 1 end
   if not co_running() then rawerror("wait() only works in the main script code, in spawn() or in event handlers", 2) end
   return co_yield(n)
@@ -445,33 +501,81 @@ local handlers = {}
 local started = false
 local live = { n = 0 }  -- live Signal connections (services.lua counts them)
 local syncHandlers = {} -- handlers Java calls and waits for (hooks): kind -> function(...) return answer end
-local function connect(event, fn)
+local activeHandlers = 0
+-- Legacy on/once listeners and Services signals share the same native sampler.
+local samples = { target = 0, blocktarget = 0, menu = 0 }
+-- Older scripts expect all three events by default. Opt in only when the first Lua listener connects.
+if native.signalListen then
+  for event in pairs(samples) do native.signalListen(event, false) end
+end
+local function sample(event, enabled)
+  local count = samples[event]
+  if not native.signalListen or not count then return end
+  if enabled then
+    if count == 0 then native.signalListen(event, true) end
+    samples[event] = count + 1
+  elseif count > 0 then
+    if count == 1 then native.signalListen(event, false) end
+    samples[event] = count - 1
+  end
+end
+-- Only internal readers have a due tick. Public callbacks always run in their own yieldable task.
+local function connect(event, fn, interval, first, direct)
   if type(event) ~= "string" then rawerror("on: the event name must be a string", 2) end
   if type(fn) ~= "function" then rawerror("on: expected a function", 2) end
   local list = handlers[event]
   if not list then list = {}; handlers[event] = list end
-  local entry = { fn = fn, user = started }
+  local entry = { fn = fn, user = started, interval = interval, due = first, direct = direct }
+  if entry.user then
+    sample(event, true)
+    activeHandlers = activeHandlers + 1
+  end
   list[#list + 1] = entry
-  local function off() entry.dead = true end
+  local function off()
+    if entry.dead then return end
+    entry.dead, entry.fn = true, nil
+    if entry.user then
+      activeHandlers = activeHandlers - 1
+      sample(event, false)
+    end
+    for i = #list, 1, -1 do
+      if list[i] == entry then remove(list, i); break end
+    end
+    if #list == 0 then handlers[event] = nil end
+  end
   return { disconnect = off, Disconnect = off, Connected = function() return not entry.dead end }
 end
-on = connect
+on = function(event, fn) return connect(event, fn) end
 once = function(event, fn)
+  if type(fn) ~= "function" then rawerror("once: expected a function", 2) end
   local c
   c = connect(event, function(...) c.disconnect(); return fn(...) end)
   return c
 end
 
+-- Only the built-in Heartbeat relay runs inline. Signal listeners still use spawn and can yield.
+local function deliver(h, ...)
+  if not h.fn then return end
+  if h.due then
+    if nowTick < h.due then return end
+    h.due = nowTick + h.interval
+    spawn(h.fn)
+  elseif h.direct then
+    h.fn(...)
+  else
+    spawn(h.fn, ...)
+  end
+end
+
 local function fire(event, ...)
   local list = handlers[event]
   if not list then return end
-  local i = 1
-  while i <= #list do
-    local h = list[i]
-    if h.dead then remove(list, i) else
-      spawn(h.fn, ...)
-      i = i + 1
-    end
+  -- Callbacks may remove themselves, or register handlers for the next event.
+  if #list == 1 then deliver(list[1], ...); return end
+  local snapshot = {}
+  for i = 1, #list do snapshot[i] = list[i] end
+  for i = 1, #snapshot do
+    deliver(snapshot[i], ...)
   end
 end
 
@@ -483,8 +587,21 @@ script = { name = NAME }
 -- ---------------------------------------------------------------------------
 -- Luancher API: Enum, Services.*, the game tree, InstanceService (UI)
 do
-  local INTERNAL = { native = native, connect = connect, spawn = spawn, rawerror = rawerror, inspect = inspect,
-    joinArgs = joinArgs, NAME = NAME, live = live, sync = syncHandlers, quietLog = quietLog }
+  -- Preserve the failing coroutine for diagnostics without changing public pcall results.
+  local function tryCallback(f, ...)
+    if not co_running() then
+      local a = pack(...)
+      return xpcall(function() return f(unpack(a, 1, a.n)) end,
+        function(e) return traceback(tostring(e), 2) end)
+    end
+    local r, co = protected(f, ...)
+    if r[1] then return unpack(r, 1, r.n) end
+    if killed(r[2]) then rawerror(KILL, 0) end
+    return false, traceback(co, tostring(r[2]))
+  end
+  local INTERNAL = { native = native, sample = sample, connect = connect, spawn = spawn, rawerror = rawerror, inspect = inspect,
+    joinArgs = joinArgs, NAME = NAME, live = live, sync = syncHandlers, schedule = schedule,
+    tryCallback = tryCallback }
   for _, m in ipairs({ "enums", "services", "ui" }) do
     local fn, err = rawloadstring(native.resource(m), "=" .. m .. ".lua")
     if not fn then rawerror(err, 0) end
@@ -498,21 +615,18 @@ local mainFn
 
 -- True while the execution still has work: waiting tasks or live connections made by the code.
 local function busy()
-  if #tasks > 0 or live.n > 0 then return true end
-  for event, list in pairs(handlers) do
-    for _, h in ipairs(list) do
-      if not h.dead and h.user then return true end
-    end
-  end
-  return false
+  return #tasks > 0 or live.n > 0 or activeHandlers > 0
 end
 
-local function dispatch(event, a, b, c, d, ...)
+local function dispatch(event, ...)
   if event == "tick" then
     nowTick = nowTick + 1
     if not started then
       started = true
-      if mainFn then spawn(mainFn) end
+      if mainFn then
+        local task = { co = coroutine.create(mainFn), main = true }
+        if step(task) then tasks[#tasks + 1] = task end
+      end
     end
     local i = 1
     while i <= #tasks do
@@ -527,22 +641,24 @@ local function dispatch(event, a, b, c, d, ...)
   elseif event == "busy" then
     return busy()
   elseif event == "sync" then
+    local a = ...
     local h = syncHandlers[a]
-    if h then return h(b, c, d, ...) end
+    if h then return h(select(2, ...)) end
   elseif event == "eval" then
+    local a = ...
     local f, err = rawloadstring("return " .. a, "=console")
     if not f then f, err = rawloadstring(a, "=console") end
     if not f then native.log("ERROR", err); return end
     spawn(function()
-      local r = { f() }
-      if table.maxn(r) > 0 then
+      local r = pack(f())
+      if r.n > 0 then
         local out = {}
-        for i = 1, table.maxn(r) do out[i] = inspect(r[i], 1) end
+        for i = 1, r.n do out[i] = inspect(r[i], 1) end
         native.log("INFO", "= " .. concat(out, ", "))
       end
     end)
   else
-    fire(event, a, b, c, d)
+    fire(event, ...)
   end
 end
 
@@ -550,7 +666,7 @@ end
 if not IS_CONSOLE and (NAME:lower():sub(-3) == ".py" or NAME:lower():sub(-4) == ".mpy") then
   local fn, err = rawloadstring(native.resource("pyrt"), "=pyrt.lua")
   if not fn then rawerror(err, 0) end
-  local rt = fn()
+  local rt = fn(getinfo)
   __pyruntime = function() return rt end
 end
 

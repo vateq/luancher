@@ -1,8 +1,8 @@
 {
   "name": "luancher-lua",
   "displayName": "Luancher Lua",
-  "description": "Write Luancher scripts for Minecraft in mLua, mPy and mBlock: connects to the Luancher launcher by itself, completions for the whole API and the language, hovers with examples, a block editor, a debugger with breakpoints and variables, colour pickers, go to require, an outline, CodeLens and run on save, and run code in the game from VS Code.",
-  "version": "2.1.0",
+  "description": "Write Luancher scripts for Minecraft in mLua, mPy and mBlock: connects to the Luancher launcher by itself, completions for the whole API and the language, hovers with examples, a block editor, a debugger with breakpoints and variables, colour pickers, go to require, an outline, CodeLens, optional run on save, Lua 5.1 diagnostics and quick fixes. Execute scripts in game from VS Code.",
+  "version": "2.2.0",
   "publisher": "luancher",
   "license": "MIT",
   "repository": {
@@ -90,7 +90,7 @@
             "required": ["program"],
             "properties": {
               "program": { "type": "string", "description": "The script to run in the game (a file in the instance's scripts folder).", "default": "${file}" },
-              "resetOnStop": { "type": "boolean", "description": "Stopping the debugger also ends the script and undoes its game changes (like Reset).", "default": true }
+              "resetOnStop": { "type": "boolean", "description": "Stop also runs Clear for the debugged script. Set false to end debugging without clearing the game.", "default": true }
             }
           }
         },
@@ -113,15 +113,17 @@
     "commands": [
       { "command": "luancher.runFile", "title": "Execute file in game", "category": "Luancher", "icon": "$(play)" },
       { "command": "luancher.debugFile", "title": "Debug file in game (breakpoints)", "category": "Luancher", "icon": "$(debug-alt)" },
-      { "command": "luancher.runSelection", "title": "Run selection in game", "category": "Luancher" },
-      { "command": "luancher.resetGame", "title": "Reset (end all running code, undo its game changes)", "category": "Luancher", "icon": "$(discard)" },
+      { "command": "luancher.runSelection", "title": "Execute selection in game", "category": "Luancher" },
+      { "command": "luancher.resetGame", "title": "Clear (stop this script, undo its game changes)", "category": "Luancher", "icon": "$(discard)" },
       { "command": "luancher.showLog", "title": "Show game Lua log", "category": "Luancher" },
       { "command": "luancher.pickInstance", "title": "Choose instance", "category": "Luancher" },
       { "command": "luancher.openDocs", "title": "Open API reference", "category": "Luancher" },
       { "command": "luancher.openGuide", "title": "Open the Luancher guide", "category": "Luancher" },
       { "command": "luancher.refreshScripts", "title": "Refresh", "category": "Luancher", "icon": "$(refresh)" },
-      { "command": "luancher.runScript", "title": "Run in game", "category": "Luancher", "icon": "$(play)" },
+      { "command": "luancher.runScript", "title": "Execute in game", "category": "Luancher", "icon": "$(play)" },
       { "command": "luancher.evalPrompt", "title": "Run a line of Lua in game", "category": "Luancher", "icon": "$(terminal)" },
+      { "command": "luancher.openLesson", "title": "Open Lua lesson", "category": "Luancher" },
+      { "command": "luancher.openRecipe", "title": "Open Lua recipe", "category": "Luancher" },
       { "command": "luancher.newScript", "title": "New script from a template", "category": "Luancher", "icon": "$(new-file)" },
       { "command": "luancher.openBlocks", "title": "Open in the block editor", "category": "Luancher", "icon": "$(extensions)" },
       { "command": "luancher.openAsText", "title": "Open as text", "category": "Luancher", "icon": "$(go-to-file)" },
@@ -207,7 +209,7 @@
         "luancher.instanceDir": {
           "type": "string",
           "default": "",
-          "description": "Instance folder to talk to (contains luancher-bridge.json while the game runs). Empty = the running instance found in %APPDATA%\\Luancher\\instances, or the instance that contains the open file."
+          "description": "Set an instance folder to direct all runs and Clear to it. Leave empty for automatic selection. A file in scripts then uses its own instance, even when another game is running."
         },
         "luancher.autoSuggest": {
           "type": "boolean",

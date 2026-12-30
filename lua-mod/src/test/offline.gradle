@@ -1,0 +1,105 @@
+// From the worktree root, run
+// powershell -NoProfile -ExecutionPolicy Bypass -File ..\build.ps1 -I src/test/offline.gradle offlineChecks
+// Use the cached compile classpath. Loom's runtime classpath requires the game launcher and extra downloads.
+gradle.projectsEvaluated {
+    def mod = gradle.rootProject
+    def output = mod.layout.buildDirectory.dir('classes/offlineChecks')
+    def cp = mod.sourceSets.main.output.classesDirs + mod.sourceSets.main.compileClasspath
+    // Only the Lua desktop binary already used by the mod, without resolving the game's runtime configuration.
+    def lua = mod.configurations.detachedConfiguration(mod.dependencies.create(
+        "party.iroiro.luajava:lua51-platform:${mod.property('luajava_version')}:natives-desktop"))
+    lua.transitive = false
+    def compile = mod.tasks.register('compileOfflineChecks', JavaCompile) {
+        dependsOn 'compileJava'
+        source mod.fileTree('src/test/offline') { include '**/*.java' }
+        classpath = cp
+        destinationDirectory = output
+    }
+    // Keep standalone and shared transformations in separate, sequential Knot environments.
+    def mixinTask = { String taskName, boolean withFabric ->
+        mod.tasks.register(taskName, JavaExec) {
+            dependsOn compile, mod.tasks.jar
+            def mc = new File(gradle.gradleUserHomeDir, "caches/fabric-loom/${mod.property('minecraft_version')}/minecraft-client.jar")
+            def jar = mod.tasks.jar.archiveFile.get().asFile
+            classpath = mod.files(output, jar, mc) + mod.sourceSets.main.compileClasspath
+            workingDir mod.layout.buildDirectory.dir('tmp')
+            maxHeapSize = '160m'
+            systemProperty 'java.awt.headless', 'true'
+            systemProperty 'java.io.tmpdir', mod.layout.buildDirectory.dir('tmp').get().asFile
+            systemProperty 'mixin.debug.countInjections', 'true'
+            systemProperty 'checks.fabricHooks', withFabric
+            args jar.absolutePath, mc.absolutePath, mod.property('minecraft_version'), mod.property('fabric_loader_version'),
+                mod.property('fabric_api_version'), mod.version.toString()
+            mainClass = 'dev.luancher.mod.MixinChecks'
+        }
+    }
+    def transform = mixinTask('mixinChecks', false)
+    def combined = mixinTask('fabricHookChecks', true)
+    combined.configure { dependsOn transform }
+    // Keep the no-world doubles off the real transformer's and importer tests' classpaths.
+    def menuClasses = mod.layout.buildDirectory.dir('classes/menuChecks')
+    def compileMenu = mod.tasks.register('compileMenuChecks', JavaCompile) {
+        dependsOn combined
+        source mod.fileTree('src/test/menu') { include '**/*.java' }
+        classpath = mod.files(output) + cp
+        destinationDirectory = menuClasses
+    }
+    def menu = mod.tasks.register('menuChecks', JavaExec) {
+        dependsOn compileMenu
+        classpath = mod.files(menuClasses, output) + cp + lua + mod.files(mod.sourceSets.main.output.resourcesDir)
+        workingDir mod.layout.buildDirectory.dir('tmp')
+        maxHeapSize = '128m'
+        jvmArgs "--enable-native-access=ALL-UNNAMED"
+        systemProperty 'java.awt.headless', 'true'
+        systemProperty 'java.io.tmpdir', mod.layout.buildDirectory.dir('tmp').get().asFile
+        systemProperty 'checks.game', new File(gradle.gradleUserHomeDir, "caches/fabric-loom/${mod.property('minecraft_version')}/minecraft-client.jar")
+        systemProperty 'checks.doubles', menuClasses.get().asFile
+        mainClass = 'dev.luancher.mod.MenuChecks'
+    }
+    // Optional. Time the regular VM separately from JFR's one-event-per-object configuration.
+    def allocation = mod.tasks.register('frameAllocations', JavaExec) {
+        dependsOn compileMenu
+        classpath = mod.files(menuClasses, output) + cp
+        workingDir mod.layout.buildDirectory.dir('tmp')
+        maxHeapSize = '128m'
+        systemProperty 'java.awt.headless', 'true'
+        systemProperty 'java.io.tmpdir', mod.layout.buildDirectory.dir('tmp').get().asFile
+        jvmArgs '-XX:-UseTLAB', '-XX:FlightRecorderOptions=repository=.'
+        mainClass = 'dev.luancher.mod.FrameCosts'
+        args 'allocations'
+    }
+    mod.tasks.register('frameCosts', JavaExec) {
+        dependsOn allocation
+        classpath = mod.files(menuClasses, output) + cp
+        workingDir mod.layout.buildDirectory.dir('tmp')
+        maxHeapSize = '128m'
+        systemProperty 'java.awt.headless', 'true'
+        systemProperty 'java.io.tmpdir', mod.layout.buildDirectory.dir('tmp').get().asFile
+        mainClass = 'dev.luancher.mod.FrameCosts'
+    }
+    // Real 26.3 registries and player math, without menu doubles or a client window.
+    def movement = mod.tasks.register('movementChecks', JavaExec) {
+        dependsOn compile, mod.tasks.processResources
+        mustRunAfter menu
+        classpath = mod.files(output) + cp + lua + mod.files(mod.sourceSets.main.output.resourcesDir)
+        workingDir mod.layout.buildDirectory.dir('tmp')
+        maxHeapSize = '144m'
+        jvmArgs '--enable-native-access=ALL-UNNAMED', '-XX:ActiveProcessorCount=2'
+        systemProperty 'java.awt.headless', 'true'
+        systemProperty 'java.io.tmpdir', mod.layout.buildDirectory.dir('tmp').get().asFile
+        systemProperty 'user.home', mod.layout.buildDirectory.dir('tmp').get().asFile
+        systemProperty 'log4j2.configurationFile', mod.file('../tools/tests/packets/log4j2-test.xml').toURI().toString()
+        mainClass = 'dev.luancher.mod.MovementChecks'
+    }
+    mod.tasks.register('offlineChecks', JavaExec) {
+        dependsOn menu, movement
+        classpath = mod.files(output) + cp + lua
+        jvmArgs "--enable-native-access=ALL-UNNAMED"
+        systemProperty "checks.resources", mod.file("src/main/resources/assets/luancher/lua").absolutePath
+        workingDir mod.layout.buildDirectory.dir('tmp')
+        maxHeapSize = '128m'
+        systemProperty 'java.awt.headless', 'true'
+        systemProperty 'java.io.tmpdir', mod.layout.buildDirectory.dir('tmp').get().asFile
+        mainClass = 'dev.luancher.mod.EngineChecks'
+    }
+}

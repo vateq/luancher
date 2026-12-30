@@ -47,12 +47,26 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
     return to.concat(ar || Array.prototype.slice.call(from));
 };
 (function (root) {
+    var e_1, _a;
     var luaparse = root.luaparse || (typeof require === 'function' ? require('luaparse') : null);
     var T = root.CodeTranslate = root.CodeTranslate || {};
     var RESERVED = new Set(('and,break,do,else,elseif,end,false,for,function,goto,if,in,local,nil,not,or,repeat,return,then,true,until,while,'
         + '_,__inext,assert,bit,colors,colours,coroutine,debug,dofile,error,getfenv,getmetatable,ipairs,load,loadfile,loadstring,math,module,'
         + 'next,os,package,pairs,pcall,print,rawequal,rawget,rawset,require,select,setfenv,setmetatable,string,table,tonumber,tostring,type,'
-        + 'unpack,xpcall,Services,Enum,game,script,wait,spawn,Vector3,Color3').split(','));
+        + 'unpack,xpcall,Services,Enum,game,script,wait,spawn,Vector3,Color3,hookfunction,hookmetamethod,getnamecallmethod').split(','));
+    try {
+        for (var _b = __values(T.luaReservedWords || []), _c = _b.next(); !_c.done; _c = _b.next()) {
+            var name_1 = _c.value;
+            RESERVED.add(name_1);
+        }
+    }
+    catch (e_1_1) { e_1 = { error: e_1_1 }; }
+    finally {
+        try {
+            if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
+        }
+        finally { if (e_1) throw e_1.error; }
+    }
     var ME = { OnDamage: 1, OnDeath: 1, OnRespawn: 1, OnJump: 1, OnAttack: 1 };
     var STAT = ['GetHealth', 'GetMaxHealth', 'GetHunger', 'GetArmor', 'GetXP', 'GetFallDistance'];
     var AM_I = ['IsOnGround', 'IsInAir', 'IsInWater', 'IsInLava', 'IsFlying', 'CritPossible'];
@@ -72,8 +86,9 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
     var norm = function (s) { return s.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')').trim(); };
     var Lua2Blocks = (function () {
         function Lua2Blocks(src) {
+            var e_2, _a, e_3, _b;
             this.src = src;
-            this.ast = luaparse.parse(src, { comments: true, locations: true, ranges: true, luaVersion: '5.1' });
+            this.ast = luaparse.parse(src, { comments: true, scope: true, locations: true, ranges: true, luaVersion: '5.1' });
             this.comments = (this.ast.comments || []).slice().sort(function (a, b) { return a.range[0] - b.range[0]; });
             this.ci = 0;
             this.vars = new Map();
@@ -85,6 +100,39 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             this.colors = B ? B.COLORS : [];
             this.api = (B && B.apiIndex) || {};
             this.assigned = new Set();
+            this.top = new Set(this.ast.body);
+            this.globals = new Set(this.ast.globals.map(function (v) { return v.name; }));
+            this.scoped = new Set();
+            var names = new Set();
+            try {
+                for (var _c = __values(this.ast.body), _d = _c.next(); !_d.done; _d = _c.next()) {
+                    var st = _d.value;
+                    if (st.type !== 'LocalStatement')
+                        continue;
+                    try {
+                        for (var _e = (e_3 = void 0, __values(st.variables)), _f = _e.next(); !_f.done; _f = _e.next()) {
+                            var v = _f.value;
+                            if (names.has(v.name))
+                                this.scoped.add(v.name);
+                            names.add(v.name);
+                        }
+                    }
+                    catch (e_3_1) { e_3 = { error: e_3_1 }; }
+                    finally {
+                        try {
+                            if (_f && !_f.done && (_b = _e.return)) _b.call(_e);
+                        }
+                        finally { if (e_3) throw e_3.error; }
+                    }
+                }
+            }
+            catch (e_2_1) { e_2 = { error: e_2_1 }; }
+            finally {
+                try {
+                    if (_d && !_d.done && (_a = _c.return)) _a.call(_c);
+                }
+                finally { if (e_2) throw e_2.error; }
+            }
             this.caseOwner = new Map();
             this.collectAssigned(this.ast.body);
             this.aliases = this.findAliases(this.ast.body);
@@ -107,14 +155,22 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
         Lua2Blocks.prototype.isCall = function (n) { return n && (n.type === 'CallExpression' || n.type === 'StringCallExpression' || n.type === 'TableCallExpression'); };
         Lua2Blocks.prototype.collectAssigned = function (body) {
             var _this = this;
+            var binding = function (v) { if (_this.globals.has(v.name))
+                _this.scoped.add(v.name); };
             var walk = function (n) {
-                var e_1, _a;
+                var e_4, _a;
                 if (!n || typeof n !== 'object')
                     return;
                 if (Array.isArray(n)) {
                     n.forEach(walk);
                     return;
                 }
+                if (n.type === 'LocalStatement' || n.type === 'ForGenericStatement')
+                    n.variables.forEach(binding);
+                if (n.type === 'ForNumericStatement')
+                    binding(n.variable);
+                if (n.type === 'FunctionDeclaration')
+                    n.parameters.forEach(binding);
                 if (n.type === 'LocalStatement' || n.type === 'AssignmentStatement')
                     n.variables.forEach(function (v) { return v.type === 'Identifier' && _this.assigned.add(v.name); });
                 if (n.type === 'ForNumericStatement')
@@ -130,18 +186,18 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                             walk(n[k]);
                     }
                 }
-                catch (e_1_1) { e_1 = { error: e_1_1 }; }
+                catch (e_4_1) { e_4 = { error: e_4_1 }; }
                 finally {
                     try {
                         if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                     }
-                    finally { if (e_1) throw e_1.error; }
+                    finally { if (e_4) throw e_4.error; }
                 }
             };
             walk(body);
         };
         Lua2Blocks.prototype.findAliases = function (body) {
-            var e_2, _a, e_3, _b;
+            var e_5, _a, e_6, _b;
             var out = new Map();
             try {
                 for (var body_1 = __values(body), body_1_1 = body_1.next(); !body_1_1.done; body_1_1 = body_1.next()) {
@@ -153,16 +209,16 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                     }
                 }
             }
-            catch (e_2_1) { e_2 = { error: e_2_1 }; }
+            catch (e_5_1) { e_5 = { error: e_5_1 }; }
             finally {
                 try {
                     if (body_1_1 && !body_1_1.done && (_a = body_1.return)) _a.call(body_1);
                 }
-                finally { if (e_2) throw e_2.error; }
+                finally { if (e_5) throw e_5.error; }
             }
             var sets = new Map();
             var walk = function (n) {
-                var e_4, _a;
+                var e_7, _a;
                 if (!n || typeof n !== 'object')
                     return;
                 if (Array.isArray(n)) {
@@ -185,28 +241,28 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                             walk(n[k]);
                     }
                 }
-                catch (e_4_1) { e_4 = { error: e_4_1 }; }
+                catch (e_7_1) { e_7 = { error: e_7_1 }; }
                 finally {
                     try {
                         if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                     }
-                    finally { if (e_4) throw e_4.error; }
+                    finally { if (e_7) throw e_7.error; }
                 }
             };
             walk(body);
             try {
                 for (var _c = __values(__spreadArray([], __read(out.keys()), false)), _d = _c.next(); !_d.done; _d = _c.next()) {
-                    var name_1 = _d.value;
-                    if (sets.get(name_1) !== 1)
-                        out.delete(name_1);
+                    var name_2 = _d.value;
+                    if (sets.get(name_2) !== 1)
+                        out.delete(name_2);
                 }
             }
-            catch (e_3_1) { e_3 = { error: e_3_1 }; }
+            catch (e_6_1) { e_6 = { error: e_6_1 }; }
             finally {
                 try {
                     if (_d && !_d.done && (_b = _c.return)) _b.call(_c);
                 }
-                finally { if (e_3) throw e_3.error; }
+                finally { if (e_6) throw e_6.error; }
             }
             return out;
         };
@@ -248,7 +304,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             return this.B(info.type, null, inputs);
         };
         Lua2Blocks.prototype.isVar = function (name) {
-            if (!this.assigned.has(name) || RESERVED.has(name) || this.procs.has(name))
+            if (!this.assigned.has(name) || this.scoped.has(name) || RESERVED.has(name) || this.procs.has(name))
                 return false;
             var low = name.toLowerCase();
             if (!this.caseOwner.has(low))
@@ -306,7 +362,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             return this.chain(blocks);
         };
         Lua2Blocks.prototype.rawExpr = function (n) {
-            var e_5, _a;
+            var e_8, _a;
             var s = this.src.slice(n.range[0], n.range[1]);
             try {
                 for (var _b = __values(this.comments), _c = _b.next(); !_c.done; _c = _b.next()) {
@@ -315,12 +371,12 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                         s = s.replace(c.raw, ' ');
                 }
             }
-            catch (e_5_1) { e_5 = { error: e_5_1 }; }
+            catch (e_8_1) { e_8 = { error: e_8_1 }; }
             finally {
                 try {
                     if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                 }
-                finally { if (e_5) throw e_5.error; }
+                finally { if (e_8) throw e_8.error; }
             }
             s = s.replace(/\s*\n\s*/g, ' ');
             this.raw++;
@@ -339,25 +395,48 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             }
             return out;
         };
-        Lua2Blocks.prototype.run = function () {
-            var e_6, _a, e_7, _b;
+        Lua2Blocks.prototype.references = function (n, names) {
             var _this = this;
+            if (!n || typeof n !== 'object')
+                return false;
+            if (n.type === 'Identifier')
+                return names.has(n.name);
+            if (n.type === 'MemberExpression')
+                return this.references(n.base, names);
+            if (n.type === 'TableKeyString')
+                return this.references(n.value, names);
+            return Object.keys(n).some(function (k) { return k !== 'loc' && k !== 'range' && _this.references(n[k], names); });
+        };
+        Lua2Blocks.prototype.run = function () {
+            var e_9, _a, e_10, _b;
+            var _this = this;
+            var rawLocals = new Set();
             try {
                 for (var _c = __values(this.ast.body), _d = _c.next(); !_d.done; _d = _c.next()) {
                     var st = _d.value;
-                    if (st.type === 'FunctionDeclaration' && st.identifier && st.identifier.type === 'Identifier' && !RESERVED.has(st.identifier.name)
-                        && st.parameters.every(function (p) { return p.type === 'Identifier' && _this.isVar(p.name); })) {
-                        var last = st.body[st.body.length - 1];
-                        this.procs.set(st.identifier.name, { params: st.parameters.map(function (p) { return p.name; }), returns: !!(last && last.type === 'ReturnStatement' && last.arguments.length === 1) });
+                    if (st.type === 'LocalStatement' && (st.variables.some(function (v) { return !_this.isVar(v.name); })
+                        || (st.variables.length === 1 && st.init[0] && st.init[0].type === 'FunctionDeclaration'))) {
+                        st.variables.forEach(function (v) { return rawLocals.add(v.name); });
                     }
+                    if (st.type !== 'FunctionDeclaration' || !st.identifier || st.identifier.type !== 'Identifier')
+                        continue;
+                    var name_3 = st.identifier.name;
+                    if (RESERVED.has(name_3) || !st.parameters.every(function (p) { return p.type === 'Identifier' && _this.isVar(p.name); })
+                        || (rawLocals.size && this.references(st.body, rawLocals))) {
+                        if (st.isLocal)
+                            rawLocals.add(name_3);
+                        continue;
+                    }
+                    var last = st.body[st.body.length - 1];
+                    this.procs.set(name_3, { params: st.parameters.map(function (p) { return p.name; }), returns: !!(last && last.type === 'ReturnStatement' && last.arguments.length === 1) });
                 }
             }
-            catch (e_6_1) { e_6 = { error: e_6_1 }; }
+            catch (e_9_1) { e_9 = { error: e_9_1 }; }
             finally {
                 try {
                     if (_d && !_d.done && (_a = _c.return)) _a.call(_c);
                 }
-                finally { if (e_6) throw e_6.error; }
+                finally { if (e_9) throw e_9.error; }
             }
             var tops = [];
             var loose = [];
@@ -369,9 +448,12 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                 for (var _e = __values(this.ast.body), _f = _e.next(); !_f.done; _f = _e.next()) {
                     var st = _f.value;
                     var cm = this.comments_(st.range[0]);
-                    if (st.type === 'LocalStatement' && !st.init.length && st.variables.every(function (v) { return _this.isVar(v.name); })) {
+                    if (st.type === 'LocalStatement' && (!st.init.length || st.variables.length > 1)
+                        && st.variables.every(function (v) { return _this.isVar(v.name); })) {
                         st.variables.forEach(function (v) { return _this.varField(v.name); });
                         loose.push.apply(loose, __spreadArray([], __read(cm), false));
+                        if (st.init.length)
+                            loose.push(this.rawStmt(__assign(__assign({}, st), { range: [st.variables[0].range[0], st.range[1]] })));
                         continue;
                     }
                     var hat = this.hat(st) || this.procDef(st);
@@ -384,12 +466,12 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                     loose.push.apply(loose, __spreadArray(__spreadArray([], __read(cm), false), __read([].concat(this.stmt(st, false))), false));
                 }
             }
-            catch (e_7_1) { e_7 = { error: e_7_1 }; }
+            catch (e_10_1) { e_10 = { error: e_10_1 }; }
             finally {
                 try {
                     if (_f && !_f.done && (_b = _e.return)) _b.call(_e);
                 }
-                finally { if (e_7) throw e_7.error; }
+                finally { if (e_10) throw e_10.error; }
             }
             loose.push.apply(loose, __spreadArray([], __read(this.comments_(Infinity)), false));
             flush();
@@ -409,7 +491,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             return { state: state, raw: this.raw, real: this.real };
         };
         Lua2Blocks.prototype.count = function (b) {
-            var e_8, _a;
+            var e_11, _a;
             var n = 1;
             if (b.inputs)
                 try {
@@ -419,12 +501,12 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                             n += this.count(v.block) - (v.block.inputs || v.block.next ? 0 : 1);
                     }
                 }
-                catch (e_8_1) { e_8 = { error: e_8_1 }; }
+                catch (e_11_1) { e_11 = { error: e_11_1 }; }
                 finally {
                     try {
                         if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                     }
-                    finally { if (e_8) throw e_8.error; }
+                    finally { if (e_11) throw e_11.error; }
                 }
             if (b.next)
                 n += this.count(b.next.block);
@@ -443,9 +525,12 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
         Lua2Blocks.prototype.fnArg = function (call, i) { var a = this.args(call)[i]; return a && a.type === 'FunctionDeclaration' ? a : null; };
         Lua2Blocks.prototype.paramsFix = function (fn, want) {
             var got = fn.parameters.map(function (p) { return (p.type === 'Identifier' ? p.name : '...'); });
+            var extra = new Set(want.filter(function (w) { return !got.includes(w); }));
+            if (extra.size && this.references(fn.body, extra))
+                return null;
             var pairs = got.map(function (g, i) { return [g, want[i]]; }).filter(function (_a) {
                 var _b = __read(_a, 2), g = _b[0], w = _b[1];
-                return w && g !== w && g !== '_';
+                return w && g !== w;
             });
             if (got.length > want.length || got.includes('...'))
                 return null;
@@ -462,7 +547,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             return this.chain(__spreadArray(__spreadArray([], __read(fix), false), [body], false));
         };
         Lua2Blocks.prototype.hat = function (st) {
-            var e_9, _a;
+            var e_12, _a;
             var _this = this;
             if (st.type !== 'CallStatement')
                 return null;
@@ -484,7 +569,8 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             if (p === 'Services.RunService.Heartbeat.Connect' && fn0 && a.length === 1) {
                 var b = fn0.body;
                 var guard = b[0] && b[0].type === 'IfStatement' && norm(this.text(b[0])) === 'if not Services.PlayerService.InGame() then return end' ? 1 : 0;
-                return done('lc_on_tick', null, null, this.hatBody(fn0, [], guard));
+                if (guard && !fn0.parameters.length)
+                    return done('lc_on_tick', null, null, this.hatBody(fn0, [], guard));
             }
             if (p === 'Services.BindService.CreateBind' && a.length === 1 && a[0].type === 'TableConstructorExpression') {
                 var f_1 = {};
@@ -496,12 +582,12 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                         f_1[x.key.name] = x.value;
                     }
                 }
-                catch (e_9_1) { e_9 = { error: e_9_1 }; }
+                catch (e_12_1) { e_12 = { error: e_12_1 }; }
                 finally {
                     try {
                         if (_c && !_c.done && (_a = _b.return)) _a.call(_b);
                     }
-                    finally { if (e_9) throw e_9.error; }
+                    finally { if (e_12) throw e_12.error; }
                 }
                 var keys = Object.keys(f_1).sort().join(',');
                 var key = f_1.bind && this.dot(f_1.bind);
@@ -571,6 +657,8 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                     if (st.variables.length !== 1 || st.init.length > 1)
                         return null;
                     var t = st.variables[0], v = st.init[0];
+                    if (st.type === 'LocalStatement' && !this.top.has(st))
+                        return null;
                     if (t.type === 'Identifier' && this.isVar(t.name)) {
                         if (!v)
                             return this.B('variables_set', { VAR: this.varField(t.name) }, { VALUE: { block: this.B('logic_null') } });
@@ -626,8 +714,11 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                 case 'ForNumericStatement': {
                     if (!this.isVar(st.variable.name))
                         return null;
+                    var from = Number(this.text(st.start)), to = Number(this.text(st.end));
+                    var by = st.step ? Number(this.text(st.step)) : 1;
+                    var signed = !Number.isFinite(from + to + by) || by === 0 || (to - from) * by < 0;
                     var b = this.body(st.body, st.range[1]);
-                    return this.B('controls_for', { VAR: this.varField(st.variable.name) }, Object.assign({
+                    return this.B(signed ? 'lc_numeric_for' : 'controls_for', { VAR: this.varField(st.variable.name) }, Object.assign({
                         FROM: { block: this.expr(st.start, 'Number') }, TO: { block: this.expr(st.end, 'Number') }, BY: { block: st.step ? this.expr(st.step, 'Number') : this.num(1) },
                     }, b ? { DO: { block: b } } : {}));
                 }

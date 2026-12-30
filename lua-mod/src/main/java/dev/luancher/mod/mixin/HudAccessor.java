@@ -13,6 +13,7 @@ public interface HudAccessor {
     @Accessor("title") Component luancher$title();
     @Accessor("subtitle") Component luancher$subtitle();
     @Accessor("titleTime") int luancher$titleTime();
+    @Accessor("titleTime") void luancher$setTitleTime(int remaining);
     @Accessor("titleFadeInTime") int luancher$titleFadeIn();
     @Accessor("titleStayTime") int luancher$titleStay();
     @Accessor("titleFadeOutTime") int luancher$titleFadeOut();

@@ -23,6 +23,7 @@ final class Render3D {
 
     /** One end of a line, or the target of a box. */
     static final class Anchor {
+        DrawingTarget target;
         String type = "point";       // point, entity, block, camera
         double x, y, z;              // point / block position; entity: x = id, y = height fraction (0 feet, 0.5 center, 1 top)
     }
@@ -53,7 +54,7 @@ final class Render3D {
 
     static void register(Map<String, LuaApi.Native> n) {
         n.put("r3New", (sc, l) -> {
-            if (SHAPES.size() > 4000) throw new IllegalStateException("Too many drawings (limit 4000)");
+            if (SHAPES.size() >= 4000) throw new IllegalStateException("Too many drawings (limit 4000)");
             Shape s = new Shape(nextId++, sc, LuaApi.str(l, 1).equals("box"));
             SHAPES.put(s.id, s);
             return of((double) s.id);
@@ -64,6 +65,7 @@ final class Render3D {
             Anchor a = l.toNumber(2) == 2 ? s.b : s.a;
             a.type = LuaApi.str(l, 3);
             a.x = l.isNoneOrNil(4) ? 0 : l.toNumber(4);
+            a.target = a.type.equals("entity") ? DrawingTarget.capture((int) a.x) : null;
             a.y = l.isNoneOrNil(5) ? 0 : l.toNumber(5);
             a.z = l.isNoneOrNil(6) ? 0 : l.toNumber(6);
             return NONE;
@@ -109,7 +111,7 @@ final class Render3D {
     private static Vec3 resolve(Minecraft mc, Anchor a, float pt, Vec3 eye) {
         return switch (a.type) {
             case "entity" -> {
-                Entity e = mc.level.getEntity((int) a.x);
+                Entity e = a.target.resolve(mc.level);
                 if (e == null || e.isRemoved()) yield null;
                 AABB box = interpolatedBox(e, pt);
                 yield new Vec3((box.minX + box.maxX) / 2, box.minY + (box.maxY - box.minY) * a.y, (box.minZ + box.maxZ) / 2);
@@ -121,44 +123,43 @@ final class Render3D {
     }
 
     static AABB interpolatedBox(Entity e, float pt) {
-        return e.getBoundingBox().move(e.getPosition(pt).subtract(e.position()));
+        AABB current = e.getBoundingBox();
+        if (e.xo == e.getX() && e.yo == e.getY() && e.zo == e.getZ()) return current;
+        Vec3 pos = e.getPosition(pt);
+        return current.move(pos.x - e.getX(), pos.y - e.getY(), pos.z - e.getZ());
     }
 
     /** Called once per frame while the world's gizmos are collected (LevelRendererMixin). */
     static void drawFrame() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) return;
-        try {
-            float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-            Camera cam = mc.gameRenderer.mainCamera();
-            Vec3 camPos = cam.position();
-            var f = cam.forwardVector();
-            // Tracers start just in front of the camera: a line from the eye itself would be a single point.
-            Vec3 eye = camPos.add(f.x() * 0.6, f.y() * 0.6, f.z() * 0.6);
-            WorldEdits.drawGizmos(pt);
-            for (Shape s : SHAPES.values()) {
-                if (!s.visible) continue;
-                if (s.box) {
-                    drawBox(mc, s, pt, camPos);
-                    continue;
-                }
-                Vec3 p1 = resolve(mc, s.a, pt, eye), p2 = resolve(mc, s.b, pt, eye);
-                if (p1 == null || p2 == null) continue;
-                if (p2.distanceTo(camPos) > s.maxDistance && p1.distanceTo(camPos) > s.maxDistance) continue;
-                var g = Gizmos.line(p1, p2, argb(s.color, s.transparency), s.thickness);
-                if (s.onTop) g.setAlwaysOnTop();
+        float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        Camera cam = mc.gameRenderer.mainCamera();
+        Vec3 camPos = cam.position();
+        var f = cam.forwardVector();
+        // Tracers start just in front of the camera: a line from the eye itself would be a single point.
+        Vec3 eye = camPos.add(f.x() * 0.6, f.y() * 0.6, f.z() * 0.6);
+        WorldEdits.drawGizmos(pt);
+        for (Shape s : SHAPES.values()) {
+            if (!s.visible) continue;
+            if (s.box) {
+                drawBox(mc, s, pt, camPos);
+                continue;
             }
-            Billboards.drawTracers(mc, pt, eye);
-        } catch (Throwable ignored) {
-            // a drawing must never break the frame
+            Vec3 p1 = resolve(mc, s.a, pt, eye), p2 = resolve(mc, s.b, pt, eye);
+            if (p1 == null || p2 == null) continue;
+            if (p2.distanceTo(camPos) > s.maxDistance && p1.distanceTo(camPos) > s.maxDistance) continue;
+            var g = Gizmos.line(p1, p2, argb(s.color, s.transparency), s.thickness);
+            if (s.onTop) g.setAlwaysOnTop();
         }
+        Billboards.drawTracers(mc, pt, eye);
     }
 
     private static void drawBox(Minecraft mc, Shape s, float pt, Vec3 camPos) {
         AABB box;
         switch (s.a.type) {
             case "entity" -> {
-                Entity e = mc.level.getEntity((int) s.a.x);
+                Entity e = s.a.target.resolve(mc.level);
                 if (e == null || e.isRemoved()) return;
                 box = interpolatedBox(e, pt);
             }

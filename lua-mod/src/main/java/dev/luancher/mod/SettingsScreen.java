@@ -9,6 +9,8 @@ import java.util.Locale;
 
 /** Luancher settings: GUI scale independent from Minecraft, editor options, indicator. */
 public final class SettingsScreen extends ScaledScreen {
+    @Override ScreenLayout.Panel panel() { return ScreenLayout.Panel.SETTINGS; }
+
     private final Screen parent;
     private final ClientConfig cfg = ClientConfig.get();
     private double pendingScale;
@@ -60,8 +62,8 @@ public final class SettingsScreen extends ScaledScreen {
         toggle(g, mx, my, ry + ROW * 8, "Debug: target entity", cfg.debugTargetEntity);
         toggle(g, mx, my, ry + ROW * 9, "Debug: your position, velocity, rotation", cfg.debugPlayer);
         toggle(g, mx, my, ry + ROW * 10, "Luancher logo in the top left corner", cfg.showLogo);
-        Ui.text(g, font, "Minecraft GUI scale " + minecraft.getWindow().getGuiScale() + ", Luancher " + String.format(Locale.ROOT, "%.2f", cfg.uiSize)
-            + (cfg.smoothFont ? "" : "  (pixel font: use 1, 2, 3 or 4)"), x + 10, ry + ROW * 11 + 2, Ui.MUTED);
+        Ui.text(g, font, Ui.fit(font, "Minecraft GUI scale " + minecraft.getWindow().getGuiScale() + ", Luancher " + String.format(Locale.ROOT, "%.2f", cfg.uiSize)
+            + (cfg.smoothFont ? "" : "  (pixel font: use 1, 2, 3 or 4)"), W - 20), x + 10, ry + ROW * 11 + 2, Ui.MUTED);
         int by = y + H - 26;
         int bw = (W - 30) / 4;
         String[] steps = {"−", "+", "Reset"};

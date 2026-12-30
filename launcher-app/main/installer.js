@@ -3,7 +3,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const paths = require('./paths');
-const { getJson, download, runPool, isValid } = require('./net');
+const { getJson, download, runPool, isValid, explain, sha1File } = require('./net');
 const { rulesAllow, mavenPath, libraryKey, OS_NAME } = require('./rules');
 
 const VERSION_MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
@@ -22,19 +22,41 @@ async function readJsonIfExists(file) {
 
 async function writeJson(file, data) {
   await fsp.mkdir(path.dirname(file), { recursive: true });
-  await fsp.writeFile(file, JSON.stringify(data, null, 2));
+  await fsp.writeFile(file + '.tmp', JSON.stringify(data, null, 2));
+  await fsp.rename(file + '.tmp', file);
+}
+
+// Refresh metadata once a day. Keep the last complete response for offline launches.
+async function metadata(key, url, fallback = null) {
+  const file = path.join(paths.versions, '.metadata', key + '.json');
+  const cached = await readJsonIfExists(file);
+  if (cached && Date.now() - (await fsp.stat(file)).mtimeMs < 86400000) return cached;
+  let fresh;
+  try { fresh = await getJson(url, cached || fallback ? 1 : 3); }
+  catch (e) {
+    if (cached || fallback) return cached || fallback;
+    throw e;
+  }
+  await writeJson(file, fresh);
+  return fresh;
+}
+
+let pendingVersions;
+function versionManifest() {
+  pendingVersions ||= metadata('versions', VERSION_MANIFEST).finally(() => { pendingVersions = null; });
+  return pendingVersions;
 }
 
 async function latestFabricLoader(mcVersion) {
-  const list = await getJson(`${FABRIC_META}/versions/loader/${encodeURIComponent(mcVersion)}`);
+  const list = await metadata('loader-' + mcVersion, `${FABRIC_META}/versions/loader/${encodeURIComponent(mcVersion)}`);
   const stable = list.find(e => e.loader.stable) || list[0];
-  if (!stable) throw new Error(`Fabric does not support Minecraft ${mcVersion} yet`);
+  if (!stable) throw new Error('Fabric is unavailable for this version. Choose another Minecraft version or use Vanilla.');
   return stable.loader.version;
 }
 
 /** Releases from the newest down to 1.21, each with {id, lua} (lua = the Lua mod works on it). */
 async function listReleases() {
-  const manifest = await getJson(VERSION_MANIFEST);
+  const manifest = await versionManifest();
   const releases = manifest.versions.filter(v => v.type === 'release').map(v => v.id);
   const end = releases.indexOf(OLDEST_VERSION);
   const list = end >= 0 ? releases.slice(0, end + 1) : releases.slice(0, 30);
@@ -43,20 +65,18 @@ async function listReleases() {
 }
 
 /** Loads the vanilla version JSON (downloading it when needed). */
-async function vanillaVersion(mcVersion, offline) {
-  const file = path.join(paths.versions, mcVersion, `${mcVersion}.json`);
+async function vanillaVersion(mcVersion) {
+  const file = path.join(paths.versions, mcVersion, mcVersion + '.json');
   const cached = await readJsonIfExists(file);
-  if (cached && offline) return cached;
-  try {
-    const manifest = await getJson(VERSION_MANIFEST);
-    const entry = manifest.versions.find(v => v.id === mcVersion);
-    if (!entry) throw new Error(`Minecraft ${mcVersion} is not in Mojang's version list`);
-    await download({ url: entry.url, dest: file, sha1: entry.sha1 });
-    return JSON.parse(await fsp.readFile(file, 'utf8'));
-  } catch (err) {
-    if (cached) return cached;
-    throw err;
-  }
+  let manifest;
+  try { manifest = await versionManifest(); }
+  catch (e) { if (cached) return cached; throw e; }
+  const entry = manifest.versions.find(v => v.id === mcVersion);
+  if (!entry && cached) return cached;
+  if (!entry) throw new Error('Minecraft version unavailable. Check your connection or choose another version.');
+  // Never reuse a cached JSON that failed a published digest.
+  await download({ url: entry.url, dest: file, sha1: entry.sha1 });
+  return JSON.parse(await fsp.readFile(file, 'utf8'));
 }
 
 async function fabricProfile(mcVersion, loaderVersion) {
@@ -95,17 +115,23 @@ function resolveLibraries(vanilla, fabric) {
 }
 
 async function installJava(component, report) {
-  const all = await getJson(JAVA_RUNTIMES);
-  const platform = process.arch === 'arm64' ? 'windows-arm64' : 'windows-x64';
-  const entry = all[platform] && all[platform][component] && all[platform][component][0];
-  if (!entry) throw new Error(`Mojang has no Java ${component} for ${platform}`);
   const dir = path.join(paths.runtime, component);
   const marker = path.join(dir, '.luancher-version');
   const java = path.join(dir, 'bin', 'javaw.exe');
-  try {
-    if ((await fsp.readFile(marker, 'utf8')) === entry.manifest.sha1 && fs.existsSync(java)) return java;
-  } catch { /* not installed yet */ }
-  const manifest = await getJson(entry.manifest.url);
+  const installed = await fsp.readFile(marker, 'utf8').catch(() => '');
+  const ready = installed && await isValid(java);
+  const all = await metadata('java', JAVA_RUNTIMES, ready ? {} : null);
+  const platform = process.arch === 'arm64' ? 'windows-arm64' : 'windows-x64';
+  const entry = all[platform] && all[platform][component] && all[platform][component][0];
+  const runtimeIndex = path.join(dir, '.manifest.json');
+  // Old installations only had a version marker. Keep them usable offline.
+  // With a manifest, verify the executable and the rest of the runtime too.
+  const current = ready && (!entry || installed === entry.manifest.sha1);
+  if (current && !fs.existsSync(runtimeIndex)) return java;
+  if (entry) await download({ ...entry.manifest, dest: runtimeIndex });
+  else if (!current || !await isValid(runtimeIndex, installed)) throw new Error('Java is unavailable. Reconnect or select a compatible Java in Settings.');
+  const manifest = JSON.parse(await fsp.readFile(runtimeIndex, 'utf8'));
+  if (!current) await fsp.rm(marker, { force: true });
   const files = Object.entries(manifest.files);
   for (const [rel, info] of files) {
     if (info.type === 'directory') await fsp.mkdir(path.join(dir, rel), { recursive: true });
@@ -113,8 +139,9 @@ async function installJava(component, report) {
   const tasks = files.filter(([, info]) => info.type === 'file').map(([rel, info]) => () => download({
     url: info.downloads.raw.url, dest: path.join(dir, rel), sha1: info.downloads.raw.sha1, size: info.downloads.raw.size,
   }));
-  await runPool(tasks, 16, (d, t) => report('java', `Java ${entry.version.name}`, d, t));
-  await fsp.writeFile(marker, entry.manifest.sha1);
+  await runPool(tasks, 8, (d, t) => report('java', 'Java ' + (entry?.version.name || component), d, t));
+  if (!await isValid(java)) throw new Error('Java could not start. Check Custom Java and JVM arguments.');
+  if (!current) await fsp.writeFile(marker, entry.manifest.sha1);
   return java;
 }
 
@@ -126,7 +153,8 @@ async function installAssets(vanilla, report) {
     mirrors: [path.join(paths.officialMinecraft, 'assets', 'indexes', `${idx.id}.json`)],
   });
   const index = JSON.parse(await fsp.readFile(indexFile, 'utf8'));
-  const tasks = Object.values(index.objects).map(obj => () => {
+  const unique = new Map(Object.values(index.objects).map(obj => [obj.hash, obj]));
+  const tasks = [...unique.values()].map(obj => () => {
     const rel = `${obj.hash.slice(0, 2)}/${obj.hash}`;
     return download({
       url: `${RESOURCES_URL}/${rel}`, dest: path.join(paths.assets, 'objects', rel), sha1: obj.hash, size: obj.size,
@@ -139,14 +167,24 @@ async function installAssets(vanilla, report) {
 async function installFabricApi(mcVersion, modsDir, report) {
   report('mods', 'Fabric API', 0, 1);
   const query = `game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}&loaders=${encodeURIComponent('["fabric"]')}`;
-  const versions = await getJson(`${MODRINTH}/project/fabric-api/version?${query}`);
-  if (!versions.length) throw new Error(`No Fabric API for Minecraft ${mcVersion}`);
-  const file = versions[0].files.find(f => f.primary) || versions[0].files[0];
   await fsp.mkdir(modsDir, { recursive: true });
-  for (const name of await fsp.readdir(modsDir)) {
-    if (/^fabric-api-.*\.jar$/.test(name) && name !== file.filename) await fsp.unlink(path.join(modsDir, name));
+  const installed = (await fsp.readdir(modsDir)).filter(n => /^fabric-api-.*\.jar$/i.test(n));
+  const local = installed.length === 1 && await isValid(path.join(modsDir, installed[0]));
+  const offline = [];
+  const versions = await metadata('fabric-' + mcVersion, `${MODRINTH}/project/fabric-api/version?${query}`, local ? offline : null);
+  const version = versions.find(v => v.loaders.includes('fabric') && v.game_versions.includes(mcVersion));
+  if (!version && versions !== offline) throw new Error('A required mod is missing or incompatible. Check the Minecraft and Fabric versions.');
+  if (version) {
+    const file = version.files.find(f => f.primary) || version.files[0];
+    if (!file || !/^fabric-api-[^\\/:*?"<>|]+\.jar$/i.test(file.filename) ||
+        !/^[a-f0-9]{40}$/i.test(file.hashes?.sha1)) throw new Error('Download unavailable. Check your connection and try again later.');
+    const target = path.join(modsDir, file.filename);
+    const cache = path.join(paths.versions, '.fabric-api', file.hashes.sha1 + '.jar');
+    const spec = { url: file.url, sha1: file.hashes.sha1, size: file.size };
+    await download({ ...spec, dest: cache, mirrors: [target] });
+    await download({ ...spec, dest: target, mirrors: [cache] });
+    for (const name of installed) if (name !== file.filename) await fsp.unlink(path.join(modsDir, name));
   }
-  await download({ url: file.url, dest: path.join(modsDir, file.filename), sha1: file.hashes.sha1, size: file.size });
   report('mods', 'Fabric API', 1, 1);
 }
 
@@ -161,23 +199,42 @@ async function installLuaMod(modsDir, bundledModsDir) {
   try { bundled = (await fsp.readdir(bundledModsDir)).filter(n => n.endsWith('.jar')); } catch { return false; }
   if (!bundled.length) return false;
   await fsp.mkdir(modsDir, { recursive: true });
+  for (const name of bundled) {
+    const source = path.join(bundledModsDir, name);
+    const dest = path.join(modsDir, name);
+    if (await isValid(dest, await sha1File(source))) continue;
+    await fsp.copyFile(source, dest + '.tmp');
+    await fsp.rename(dest + '.tmp', dest);
+  }
   for (const name of await fsp.readdir(modsDir)) {
     if (/^luancher-lua-.*\.jar$/.test(name) && !bundled.includes(name)) await fsp.unlink(path.join(modsDir, name));
   }
-  for (const name of bundled) await fsp.copyFile(path.join(bundledModsDir, name), path.join(modsDir, name));
   return true;
 }
 
-/**
- * Makes sure everything needed to start `instance` is present and returns a launch plan.
- * `report(stage, label, done, total)` is called with progress.
- */
+async function customJava(value, required) {
+  const java = value.trim().replace(/^"(.+)"$/, '$1');
+  const error = 'Select javaw.exe or java.exe, or clear Custom Java to use Mojang Java.';
+  if (!path.isAbsolute(java) || !/^javaw?\.exe$/i.test(path.basename(java)) || !await isValid(java)) throw new Error(error);
+  const release = await fsp.readFile(path.join(path.dirname(java), '..', 'release'), 'utf8').catch(() => '');
+  const major = /^JAVA_VERSION="(?:1\.)?(\d+)/m.exec(release);
+  if (major && required && Number(major[1]) < required) throw new Error(`Java ${required}+ · ` + error);
+  return java;
+}
+
+/** Validate and install the files required to start this instance. */
 async function prepare(instance, { report, bundledModsDir }) {
+  try { return await prepareGame(instance, report, bundledModsDir); }
+  catch (e) { throw explain(e); }
+}
+
+async function prepareGame(instance, report, bundledModsDir) {
   const mcVersion = instance.mcVersion;
   const official = paths.officialMinecraft;
 
   report('meta', 'Checking the version', 0, 1);
   const vanilla = await vanillaVersion(mcVersion);
+  const custom = instance.javaPath?.trim() ? await customJava(instance.javaPath, vanilla.javaVersion?.majorVersion) : null;
   let fabric = null;
   if (instance.loader === 'fabric') {
     if (!instance.loaderVersion) instance.loaderVersion = await latestFabricLoader(mcVersion);
@@ -188,8 +245,10 @@ async function prepare(instance, { report, bundledModsDir }) {
   const client = vanilla.downloads.client;
   report('client', `Minecraft ${mcVersion}`, 0, 1);
   await download({ url: client.url, dest: clientJar, sha1: client.sha1, size: client.size,
+    progress: (done, total) => report('client', 'Minecraft ' + mcVersion, done, total),
     mirrors: [path.join(official, 'versions', mcVersion, `${mcVersion}.jar`)] });
 
+  report('client', 'Minecraft ' + mcVersion, 1, 1);
   const libraries = resolveLibraries(vanilla, fabric);
   await runPool(libraries.map(lib => () => download({
     url: lib.url, dest: path.join(paths.libraries, lib.path), sha1: lib.sha1, size: lib.size,
@@ -206,13 +265,17 @@ async function prepare(instance, { report, bundledModsDir }) {
   }
 
   const javaComponent = (vanilla.javaVersion && vanilla.javaVersion.component) || 'java-runtime-epsilon';
-  const java = instance.javaPath || await installJava(javaComponent, report);
+  const java = custom || await installJava(javaComponent, report);
 
   const gameDir = paths.instanceDir(instance.id);
   const modsDir = path.join(gameDir, 'mods');
   for (const sub of ['mods', 'scripts', 'config', 'logs']) await fsp.mkdir(path.join(gameDir, sub), { recursive: true });
   if (fabric) {
-    await installFabricApi(mcVersion, modsDir, report);
+    // A modpack can pin Fabric API. Do not silently replace its verified build.
+    const pin = instance.packApi;
+    if (pin && /^fabric-api-[^\\/:*?"<>|]+\.jar$/i.test(pin.file) && /^[a-f0-9]{40}$/i.test(pin.sha1)) {
+      if (!await isValid(path.join(modsDir, pin.file), pin.sha1)) throw new Error('Checksum mismatch. Retry the download.');
+    } else await installFabricApi(mcVersion, modsDir, report);
     // The Lua mod only loads on the version it was built for; on others it would crash the game.
     if (luaSupported(instance)) await installLuaMod(modsDir, bundledModsDir);
     else await removeLuaMod(modsDir);
@@ -228,4 +291,4 @@ async function isInstalled(instance) {
   return isValid(jar);
 }
 
-module.exports = { prepare, isInstalled, listReleases, latestFabricLoader, luaSupported, LUA_MC_VERSION };
+module.exports = { prepare, customJava, isInstalled, listReleases, latestFabricLoader, luaSupported, LUA_MC_VERSION };

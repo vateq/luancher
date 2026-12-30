@@ -2,7 +2,6 @@ package dev.luancher.mod;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 
@@ -18,11 +17,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -34,20 +31,27 @@ import java.util.concurrent.TimeUnit;
  *
  * <pre>
  * GET  /status              {inGame, player, minecraft, running: [...]}
- * GET  /scripts             [{name, running, executions}]
+ * GET  /scripts             [{name, running, executions, lastExecution?, lastStatus?,
+ *                            errorKind?, lastError? (preview), errorCount?, errorLine? (1-based)}]
  * GET  /logs?since=N        {entries: [{seq, time, level, source, text}], next}
  * GET  /completions         completions.txt
  * POST /eval   {code}       runs Lua in the console state (like the F9 console)
  * POST /run    {name}       reads scripts/&lt;name&gt; from disk and runs it (a new execution; /execute is the same)
- * POST /reset               ends all running code and undoes its game changes (/clear, /stop, /stopall are aliases)
+ * GET  /debug/state         {paused, features: ["profile", "conditions"], ...} (also available while paused)
+ * POST /debug/profile {name, execution?} retrieves the latest or a specific execution's profile
+ * POST /debug/breakpoints {name, lines} replaces up to 1024 lines (numbers or {line, condition?}). [] clears them.
+ * POST /reset {name?}       ends the runs of one script, or all code without a name, and undoes their game changes
+ *                           (/clear, /stop, /stopall are aliases)
  * </pre>
  */
 final class Bridge {
     private Bridge() {}
 
+    private static final int ERROR_PREVIEW = 256;
     private static final Gson GSON = new Gson();
     private static ServerSocket server;
     private static String token;
+    private static final java.util.concurrent.Semaphore REQUESTS = new java.util.concurrent.Semaphore(24);
 
     static Path file() { return FabricLoader.getInstance().getGameDir().resolve("luancher-bridge.json"); }
 
@@ -60,7 +64,7 @@ final class Bridge {
             StringBuilder sb = new StringBuilder();
             for (byte x : b) sb.append(String.format("%02x", x));
             token = sb.toString();
-            server = new ServerSocket(0, 16, InetAddress.getLoopbackAddress());
+            server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             Map<String, Object> info = new LinkedHashMap<>();
             info.put("port", server.getLocalPort());
             info.put("token", token);
@@ -100,9 +104,10 @@ final class Bridge {
         while (!server.isClosed()) {
             try {
                 Socket s = server.accept();
-                Thread t = new Thread(() -> handle(s), "Luancher bridge request");
-                t.setDaemon(true);
-                t.start();
+                if (!REQUESTS.tryAcquire()) { s.close(); continue; }
+                Thread.ofVirtual().name("Luancher bridge request").start(() -> {
+                    try { handle(s); } finally { REQUESTS.release(); }
+                });
             } catch (IOException e) {
                 return;
             }
@@ -112,38 +117,49 @@ final class Bridge {
     private static void handle(Socket s) {
         try (s) {
             s.setSoTimeout(10000);
-            InputStream in = new BufferedInputStream(s.getInputStream());
-            String requestLine = readLine(in);
-            if (requestLine == null) return;
-            String[] parts = requestLine.split(" ");
-            if (parts.length < 2) return;
-            String method = parts[0], target = parts[1];
-            Map<String, String> headers = new HashMap<>();
-            String line;
-            while ((line = readLine(in)) != null && !line.isEmpty()) {
-                int c = line.indexOf(':');
-                if (c > 0) headers.put(line.substring(0, c).trim().toLowerCase(java.util.Locale.ROOT), line.substring(c + 1).trim());
-            }
-            int len = 0;
-            try { len = Integer.parseInt(headers.getOrDefault("content-length", "0")); } catch (NumberFormatException ignored) {}
-            if (len > 4 * 1024 * 1024) { send(s.getOutputStream(), 413, "{\"error\":\"too big\"}"); return; }
-            byte[] body = in.readNBytes(len);
-            OutputStream out = s.getOutputStream();
-            if (method.equals("OPTIONS")) { send(out, 204, ""); return; }
-            if (!token.equals(headers.get("x-luancher-token"))) { send(out, 401, "{\"error\":\"bad token\"}"); return; }
-            String path = target, query = "";
-            int q = target.indexOf('?');
-            if (q >= 0) { path = target.substring(0, q); query = target.substring(q + 1); }
-            Object result = route(method, path, query, new String(body, StandardCharsets.UTF_8));
-            if (result instanceof String str && path.equals("/completions")) sendRaw(out, 200, "text/plain; charset=utf-8", str);
-            else send(out, 200, GSON.toJson(result));
-        } catch (Exception e) {
-            try { send(s.getOutputStream(), 500, GSON.toJson(Map.of("error", String.valueOf(e.getMessage())))); } catch (Exception ignored) {}
-        }
+            handle(new BufferedInputStream(s.getInputStream()), s.getOutputStream(), s.getLocalPort(), token);
+        } catch (IOException ignored) { /* peer disconnected */ }
     }
 
-    private static Object route(String method, String path, String query, String body) throws Exception {
-        JsonObject json = body.isBlank() ? new JsonObject() : JsonParser.parseString(body).getAsJsonObject();
+    static void handle(InputStream in, OutputStream out, int port, String requestToken) throws IOException {
+        BridgeRequest request;
+        Object result;
+        try {
+            request = BridgeRequest.read(in, port, requestToken);
+            if (request == null) return;
+            result = route(request.method(), request.path(), request.query(), request.payload());
+        } catch (BridgeRequest.Rejected e) {
+            send(out, e.status, Map.of("error", e.getMessage()));
+            return;
+        } catch (Exception e) {
+            Throwable cause = e instanceof java.util.concurrent.ExecutionException ? e.getCause() : e;
+            boolean timeout = cause instanceof java.util.concurrent.TimeoutException;
+            int status = timeout ? 504 : cause instanceof IllegalArgumentException ? 400 : 500;
+            String message = timeout ? "The game did not answer in time" : String.valueOf(cause.getMessage());
+            send(out, status, Map.of("error", message));
+            return;
+        }
+        if (result instanceof String str && request.path().equals("/completions")) sendRaw(out, 200, "text/plain; charset=utf-8", str);
+        else send(out, 200, result);
+    }
+
+    // The launcher polls the whole list. Bound each preview before serializing, even for
+    // JSON-escaped text. Only the detached row changes. F9 and /logs retain the traceback.
+    static List<Map<String, Object>> scriptList(List<String> names) {
+        List<Map<String, Object>> rows = new ArrayList<>(names.size());
+        for (String name : names) {
+            var row = ScriptManager.scriptStatus(name);
+            if (row.get("lastError") instanceof String text && text.length() > ERROR_PREVIEW) {
+                int end = ERROR_PREVIEW - 1;
+                if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+                row.put("lastError", text.substring(0, end) + "…");
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private static Object route(String method, String path, String query, JsonObject json) throws Exception {
         return switch (method + " " + path) {
             case "GET /status" -> onMain(() -> {
                 Minecraft mc = Minecraft.getInstance();
@@ -158,16 +174,7 @@ final class Bridge {
             });
             case "GET /scripts" -> onMain(() -> {
                 ScriptManager.refresh();
-                List<Object> list = new ArrayList<>();
-                for (String name : ScriptManager.files()) {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("name", name);
-                    long n = ScriptManager.runningCount(name);
-                    m.put("running", n > 0);
-                    m.put("executions", n);
-                    list.add(m);
-                }
-                return list;
+                return scriptList(ScriptManager.files());
             });
             case "GET /logs" -> {
                 long since = 0;
@@ -195,70 +202,105 @@ final class Bridge {
                 }
             }
             case "POST /eval" -> {
-                String code = json.has("code") ? json.get("code").getAsString() : "";
+                if (!json.has("code")) throw new IllegalArgumentException("Missing code string");
+                String code = json.get("code").getAsString();
                 yield onMain(() -> {
                     LuaLog.add(LuaLog.Level.INPUT, "launcher", code.length() > 300 ? code.substring(0, 300) + "…" : code);
                     LuancherApi.chatRun = false;
                     ScriptManager.console().eval(code);
-                    return Map.of("ok", true);
+                    String error = ScriptManager.console().lastError();
+                    return error == null ? Map.of("ok", true) : Map.of("ok", false, "error", error);
                 });
             }
             case "POST /run", "POST /execute" -> {
-                String name = json.get("name").getAsString();
+                String name = requiredString(json, "name");
+                boolean profile = json.has("profile") && json.get("profile").getAsBoolean();
                 yield onMain(() -> {
                     ScriptManager.refresh();
                     if (!ScriptManager.files().contains(name)) return Map.of("ok", false, "error", "No script " + name);
-                    LuaScript sc = ScriptManager.execute(name);
-                    return Map.of("ok", sc != null, "running", sc != null && sc.isRunning());
+                    LuaScript sc = ScriptManager.execute(name, profile);
+                    if (sc.lastError() != null) return Map.of("ok", false, "running", false, "error", sc.lastError());
+                    return Map.of("ok", true, "running", sc.isRunning(), "execution", sc.execution);
                 });
             }
-            case "POST /reset", "POST /clear", "POST /stopall", "POST /stop" -> onMain(() -> { ScriptManager.reset(); return Map.of("ok", true); });
+            case "POST /debug/profile" -> {
+                // Older launchers probe with {} and match the exact missing-name error, even while paused.
+                String name = requiredString(json, "name");
+                if (Boolean.TRUE.equals(Debugger.state().get("paused")))
+                    throw new IllegalArgumentException("Resume the paused script before requesting a profile");
+                int id = json.has("execution") ? json.get("execution").getAsInt() : -1;
+                yield onMain(() -> {
+                    LuaScript sc = ScriptManager.last(name);
+                    if (id >= 0 && (sc == null || sc.execution != id))
+                        sc = ScriptManager.executions().stream().filter(s -> s.execution == id && s.name.equals(name)).findFirst().orElse(null);
+                    if (sc == null) throw new IllegalArgumentException("No such execution for " + name);
+                    return ScriptDiagnostics.snapshot(sc, sc.lua);
+                });
+            }
+            case "POST /reset", "POST /clear", "POST /stopall", "POST /stop" -> {
+                if (!json.has("name")) {
+                    Debugger.command("stop");
+                    yield onMain(() -> { ScriptManager.clear(); return Map.of("ok", true); });
+                }
+                String name = requiredString(json, "name");
+                var state = Debugger.state(); // a paused script holds the game thread
+                if (name.equals(state.get("script"))) Debugger.command("stop");
+                else if (Boolean.TRUE.equals(state.get("paused")))
+                    throw new IllegalArgumentException("Resume the paused script first: " + state.get("script"));
+                yield onMain(() -> Map.of("ok", true, "stopped", ScriptManager.clear(name)));
+            }
             // debugger: these run on the bridge thread, because a paused script holds the game thread
             case "POST /debug/breakpoints" -> {
-                String name = json.get("name").getAsString();
-                List<Integer> lines = new ArrayList<>();
-                if (json.has("lines")) for (var e : json.getAsJsonArray("lines")) lines.add(e.getAsInt());
-                Debugger.setBreakpoints(name, lines);
-                yield Map.of("ok", true, "count", lines.size());
+                String name = requiredString(json, "name");
+                if (!json.has("lines")) throw new IllegalArgumentException("Missing lines array. Use [] to clear breakpoints");
+                int count = Debugger.configure(name, json.getAsJsonArray("lines"));
+                yield Map.of("ok", true, "count", count);
             }
             case "POST /debug/clear" -> { Debugger.clearAll(); yield Map.of("ok", true); }
-            case "GET /debug/state" -> Debugger.state();
-            case "POST /debug/command" -> Map.of("ok", Debugger.command(json.get("command").getAsString()));
+            case "GET /debug/state" -> {
+                var state = new LinkedHashMap<>(Debugger.state());
+                state.put("features", List.of("profile", "conditions"));
+                yield state;
+            }
+            case "POST /debug/command" -> {
+                String command = requiredString(json, "command");
+                if (!command.equals("step") && !command.equals("stop") && !command.equals("continue"))
+                    throw new IllegalArgumentException("Expected command: step, stop or continue");
+                yield Map.of("ok", Debugger.command(command));
+            }
             default -> Map.of("error", "unknown endpoint " + method + " " + path);
         };
+    }
+
+    private static String requiredString(JsonObject json, String key) {
+        var value = json.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString() || value.getAsString().isBlank())
+            throw new IllegalArgumentException("Expected a string in " + key);
+        return value.getAsString();
     }
 
     private interface Task { Object run() throws Exception; }
 
     /** Runs on the client thread (scripts and the game are not thread-safe) and waits up to 5 s. */
     private static Object onMain(Task task) throws Exception {
-        CompletableFuture<Object> f = new CompletableFuture<>();
-        Minecraft.getInstance().execute(() -> {
-            try { f.complete(task.run()); } catch (Throwable e) { f.completeExceptionally(e); }
-        });
-        return f.get(5, TimeUnit.SECONDS);
-    }
-
-    private static String readLine(InputStream in) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        int c;
-        while ((c = in.read()) != -1) {
-            if (c == '\n') break;
-            if (c != '\r') sb.append((char) c);
-            if (sb.length() > 8192) throw new IOException("line too long");
+        var queued = new java.util.concurrent.FutureTask<>(task::run);
+        Minecraft.getInstance().execute(queued);
+        try {
+            return queued.get(5, TimeUnit.SECONDS);
+        } finally {
+            // A timed-out request must not execute later when a breakpoint is released.
+            if (!queued.isDone()) queued.cancel(false);
         }
-        return c == -1 && sb.isEmpty() ? null : sb.toString();
     }
 
-    private static void send(OutputStream out, int code, String json) throws IOException {
-        sendRaw(out, code, "application/json; charset=utf-8", json);
+    static void send(OutputStream out, int code, Object result) throws IOException {
+        sendRaw(out, code, "application/json; charset=utf-8", GSON.toJson(result));
     }
 
     private static void sendRaw(OutputStream out, int code, String type, String body) throws IOException {
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 " + code + " " + (code == 200 ? "OK" : code == 204 ? "No Content" : "Error") + "\r\n"
-            + "Content-Type: " + type + "\r\nContent-Length: " + b.length + "\r\nConnection: close\r\n"
-            + "Access-Control-Allow-Origin: null\r\nAccess-Control-Allow-Headers: X-Luancher-Token, Content-Type\r\n\r\n";
+            + "Content-Type: " + type + "\r\nContent-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         out.write(b);
         out.flush();

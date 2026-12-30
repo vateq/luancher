@@ -46,7 +46,6 @@ import net.minecraft.server.dialog.input.SingleOptionInput;
 import net.minecraft.server.dialog.input.TextInput;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -365,6 +364,8 @@ public final class DialogsApi {
     /** Every client tick: tells the owner when its dialog went away (button, Esc, another screen). */
     static void tick() {
         DialogScreen<?> now = open();
+        // DialogControlSet holds its DialogScreen strongly, so weak keys alone cannot release old dialogs.
+        if (INFO.size() > (now == null ? 0 : 1)) INFO.keySet().removeIf(screen -> !inDialogChain(screen, now));
         if (now == shownLast) return;
         if (shownLocal != null && (now == null || LOCAL.get(now) == null || LOCAL.get(now).id != shownLocal.id)) {
             if (shownLocal.owner.isRunning()) shownLocal.owner.queue("dialogclosed", (double) shownLocal.id);
@@ -373,11 +374,26 @@ public final class DialogsApi {
         shownLocal = now == null ? null : LOCAL.get(now);
     }
 
+    private static boolean inDialogChain(DialogScreen<?> screen, Screen current) {
+        while (current instanceof DialogScreen<?> dialog) {
+            if (dialog == screen) return true;
+            current = dialog.previousScreen();
+        }
+        return false;
+    }
+
     static void releaseOwnedBy(LuaScript s) {
         DialogScreen<?> now = open();
         if (now != null && LOCAL.get(now) != null && LOCAL.get(now).owner == s) mc().gui.setScreen(now.previousScreen());
-        for (Iterator<Local> it = LOCAL.values().iterator(); it.hasNext(); ) if (it.next().owner == s) it.remove();
-        if (shownLocal != null && shownLocal.owner == s) shownLocal = null;
+        LOCAL.entrySet().removeIf(entry -> {
+            if (entry.getValue().owner != s) return false;
+            INFO.remove(entry.getKey());
+            return true;
+        });
+        if (shownLocal != null && shownLocal.owner == s) {
+            shownLocal = null;
+            shownLast = null;
+        }
     }
 
     // ------------------------------------------------------------ natives

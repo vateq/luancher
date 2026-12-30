@@ -18,12 +18,10 @@ import net.minecraft.world.scores.criteria.ObjectiveCriteria;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import static dev.luancher.mod.LuaApi.NIL;
@@ -40,8 +38,99 @@ public final class HudApi {
 
     public static volatile boolean hideSidebar, hideBossBars, hideActionBar, hideTitle;
     private static final String LOCAL_SIDEBAR = "luancher_sidebar";
-    private static String sidebarBefore;
-    private static final Set<UUID> LOCAL_BARS = new HashSet<>();
+    private static final LocalLayers<Boolean> sidebarHidden = new LocalLayers<>(), barsHidden = new LocalLayers<>(),
+        actionHidden = new LocalLayers<>(), titleHidden = new LocalLayers<>();
+    private static final LocalLayers<Sidebar> sidebars = new LocalLayers<>();
+    private static Objective localSidebar, sidebarBefore;
+    private static Scoreboard sidebarBoard;
+    private static final LocalLayers<Title> titles = new LocalLayers<>();
+    private static Title titleBefore;
+    private static final Map<UUID, LocalBar> LOCAL_BARS = new LinkedHashMap<>();
+
+    private record Sidebar(String title, String[] lines, int topScore) {
+        static Sidebar parse(String title, String text) {
+            if (text.isEmpty()) return new Sidebar(title, new String[0], 0);
+            String[] lines = text.split("\n", 16);
+            int count = lines.length;
+            if (count > 15) {
+                for (int i = 0; i < lines[15].length(); i++) if (lines[15].charAt(i) == '\n') count++;
+                lines = java.util.Arrays.copyOf(lines, 15);
+            }
+            return new Sidebar(title, lines, count);
+        }
+    }
+    private record Title(Component text, Component subtitle, int remaining, int fadeIn, int stay, int fadeOut, int tick) {
+        static Title read() {
+            var h = hud();
+            return new Title(h.luancher$title(), h.luancher$subtitle(), h.luancher$titleTime(),
+                h.luancher$titleFadeIn(), h.luancher$titleStay(), h.luancher$titleFadeOut(), mc().gui.hud.getGuiTicks());
+        }
+
+        int left() { return Math.max(0, remaining - (mc().gui.hud.getGuiTicks() - tick)); }
+
+        boolean current() {
+            var h = hud();
+            if (h.luancher$titleFadeIn() != fadeIn || h.luancher$titleStay() != stay || h.luancher$titleFadeOut() != fadeOut)
+                return false;
+            if (left() == 0 && h.luancher$title() == null && h.luancher$subtitle() == null) return true;
+            return h.luancher$title() == text && h.luancher$subtitle() == subtitle;
+        }
+
+        void restore() {
+            var h = mc().gui.hud;
+            h.clearTitles();
+            h.setTimes(fadeIn, stay, fadeOut);
+            if (left() > 0 && text != null) {
+                h.setSubtitle(subtitle);
+                h.setTitle(text);
+                hud().luancher$setTitleTime(left());
+            } else if (text == null && subtitle != null) h.setSubtitle(subtitle);
+        }
+    }
+
+    private static void beforeTitle() {
+        if (titles.empty() || !titles.get(null).current()) {
+            titles.clear();
+            titleBefore = Title.read();
+        }
+    }
+
+    private static final class LocalBar {
+        final LerpingBossEvent event;
+        LuaScript creator, removedBy;
+        final LocalLayers<Component> names = new LocalLayers<>();
+        final LocalLayers<Float> progress = new LocalLayers<>();
+        final LocalLayers<BossEvent.BossBarColor> colors = new LocalLayers<>();
+        final LocalLayers<BossEvent.BossBarOverlay> overlays = new LocalLayers<>();
+
+        LocalBar(LuaScript owner, LerpingBossEvent e, float amount) {
+            creator = owner;
+            event = e;
+            names.put(null, e.getName());
+            progress.put(null, amount);
+            colors.put(null, e.getColor());
+            overlays.put(null, e.getOverlay());
+        }
+
+        boolean end(LuaScript sc, boolean success) {
+            UUID id = event.getId();
+            if (sc == null || (creator == sc && !success)) {
+                bars().remove(id, event);
+                return true;
+            }
+            if (creator == sc) creator = null;
+            if (removedBy == sc) {
+                if (success || bars().putIfAbsent(id, event) != null) return true;
+                removedBy = null;
+            }
+            if (removedBy == null && bars().get(id) != event) return true;
+            if (names.end(sc, success)) event.setName(names.get(null));
+            if (progress.end(sc, success)) event.setProgress(progress.get(0f));
+            if (colors.end(sc, success)) event.setColor(colors.get(null));
+            if (overlays.end(sc, success)) event.setOverlay(overlays.get(null));
+            return false;
+        }
+    }
 
     private static Minecraft mc() { return Minecraft.getInstance(); }
     private static HudAccessor hud() { return (HudAccessor) mc().gui.hud; }
@@ -70,10 +159,10 @@ public final class HudApi {
         n.put("hudVisible", (sc, l) -> {
             boolean hide = !l.toBoolean(2);
             switch (str(l, 1)) {
-                case "sidebar" -> hideSidebar = hide;
-                case "bossbars" -> hideBossBars = hide;
-                case "actionbar" -> hideActionBar = hide;
-                case "title" -> hideTitle = hide;
+                case "sidebar" -> hideSidebar = sidebarHidden.put(sc, hide);
+                case "bossbars" -> hideBossBars = barsHidden.put(sc, hide);
+                case "actionbar" -> hideActionBar = actionHidden.put(sc, hide);
+                case "title" -> hideTitle = titleHidden.put(sc, hide);
                 default -> throw new IllegalArgumentException("Unknown HUD part " + str(l, 1));
             }
             return NONE;
@@ -86,13 +175,20 @@ public final class HudApi {
         }));
         // titleShow(title, subtitle, fadeIn, stay, fadeOut) in ticks, client side only
         n.put("titleShow", (sc, l) -> {
+            beforeTitle();
             var h = mc().gui.hud;
             h.setTimes((int) l.toNumber(3), (int) l.toNumber(4), (int) l.toNumber(5));
             h.setSubtitle(Component.literal(str(l, 2)));
             h.setTitle(Component.literal(str(l, 1)));
+            titles.put(sc, Title.read());
             return NONE;
         });
-        n.put("titleClear", (sc, l) -> { mc().gui.hud.clearTitles(); return NONE; });
+        n.put("titleClear", (sc, l) -> {
+            beforeTitle();
+            mc().gui.hud.clearTitles();
+            titles.put(sc, Title.read());
+            return NONE;
+        });
 
         // ------------------------------------------------------------ boss bars
         n.put("bossBars", (sc, l) -> {
@@ -103,27 +199,33 @@ public final class HudApi {
         // bossBarAdd(name, progress, color, overlay) -> id
         n.put("bossBarAdd", (sc, l) -> {
             UUID id = UUID.randomUUID();
-            LerpingBossEvent e = new LerpingBossEvent(id, Component.literal(str(l, 1)), (float) clamp01(l.toNumber(2)),
+            float amount = (float) clamp01(l.toNumber(2));
+            LerpingBossEvent e = new LerpingBossEvent(id, Component.literal(str(l, 1)), amount,
                 color(str(l, 3)), overlay(str(l, 4)), false, false, false);
             bars().put(id, e);
-            LOCAL_BARS.add(id);
+            LOCAL_BARS.put(id, new LocalBar(sc, e, amount));
             return of(id.toString());
         });
         // bossBarSet(id, key, value): Name, Progress, Color, Overlay (only bars made by scripts)
         n.put("bossBarSet", (sc, l) -> {
-            LerpingBossEvent e = localBar(str(l, 1));
+            var bar = localBar(str(l, 1));
+            var e = bar.event;
             switch (str(l, 2)) {
-                case "Name" -> e.setName(Component.literal(str(l, 3)));
-                case "Progress" -> e.setProgress((float) clamp01(l.toNumber(3)));
-                case "Color" -> e.setColor(color(str(l, 3)));
-                case "Overlay" -> e.setOverlay(overlay(str(l, 3)));
+                case "Name" -> e.setName(bar.names.put(sc, Component.literal(str(l, 3))));
+                case "Progress" -> e.setProgress(bar.progress.put(sc, (float) clamp01(l.toNumber(3))));
+                case "Color" -> e.setColor(bar.colors.put(sc, color(str(l, 3))));
+                case "Overlay" -> e.setOverlay(bar.overlays.put(sc, overlay(str(l, 3))));
                 default -> throw new IllegalArgumentException("A boss bar has Name, Progress, Color and Overlay");
             }
             return NONE;
         });
         n.put("bossBarRemove", (sc, l) -> {
             UUID id = UUID.fromString(str(l, 1));
-            if (LOCAL_BARS.remove(id)) bars().remove(id);
+            var bar = LOCAL_BARS.get(id);
+            if (bar != null && bars().remove(id, bar.event)) {
+                if (bar.creator == sc) LOCAL_BARS.remove(id);
+                else bar.removedBy = sc;
+            }
             return NONE;
         });
 
@@ -176,39 +278,29 @@ public final class HudApi {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("Title", text(o.getDisplayName()));
             m.put("Objective", o.getName());
-            m.put("Local", o.getName().equals(LOCAL_SIDEBAR));
+            m.put("Local", o == localSidebar);
             m.put("Lines", scores(b, o, true));
             return of(m);
         });
         // sidebarSet(title, linesText): a script's own sidebar (client side), lines separated by \n, top first
         n.put("sidebarSet", (sc, l) -> {
-            Scoreboard b = board();
-            Objective cur = b.getDisplayObjective(DisplaySlot.SIDEBAR);
-            if (cur != null && !cur.getName().equals(LOCAL_SIDEBAR)) sidebarBefore = cur.getName();
-            Objective o = b.getObjective(LOCAL_SIDEBAR);
-            if (o != null) b.removeObjective(o);
-            o = b.addObjective(LOCAL_SIDEBAR, ObjectiveCriteria.DUMMY, Component.literal(str(l, 1)),
-                ObjectiveCriteria.RenderType.INTEGER, false, BlankFormat.INSTANCE);
-            String[] lines = str(l, 2).isEmpty() ? new String[0] : str(l, 2).split("\n", -1);
-            for (int i = 0; i < lines.length && i < 15; i++) {
-                var acc = b.getOrCreatePlayerScore(ScoreHolder.forNameOnly("§" + Integer.toHexString(i % 16) + "§r#" + i), o, true);
-                acc.set(lines.length - i);
-                acc.display(Component.literal(lines[i]));
-            }
-            b.setDisplayObjective(DisplaySlot.SIDEBAR, o);
+            changeSidebar(sc, Sidebar.parse(str(l, 1), str(l, 2)));
             return NONE;
         });
-        n.put("sidebarClear", (sc, l) -> { clearLocalSidebar(); return NONE; });
+        n.put("sidebarClear", (sc, l) -> {
+            if (localSidebar != null && mc().level != null) changeSidebar(sc, null);
+            return NONE;
+        });
     }
 
     private static Map<UUID, LerpingBossEvent> bars() {
         return ((BossOverlayAccessor) mc().gui.hud.getBossOverlay()).luancher$events();
     }
 
-    private static LerpingBossEvent localBar(String id) {
+    private static LocalBar localBar(String id) {
         UUID u = UUID.fromString(id);
-        LerpingBossEvent e = bars().get(u);
-        if (e == null || !LOCAL_BARS.contains(u)) throw new IllegalStateException("This boss bar is gone (only bars made by scripts can be changed)");
+        LocalBar e = LOCAL_BARS.get(u);
+        if (e == null || bars().get(u) != e.event) throw new IllegalStateException("This boss bar is gone (only bars made by scripts can be changed)");
         return e;
     }
 
@@ -222,7 +314,8 @@ public final class HudApi {
         m.put("DarkenScreen", e.shouldDarkenScreen());
         m.put("PlayMusic", e.shouldPlayBossMusic());
         m.put("CreateFog", e.shouldCreateWorldFog());
-        m.put("Local", LOCAL_BARS.contains(e.getId()));
+        var local = LOCAL_BARS.get(e.getId());
+        m.put("Local", local != null && local.event == e);
         return m;
     }
 
@@ -306,26 +399,95 @@ public final class HudApi {
 
     private static double clamp01(double v) { return Math.max(0, Math.min(1, v)); }
 
-    private static void clearLocalSidebar() {
-        if (mc().level == null) { sidebarBefore = null; return; }
-        Scoreboard b = mc().level.getScoreboard();
-        Objective o = b.getObjective(LOCAL_SIDEBAR);
-        if (o != null) b.removeObjective(o);
-        if (sidebarBefore != null && b.getDisplayObjective(DisplaySlot.SIDEBAR) == null) {
-            Objective before = b.getObjective(sidebarBefore);
-            if (before != null) b.setDisplayObjective(DisplaySlot.SIDEBAR, before);
+    static void levelChanged(net.minecraft.client.multiplayer.ClientLevel level) {
+        Objective stored = localSidebar != null ? localSidebar : sidebarBefore;
+        Scoreboard previous = stored == null ? sidebarBoard : stored.getScoreboard();
+        if (level == null || (previous != null && level.getScoreboard() != previous)) {
+            localSidebar = sidebarBefore = null;
+            sidebarBoard = null;
+            sidebars.clear();
         }
-        sidebarBefore = null;
+        if (level == null) {
+            // The HUD can outlive a connection. Remove only local objects, never replay the previous server.
+            if (!titles.empty() && titles.get(null).current()) mc().gui.hud.clearTitles();
+            titles.clear();
+            titleBefore = null;
+            LOCAL_BARS.forEach((id, local) -> bars().remove(id, local.event));
+            LOCAL_BARS.clear();
+        }
     }
 
-    /** Reset: every HUD part visible again, the scripts' boss bars and sidebar removed. */
-    static void resetGame() {
-        hideSidebar = hideBossBars = hideActionBar = hideTitle = false;
-        try {
-            Map<UUID, LerpingBossEvent> m = bars();
-            for (UUID id : LOCAL_BARS) m.remove(id);
-        } catch (RuntimeException ignored) { }
-        LOCAL_BARS.clear();
-        try { clearLocalSidebar(); } catch (RuntimeException ignored) { }
+    private static boolean currentSidebar(Scoreboard b) {
+        Objective expected = localSidebar == null ? sidebarBefore : localSidebar;
+        return b.getDisplayObjective(DisplaySlot.SIDEBAR) == expected
+            && (expected == null || b.getObjective(expected.getName()) == expected);
     }
+
+    private static void removeSidebar(Scoreboard b) {
+        if (localSidebar != null && b.getObjective(localSidebar.getName()) == localSidebar)
+            b.removeObjective(localSidebar);
+        localSidebar = null;
+    }
+
+    private static void changeSidebar(LuaScript sc, Sidebar value) {
+        var b = board();
+        if (sidebars.empty() || !currentSidebar(b)) {
+            sidebars.clear();
+            sidebarBefore = b.getDisplayObjective(DisplaySlot.SIDEBAR);
+            removeSidebar(b);
+            if (value == null) { sidebarBefore = null; sidebarBoard = null; return; }
+        }
+        sidebarBoard = b;
+        sidebars.put(sc, value);
+        drawSidebar(b, value);
+    }
+
+    private static void drawSidebar(Scoreboard b, Sidebar value) {
+        removeSidebar(b);
+        if (value == null) {
+            if (sidebarBefore != null && b.getObjective(sidebarBefore.getName()) == sidebarBefore)
+                b.setDisplayObjective(DisplaySlot.SIDEBAR, sidebarBefore);
+            return;
+        }
+        String key = LOCAL_SIDEBAR;
+        for (int i = 1; b.getObjective(key) != null; i++) key = LOCAL_SIDEBAR + "_" + i;
+        Objective o = b.addObjective(key, ObjectiveCriteria.DUMMY, Component.literal(value.title),
+            ObjectiveCriteria.RenderType.INTEGER, false, BlankFormat.INSTANCE);
+        localSidebar = o;
+        String[] lines = value.lines;
+        for (int i = 0; i < lines.length; i++) {
+            var acc = b.getOrCreatePlayerScore(ScoreHolder.forNameOnly("§" + Integer.toHexString(i % 16) + "§r#" + i), o, true);
+            acc.set(value.topScore - i);
+            acc.display(Component.literal(lines[i]));
+        }
+        b.setDisplayObjective(DisplaySlot.SIDEBAR, o);
+    }
+
+    static void end(LuaScript sc, boolean success) {
+        if (sidebarHidden.end(sc, success)) hideSidebar = sidebarHidden.get(false);
+        if (barsHidden.end(sc, success)) hideBossBars = barsHidden.get(false);
+        if (actionHidden.end(sc, success)) hideActionBar = actionHidden.get(false);
+        if (titleHidden.end(sc, success)) hideTitle = titleHidden.get(false);
+        if (!titles.empty()) {
+            Title visible = titles.get(null);
+            if (titles.end(sc, success)) {
+                if (visible.current()) titles.get(titleBefore).restore();
+                else titles.clear();
+            }
+            if (titles.empty()) titleBefore = null;
+        }
+        if (!LOCAL_BARS.isEmpty()) LOCAL_BARS.values().removeIf(bar -> bar.end(sc, success));
+        if (sidebars.end(sc, success) && mc().level != null) {
+            Scoreboard b = board();
+            if (currentSidebar(b)) drawSidebar(b, sidebars.get(null));
+            else { removeSidebar(b); sidebars.clear(); }
+        }
+        if (!sidebars.hasPending() && sidebars.get(null) == null) {
+            sidebars.clear();
+            sidebarBefore = null;
+            sidebarBoard = null;
+        }
+    }
+
+    static void resetGame() { end(null, false); }
 }

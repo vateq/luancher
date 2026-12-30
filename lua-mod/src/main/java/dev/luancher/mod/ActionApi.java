@@ -32,16 +32,42 @@ final class ActionApi {
     private ActionApi() {}
 
     static volatile String lastServer = "";
-    /** Runs on the next client tick, outside script execution (disconnect / connect). */
-    static volatile Runnable PENDING;
+    /** The Lua VM, Clear and startTick all run on the client thread. */
+    private record Pending(LuaScript owner, Runnable action) {}
+    private static Pending pending;
+
+    private static void schedule(LuaScript owner, Runnable action) {
+        if (ClientFeature.ACTIONS.disabled()) throw new IllegalStateException("Game actions are disabled until Clear. See F9.");
+        if (pending != null) throw new IllegalStateException(
+            "Another game action is pending. Wait until the next client tick before requesting another one.");
+        pending = new Pending(owner, action);
+    }
+
+    static void cancel(LuaScript owner) {
+        if (pending != null && (owner == null || pending.owner == owner)) pending = null;
+    }
+
+    private static void requireMenu() {
+        if (mc().level != null) throw new IllegalStateException("Leave the world first (ServerService.Disconnect)");
+    }
 
     static void init() {
-        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.START_CLIENT_TICK.register(mc -> {
-            if (mc.getCurrentServer() != null) lastServer = mc.getCurrentServer().ip;
-            CameraMods.tick(mc);
-            Runnable r = PENDING;
-            if (r != null) { PENDING = null; r.run(); }
-        });
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.START_CLIENT_TICK.register(ActionApi::startTick);
+    }
+
+    static void startTick(net.minecraft.client.Minecraft mc) {
+        ClientFeature.CAMERA_MOVEMENT.accept(mc, CameraMods::tick);
+        ClientFeature.ACTIONS.accept(mc, ActionApi::runPending);
+    }
+
+    private static void runPending(net.minecraft.client.Minecraft mc) {
+        var server = mc.getCurrentServer();
+        if (server != null) lastServer = server.ip;
+        Pending request = pending;
+        if (request != null) {
+            pending = null;
+            request.action.run();
+        }
     }
 
     static void register(Map<String, LuaApi.Native> n) {
@@ -123,22 +149,27 @@ final class ActionApi {
             return of(out);
         });
         n.put("serverDisconnect", (sc, l) -> {
-            if (mc().level == null) return of(false);
-            PENDING = () -> mc().disconnectWithProgressScreen();
+            var level = mc().level;
+            if (level == null) return of(false);
+            schedule(sc, () -> {
+                if (mc().level != level) throw new IllegalStateException("The world changed before disconnect");
+                mc().disconnectWithProgressScreen();
+            });
             return of(true);
         });
         n.put("serverConnect", (sc, l) -> {
             String addr = LuaApi.str(l, 1).trim();
             if (addr.isEmpty()) throw new IllegalArgumentException("Give a server address");
-            if (mc().level != null) throw new IllegalStateException("Leave the world first (ServerService.Disconnect)");
-            lastServer = addr;
-            PENDING = () -> {
+            requireMenu();
+            schedule(sc, () -> {
+                requireMenu();
                 var mc = mc();
                 net.minecraft.client.gui.screens.Screen parent = mc.gui.screen() == null ? new net.minecraft.client.gui.screens.TitleScreen() : mc.gui.screen();
                 net.minecraft.client.gui.screens.ConnectScreen.startConnecting(parent, mc,
                         net.minecraft.client.multiplayer.resolver.ServerAddress.parseString(addr),
                         new net.minecraft.client.multiplayer.ServerData(addr, addr, net.minecraft.client.multiplayer.ServerData.Type.OTHER), false, null);
-            };
+            });
+            lastServer = addr;
             return of(true);
         });
 
@@ -155,13 +186,18 @@ final class ActionApi {
         n.put("worldOpen", (sc, l) -> {
             String name = LuaApi.str(l, 1);
             if (mc().level != null) throw new IllegalStateException("Leave the world first (GameService.Leave)");
+            if (name.isBlank() || name.contains("/") || name.contains("\\") || name.contains(":") || name.equals(".") || name.equals(".."))
+                throw new IllegalArgumentException("Expected a single folder name from GameService.GetWorlds()");
             if (!java.nio.file.Files.exists(net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("saves").resolve(name).resolve("level.dat")))
                 throw new IllegalArgumentException("No world folder '" + name + "' (see GameService.GetWorlds())");
-            PENDING = () -> mc().createWorldOpenFlows().openWorld(name, () -> mc().gui.setScreen(new net.minecraft.client.gui.screens.TitleScreen()));
+            schedule(sc, () -> {
+                requireMenu();
+                mc().createWorldOpenFlows().openWorld(name, () -> mc().gui.setScreen(new net.minecraft.client.gui.screens.TitleScreen()));
+            });
             return of(true);
         });
         // gameQuit(): closes Minecraft like the Quit Game button
-        n.put("gameQuit", (sc, l) -> { PENDING = () -> mc().stop(); return of(true); });
+        n.put("gameQuit", (sc, l) -> { schedule(sc, () -> mc().stop()); return of(true); });
 
         n.put("screenClose", (sc, l) -> {
             var mc = mc();
@@ -181,17 +217,15 @@ final class ActionApi {
             if (!l.isNoneOrNil(6)) CameraMods.freecamToggleOnDeath = l.toBoolean(6);
             return NONE;
         });
-        n.put("camFreecamPos", (sc, l) -> { CameraMods.setFreecamPosition(l.toNumber(1), l.toNumber(2), l.toNumber(3)); if (!l.isNoneOrNil(4)) CameraMods.yaw = (float) l.toNumber(4); if (!l.isNoneOrNil(5)) CameraMods.pitch = (float) Math.max(-90, Math.min(90, l.toNumber(5))); return NONE; });
+        n.put("camFreecamPos", (sc, l) -> { CameraMods.beginView(sc); CameraMods.setFreecamPosition(l.toNumber(1), l.toNumber(2), l.toNumber(3)); if (!l.isNoneOrNil(4)) CameraMods.yaw = (float) l.toNumber(4); if (!l.isNoneOrNil(5)) CameraMods.pitch = (float) Math.max(-90, Math.min(90, l.toNumber(5))); return NONE; });
         n.put("camFreelook", (sc, l) -> { player(); CameraMods.setFreelook(sc, l.toBoolean(1)); return NONE; });
-        n.put("camZoom", (sc, l) -> { CameraMods.zoom = Math.max(0.1, Math.min(50, l.toNumber(1))); CameraMods.owner = sc; return NONE; });
+        n.put("camZoom", (sc, l) -> { CameraMods.setZoom(sc, Math.max(0.1, Math.min(50, l.toNumber(1)))); return NONE; });
         n.put("camDistance", (sc, l) -> {
-            CameraMods.distance = l.isNoneOrNil(1) ? -1 : Math.max(0, Math.min(64, l.toNumber(1)));
-            CameraMods.clip = l.toBoolean(2);
-            CameraMods.owner = sc;
+            CameraMods.setDistance(sc, l.isNoneOrNil(1) ? -1 : Math.max(0, Math.min(64, l.toNumber(1))), l.toBoolean(2));
             return NONE;
         });
-        n.put("camNoHurt", (sc, l) -> { CameraMods.noHurtCam = l.toBoolean(1); CameraMods.owner = sc; return NONE; });
-        n.put("camNoBob", (sc, l) -> { CameraMods.noBob = l.toBoolean(1); CameraMods.owner = sc; return NONE; });
+        n.put("camNoHurt", (sc, l) -> { CameraMods.setNoHurt(sc, l.toBoolean(1)); return NONE; });
+        n.put("camNoBob", (sc, l) -> { CameraMods.setNoBob(sc, l.toBoolean(1)); return NONE; });
         n.put("camState", (sc, l) -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("freecam", CameraMods.freecam);
@@ -251,7 +285,7 @@ final class ActionApi {
             return of(m);
         });
         n.put("enchantClick", (sc, l) -> {
-            LocalPlayer p = player();
+            LocalPlayer p = LuaApi.actionPlayer();
             if (!(p.containerMenu instanceof EnchantmentMenu menu)) throw new IllegalStateException("The enchanting table is not open");
             int i = (int) l.toNumber(1) - 1;
             if (i < 0 || i > 2) throw new IllegalArgumentException("Option 1, 2 or 3");

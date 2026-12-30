@@ -41,6 +41,9 @@ final class Shapes {
         double sx = m.m00() * gui, sy = m.m11() * gui;
         double X0 = (m.m00() * x + m.m20()) * gui, Y0 = (m.m11() * y + m.m21()) * gui;
         double X1 = X0 + w * sx, Y1 = Y0 + h * sy;
+        int screenH = (int) Math.ceil(g.guiHeight() * gui);
+        double screenW = g.guiWidth() * gui;
+        if (X1 <= 0 || Y1 <= 0 || Y0 >= screenH || X0 >= screenW) return true;
         double R = Math.max(0, Math.min(r * sy, Math.min(X1 - X0, Y1 - Y0) / 2));
         double T = thickness * sy;
         double iX0 = X0 + T, iY0 = Y0 + T, iX1 = X1 - T, iY1 = Y1 - T, iR = Math.max(0, R - T);
@@ -49,34 +52,36 @@ final class Shapes {
         if (!gradient && R >= 1 && fast(g, X0, Y0, X1, Y1, R, hollow ? T : 0, colorA, gui)) return true;
 
         m.pushMatrix();
-        m.identity();
-        m.scale((float) (1 / gui), (float) (1 / gui));
-        int rowA = (int) Math.floor(Y0), rowB = (int) Math.ceil(Y1);
-        int row = rowA;
-        while (row < rowB) {
-            double yc = row + 0.5;
-            double cover = Math.min(1, Math.min(yc + 0.5 - Y0, Y1 - (yc - 0.5)));   // partial top/bottom rows
-            if (cover <= 0) { row++; continue; }
-            double inset = inset(yc, Y0, Y1, R);
-            // Rows that look the same (straight sides, solid color, full cover) are merged into one fill.
-            int run = 1;
-            if (!gradient || !vertical) {
-                while (row + run < rowB - 1 && inset == 0 && cover >= 1 && inset(row + run + 0.5, Y0, Y1, R) == 0
-                    && (!hollow || sameInner(row + 0.5, row + run + 0.5, iY0, iY1, iR))) run++;
+        try {
+            m.identity();
+            m.scale((float) (1 / gui), (float) (1 / gui));
+            // Clip the scan loop itself, even when a Lua layout extends millions of pixels off screen.
+            int rowA = Math.max(0, (int) Math.floor(Y0)), rowB = Math.min(screenH, (int) Math.ceil(Y1));
+            int row = rowA;
+            while (row < rowB) {
+                double yc = row + 0.5;
+                double cover = Math.min(1, Math.min(yc + 0.5 - Y0, Y1 - (yc - 0.5)));   // partial top/bottom rows
+                if (cover <= 0) { row++; continue; }
+                double inset = inset(yc, Y0, Y1, R);
+                // Rows that look the same (straight sides, solid color, full cover) are merged into one fill.
+                int run = 1;
+                if (!gradient || !vertical) {
+                    while (row + run < rowB - 1 && inset == 0 && cover >= 1 && inset(row + run + 0.5, Y0, Y1, R) == 0
+                        && (!hollow || sameInner(row + 0.5, row + run + 0.5, iY0, iY1, iR))) run++;
+                }
+                int color = gradient && vertical ? lerp(colorA, colorB, (yc - Y0) / (Y1 - Y0)) : colorA;
+                color = alpha(color, cover);
+                double l = Math.max(0, X0 + inset), rr = Math.min(screenW, X1 - inset);
+                if (hollow && yc > iY0 && yc < iY1) {
+                    double ii = inset(yc, iY0, iY1, iR);
+                    span(g, l, Math.min(rr, iX0 + ii), row, run, color, colorB, false, X0, X1);
+                    span(g, Math.max(l, iX1 - ii), rr, row, run, color, colorB, false, X0, X1);
+                } else {
+                    span(g, l, rr, row, run, color, alpha(colorB, cover), gradient && !vertical, X0, X1);
+                }
+                row += run;
             }
-            int color = gradient && vertical ? lerp(colorA, colorB, (yc - Y0) / (Y1 - Y0)) : colorA;
-            color = alpha(color, cover);
-            double l = X0 + inset, rr = X1 - inset;
-            if (hollow && yc > iY0 && yc < iY1) {
-                double ii = inset(yc, iY0, iY1, iR);
-                span(g, l, iX0 + ii, row, run, color, colorB, false, X0, X1);
-                span(g, iX1 - ii, rr, row, run, color, colorB, false, X0, X1);
-            } else {
-                span(g, l, rr, row, run, color, colorB, gradient && !vertical, X0, X1);
-            }
-            row += run;
-        }
-        m.popMatrix();
+        } finally { m.popMatrix(); }
         return true;
     }
 
@@ -117,8 +122,7 @@ final class Shapes {
     }
 
     private static int at(int a, int b, double x, double X0, double X1) {
-        int c = lerp(a | 0xFF000000, b | 0xFF000000, (x - X0) / Math.max(1, X1 - X0));
-        return (a & 0xFF000000) | (c & 0xFFFFFF);
+        return lerp(a, b, (x - X0) / Math.max(1, X1 - X0));
     }
 
     static int lerp(int a, int b, double t) {
@@ -140,6 +144,16 @@ final class Shapes {
     // ---------------------------------------------------------------- fast path: cached corner textures
     private static final Map<Long, Identifier> CORNERS = new HashMap<>();
 
+    static void clearCache() {
+        if (CORNERS.isEmpty()) return;
+        var manager = Minecraft.getInstance().getTextureManager();
+        for (Identifier id : CORNERS.values()) {
+            try { manager.release(id); }
+            catch (RuntimeException e) { LuaLog.warn("Luancher", "Corner release failed: " + e.getMessage()); }
+        }
+        CORNERS.clear();
+    }
+
     /**
      * A solid rounded rectangle (t = 0) or ring (t = stroke thickness) from 4 corner pictures and up to 4 rectangles,
      * instead of one fill per pixel row. Coordinates are screen pixels. false = not possible here (use the row path).
@@ -157,28 +171,29 @@ final class Shapes {
         int size = 2 * r;
         var m = g.pose();
         m.pushMatrix();
-        m.identity();
-        m.scale((float) (1 / gui), (float) (1 / gui));
-        // corners: the quadrants of a circle (or ring) picture
-        g.blit(RenderPipelines.GUI_TEXTURED, tex, x0, y0, 0, 0, r, r, r, r, size, size, color);
-        g.blit(RenderPipelines.GUI_TEXTURED, tex, x1 - r, y0, r, 0, r, r, r, r, size, size, color);
-        g.blit(RenderPipelines.GUI_TEXTURED, tex, x0, y1 - r, 0, r, r, r, r, r, size, size, color);
-        g.blit(RenderPipelines.GUI_TEXTURED, tex, x1 - r, y1 - r, r, r, r, r, r, r, size, size, color);
-        if (ti == 0) {
-            if (w > 2 * r) g.fill(x0 + r, y0, x1 - r, y0 + r, color);          // top band between the corners
-            if (h > 2 * r) g.fill(x0, y0 + r, x1, y1 - r, color);              // middle, full width
-            if (w > 2 * r) g.fill(x0 + r, y1 - r, x1 - r, y1, color);          // bottom band
-        } else {
-            if (w > 2 * r) {
-                g.fill(x0 + r, y0, x1 - r, y0 + ti, color);
-                g.fill(x0 + r, y1 - ti, x1 - r, y1, color);
+        try {
+            m.identity();
+            m.scale((float) (1 / gui), (float) (1 / gui));
+            // corners: the quadrants of a circle (or ring) picture
+            g.blit(RenderPipelines.GUI_TEXTURED, tex, x0, y0, 0, 0, r, r, r, r, size, size, color);
+            g.blit(RenderPipelines.GUI_TEXTURED, tex, x1 - r, y0, r, 0, r, r, r, r, size, size, color);
+            g.blit(RenderPipelines.GUI_TEXTURED, tex, x0, y1 - r, 0, r, r, r, r, r, size, size, color);
+            g.blit(RenderPipelines.GUI_TEXTURED, tex, x1 - r, y1 - r, r, r, r, r, r, r, size, size, color);
+            if (ti == 0) {
+                if (w > 2 * r) g.fill(x0 + r, y0, x1 - r, y0 + r, color);          // top band between the corners
+                if (h > 2 * r) g.fill(x0, y0 + r, x1, y1 - r, color);              // middle, full width
+                if (w > 2 * r) g.fill(x0 + r, y1 - r, x1 - r, y1, color);          // bottom band
+            } else {
+                if (w > 2 * r) {
+                    g.fill(x0 + r, y0, x1 - r, y0 + ti, color);
+                    g.fill(x0 + r, y1 - ti, x1 - r, y1, color);
+                }
+                if (h > 2 * r) {
+                    g.fill(x0, y0 + r, x0 + ti, y1 - r, color);
+                    g.fill(x1 - ti, y0 + r, x1, y1 - r, color);
+                }
             }
-            if (h > 2 * r) {
-                g.fill(x0, y0 + r, x0 + ti, y1 - r, color);
-                g.fill(x1 - ti, y0 + r, x1, y1 - r, color);
-            }
-        }
-        m.popMatrix();
+        } finally { m.popMatrix(); }
         return true;
     }
 
@@ -187,6 +202,7 @@ final class Shapes {
         long key = ((long) r << 16) | t;
         Identifier id = CORNERS.get(key);
         if (id != null) return id;
+        if (CORNERS.size() >= 128) return null;
         int size = 2 * r;
         NativeImage img = new NativeImage(size, size, true);
         int ss = 4;

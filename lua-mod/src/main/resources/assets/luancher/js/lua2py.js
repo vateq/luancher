@@ -138,6 +138,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             this.lastSrc = 0;
             this.afterHeader = true;
             this.listLike = new Set();
+            this.listBuckets = new Set();
             this.analyze();
         }
         Lua2Py.prototype.text = function (n) { return this.src.slice(n.range[0], n.range[1]); };
@@ -160,7 +161,21 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             var fns = [{ id: 0, node: null }];
             var fid = 0;
             var self = this;
-            var declare = function (n) { return scopes[scopes.length - 1].names.add(n); };
+            var declare = function (name, value) {
+                var scope = scopes[scopes.length - 1];
+                scope.names.add(name);
+                self.names.add(pyName(name));
+                if (!scope.tables)
+                    scope.tables = new Map();
+                if (value && value.type === 'TableConstructorExpression' && value.fields.length) {
+                    scope.tables.set(name, value.fields.every(function (f) { return f.type === 'TableValue'; }) ? 'list' : 'dict');
+                }
+                else if (value && value.type === 'TableConstructorExpression') {
+                    scope.tables.set(name, 'empty');
+                }
+                else
+                    scope.tables.delete(name);
+            };
             var resolve = function (n) { for (var i = scopes.length - 1; i >= 0; i--)
                 if (scopes[i].names.has(n))
                     return scopes[i].fn; return -1; };
@@ -223,14 +238,40 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                 }
                 if (n.type === 'CallExpression' || n.type === 'StringCallExpression' || n.type === 'TableCallExpression') {
                     var path = self.path(n.base);
+                    if (path === 'assert' && resolve(path) === -1)
+                        n._luaAssert = true;
                     var args = n.arguments ? (Array.isArray(n.arguments) ? n.arguments : [n.arguments]) : [n.argument];
-                    if (path && listCall.test(path) && args[0])
+                    if (path && listCall.test(path) && args[0]) {
                         self.listLike.add(self.text(args[0]));
+                        if (path === 'table.insert' && args[0].type === 'IndexExpression')
+                            self.listBuckets.add(self.text(args[0].base));
+                    }
                 }
                 if (n.type === 'UnaryExpression' && n.operator === '#')
                     self.listLike.add(self.text(n.argument));
-                if (n.type === 'IndexExpression' && (n.index.type === 'NumericLiteral' || /^#/.test(self.text(n.index))))
-                    self.listLike.add(self.text(n.base));
+                if (n.type === 'IndexExpression') {
+                    if (n.index.type === 'Identifier') {
+                        for (var i = scopes.length - 1; i >= 0; i--) {
+                            var scope = scopes[i];
+                            if (!scope.names.has(n.index.name))
+                                continue;
+                            n._pairKey = scope.pairKey === n.index.name;
+                            break;
+                        }
+                    }
+                    if (n.base.type === 'Identifier') {
+                        for (var i = scopes.length - 1; i >= 0; i--) {
+                            var scope = scopes[i];
+                            if (!scope.names.has(n.base.name))
+                                continue;
+                            n._tableKind = scope.tables && scope.tables.get(n.base.name);
+                            break;
+                        }
+                    }
+                    if (n._tableKind === 'list' || (n._tableKind !== 'dict' && (n.index.type === 'NumericLiteral' || /^#/.test(self.text(n.index))))) {
+                        self.listLike.add(self.text(n.base));
+                    }
+                }
                 try {
                     for (var _b = __values(Object.keys(n)), _c = _b.next(); !_c.done; _c = _b.next()) {
                         var k = _c.value;
@@ -250,14 +291,20 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                 switch (s.type) {
                     case 'LocalStatement':
                         expr(s.init);
-                        s.variables.forEach(function (v) { return declare(v.name); });
+                        s.variables.forEach(function (v, i) { return declare(v.name, s.init[i]); });
                         break;
                     case 'AssignmentStatement':
                         expr(s.init);
-                        s.variables.forEach(function (v) { if (v.type === 'Identifier')
+                        s.variables.forEach(function (v, i) {
+                            if (v.type !== 'Identifier') {
+                                expr(v);
+                                return;
+                            }
                             assign(v.name);
-                        else
-                            expr(v); });
+                            var scope = scopes[scopes.length - 1], value = s.init[i];
+                            if ((scope.names.has(v.name) || scopes.length === 1) && value && value.type === 'TableConstructorExpression')
+                                declare(v.name, value);
+                        });
                         break;
                     case 'FunctionDeclaration':
                         if (s.identifier && s.identifier.type === 'Identifier') {
@@ -288,7 +335,11 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                         break;
                     case 'ForGenericStatement':
                         expr(s.iterators);
-                        block(s.body, function () { return s.variables.forEach(function (v) { return declare(v.name); }); });
+                        block(s.body, function () {
+                            s.variables.forEach(function (v) { return declare(v.name); });
+                            if (s.iterators[0].type === 'CallExpression' && self.path(s.iterators[0].base) === 'pairs')
+                                scopes[scopes.length - 1].pairKey = s.variables[0].name;
+                        });
                         break;
                     default: expr(s);
                 }
@@ -414,7 +465,13 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             switch (st.type) {
                 case 'LocalStatement': return this.localStmt(st, ind);
                 case 'AssignmentStatement': return this.assignStmt(st, ind);
-                case 'CallStatement': return this.simple(st, ind, function () { return _this.expr(st.expression).c; });
+                case 'CallStatement': {
+                    var call_1 = st.expression;
+                    if (call_1._luaAssert && call_1.type === 'CallExpression' && call_1.arguments.length >= 1 && call_1.arguments.length <= 2) {
+                        return this.simple(st, ind, function () { return 'assert ' + call_1.arguments.map(function (a) { return _this.expr(a).c; }).join(', '); });
+                    }
+                    return this.simple(st, ind, function () { return _this.expr(call_1).c; });
+                }
                 case 'FunctionDeclaration': return this.funcStmt(st, ind);
                 case 'ReturnStatement':
                     return this.simple(st, ind, function () { return 'return' + (st.arguments.length ? ' ' + st.arguments.map(function (a) { return _this.expr(a).c; }).join(', ') : ''); });
@@ -515,7 +572,27 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             }
             this.out(ind, r);
         };
-        Lua2Py.prototype.cond = function (n) { return this.expr(n, { soft: true }).c; };
+        Lua2Py.prototype.cond = function (n, min) {
+            var _a;
+            if (min === void 0) { min = 0; }
+            var wrap = function (text, p) { return p < min ? '(' + text + ')' : text; };
+            if (n.type === 'LogicalExpression') {
+                var p = n.operator === 'and' ? P.and : P.or;
+                return wrap(this.cond(n.left, p) + ' ' + n.operator + ' ' + this.cond(n.right, p + 1), p);
+            }
+            if (n.type === 'UnaryExpression' && n.operator === 'not')
+                return wrap('not ' + this.cond(n.argument, P.not), P.not);
+            if (n.type === 'NumericLiteral' || n.type === 'StringLiteral')
+                return 'True';
+            if (n.type === 'NilLiteral')
+                return 'False';
+            var value = this.expr(n, { soft: true }).c;
+            if (n.type === 'BooleanLiteral' || (n.type === 'BinaryExpression' && ((_a = BIN[n.operator]) === null || _a === void 0 ? void 0 : _a[1]) === P.cmp))
+                return value;
+            if (n.type === 'Identifier')
+                return wrap(value + ' is not None and ' + value + ' is not False', P.and);
+            return '(lambda v: v is not None and v is not False)(' + value + ')';
+        };
         Lua2Py.prototype.localStmt = function (st, ind) {
             var _this = this;
             var vars = st.variables.map(function (v) { return pyName(v.name); });
@@ -561,6 +638,10 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                     this.def(name_1, f_1, ind, false);
                     return this.simple(st, ind, function () { return "".concat(_this.expr(t[0]).c, " = ").concat(name_1); });
                 }
+                if (t[0].type === 'IndexExpression' && ['Identifier', 'MemberExpression'].includes(t[0].base.type)
+                    && norm(this.text(t[0].index)) === '#' + norm(this.text(t[0].base)) + '+1') {
+                    return this.simple(st, ind, function () { return "".concat(_this.expr(t[0].base).c, ".append(").concat(_this.expr(f_1).c, ")"); });
+                }
                 if (f_1.type === 'BinaryExpression' && ['+', '-', '*', '/'].includes(f_1.operator) && this.text(f_1.left) === this.text(t[0])
                     && t[0].type !== 'IndexExpression') {
                     return this.simple(st, ind, function () { return "".concat(_this.expr(t[0]).c, " ").concat(f_1.operator, "= ").concat(_this.operand(f_1.right, P.add + 1)); });
@@ -569,7 +650,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                     return this.simple(st, ind, function () { return "".concat(_this.expr(t[0]).c, " += ").concat(_this.concatValue(f_1.right)); });
                 }
             }
-            return this.simple(st, ind, function () { return "".concat(t.map(function (x) { return _this.expr(x).c; }).join(', '), " = ").concat(v.map(function (x, i) { return _this.expr(x, { hint: t[i] && t[i].type !== 'IndexExpression' ? _this.text(t[i]).split(/[.:]/).pop() : null, target: t[i] ? _this.text(t[i]) : null }).c; }).join(', ')); });
+            return this.simple(st, ind, function () { return "".concat(t.map(function (x) { return _this.expr(x).c; }).join(', '), " = ").concat(v.map(function (x, i) { return _this.expr(x, { hint: t[i] && t[i].type !== 'IndexExpression' ? _this.text(t[i]).split(/[.:]/).pop() : null, target: t[i] ? _this.text(t[i]) : null, bucket: t[i] && t[i].type === 'IndexExpression' && _this.listBuckets.has(_this.text(t[i].base)) }).c; }).join(', ')); });
         };
         Lua2Py.prototype.funcStmt = function (st, ind) {
             var id = st.identifier;
@@ -629,7 +710,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             var pushed = null;
             this.simpleHeader(ind, function () {
                 var p = st.iterators.length === 1 && it.type === 'CallExpression' ? _this.path(it.base) : null;
-                var arg = p && it.arguments[0] ? _this.expr(it.arguments[0]).c : null;
+                var arg = p && it.arguments[0] ? _this.operand(it.arguments[0], p === 'pairs' ? P.atom : 0) : null;
                 if (p === 'ipairs' && arg) {
                     if (vars.length === 1 || vars[0] === '_')
                         return vars.length === 1 ? "for ".concat(vars[0], " in range(len(").concat(arg, ")):") : "for ".concat(vars[1], " in ").concat(arg, ":");
@@ -684,12 +765,13 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                     return { c: PY_KEYWORDS.has(n.identifier.name) ? "getattr(".concat(b, ", \"").concat(n.identifier.name, "\")") : "".concat(b, ".").concat(n.identifier.name), p: P.atom };
                 }
                 case 'IndexExpression': {
-                    var soft = ctx.soft && n.index.type !== 'NumericLiteral' && !this.listLike.has(this.text(n.base))
+                    var lookup = ctx.target && (n._tableKind === 'dict' || n._tableKind === 'empty');
+                    var soft = (ctx.soft || lookup) && n.index.type !== 'NumericLiteral' && !this.listLike.has(this.text(n.base))
                         && !(n.index.type === 'Identifier' && this.idx.includes(n.index.name));
                     var sub = __assign(__assign({}, ctx), { soft: false });
                     if (soft)
                         return { c: "".concat(this.operand(n.base, P.atom, sub), ".get(").concat(this.expr(n.index, sub).c, ")"), p: P.atom };
-                    return { c: "".concat(this.operand(n.base, P.atom, sub), "[").concat(this.index(n.base, n.index, sub), "]"), p: P.atom };
+                    return { c: "".concat(this.operand(n.base, P.atom, sub), "[").concat(this.index(n.base, n.index, sub, n._pairKey ? 'dict' : n._tableKind), "]"), p: P.atom };
                 }
                 case 'CallExpression':
                 case 'StringCallExpression':
@@ -703,11 +785,32 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                         var a = n.argument;
                         if (a.type === 'BinaryExpression' && a.operator === '==')
                             return this.expr(__assign(__assign({}, a), { operator: '~=' }), ctx);
-                        return { c: "not ".concat(this.operand(a, P.not, __assign(__assign({}, ctx), { soft: true }))), p: P.not };
+                        return { c: 'not ' + this.cond(a, P.not), p: P.not };
                     }
                     return { c: "-".concat(this.operand(n.argument, P.unary, ctx)), p: P.unary };
                 }
                 case 'LogicalExpression': {
+                    if (n.operator === 'or' && n.left.type === 'LogicalExpression' && n.left.operator === 'and') {
+                        var value = n.left.right;
+                        if ((value.type === 'NumericLiteral' && value.value === 0)
+                            || (value.type === 'StringLiteral' && luaStrValue(value.raw) === '')
+                            || (value.type === 'TableConstructorExpression' && value.fields.length === 0)
+                            || (value.type === 'UnaryExpression' && value.operator !== 'not')
+                            || (value.type === 'BinaryExpression' && ['+', '-', '*', '/', '^', '%', '..'].includes(value.operator))) {
+                            var yes = this.operand(value, P.ifexp + 1, ctx);
+                            var test = this.cond(n.left.left, P.ifexp + 1);
+                            return { c: "".concat(yes, " if ").concat(test, " else ").concat(this.operand(n.right, P.ifexp, ctx)), p: P.ifexp };
+                        }
+                    }
+                    if (n.operator === 'or' && /^(Numeric|String|Boolean|Nil)Literal$/.test(n.right.type)) {
+                        var fallback = this.expr(n.right, ctx).c;
+                        if (n.left.type === 'Identifier')
+                            return { c: "".concat(this.expr(n.left, ctx).c, " if ").concat(this.cond(n.left), " else ").concat(fallback), p: P.ifexp };
+                        if (['CallExpression', 'MemberExpression', 'IndexExpression'].includes(n.left.type)) {
+                            var value = this.expr(n.left, __assign(__assign({}, ctx), { soft: true })).c;
+                            return { c: "(lambda v: v if v is not None and v is not False else ".concat(fallback, ")(").concat(value, ")"), p: P.atom };
+                        }
+                    }
                     var p = n.operator === 'and' ? P.and : P.or;
                     var sc = __assign(__assign({}, ctx), { soft: true });
                     return { c: "".concat(this.operand(n.left, p, sc), " ").concat(n.operator, " ").concat(this.operand(n.right, p + 1, n.operator === 'and' ? sc : ctx)), p: p };
@@ -727,7 +830,9 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                 default: return { c: "None  # (could not translate) ".concat(this.text(n)), p: P.atom };
             }
         };
-        Lua2Py.prototype.index = function (base, idx, ctx) {
+        Lua2Py.prototype.index = function (base, idx, ctx, kind) {
+            if (kind === 'dict')
+                return this.expr(idx, ctx).c;
             var b = this.text(base);
             if (idx.type === 'NumericLiteral' && Number.isInteger(idx.value))
                 return String(idx.value - 1);
@@ -741,7 +846,7 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                 return "len(".concat(this.expr(base, ctx).c, ")").concat(idx.right.value - 1 ? ' + ' + (idx.right.value - 1) : '');
             var usesIdx = idx.type === 'Identifier' ? this.idx.includes(idx.name)
                 : idx.type === 'BinaryExpression' && /[+-]/.test(idx.operator) && idx.left.type === 'Identifier' && this.idx.includes(idx.left.name);
-            if (usesIdx)
+            if (usesIdx || ((kind === 'list' || this.listLike.has(b)) && idx.type !== 'StringLiteral'))
                 return this.plus(idx, -1);
             return this.expr(idx, ctx).c;
         };
@@ -804,6 +909,9 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
         Lua2Py.prototype.args = function (n) { return n.arguments ? (Array.isArray(n.arguments) ? n.arguments : [n.arguments]) : [n.argument]; };
         Lua2Py.prototype.call = function (n, ctx) {
             var _this = this;
+            if (n._luaAssert && n.type === 'CallExpression') {
+                return { c: "_G[\"assert\"](".concat(n.arguments.map(function (a) { return _this.expr(a, ctx).c; }).join(', '), ")"), p: P.atom };
+            }
             var args = this.args(n);
             var base = n.base;
             var path = this.path(base);
@@ -916,7 +1024,12 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
                 case 'upper':
                 case 'lower': return atom("".concat(obj, ".").concat(m, "()"));
                 case 'trim': return atom("".concat(obj, ".strip()"));
-                case 'split': return atom("".concat(obj, ".split(").concat(args.length ? A(0) : '","', ")"));
+                case 'split': {
+                    var sep = args.length && args[0].type !== 'NilLiteral' ? A(0) : '","';
+                    if (sep === '""')
+                        return atom("string.split(".concat(obj, ", \"\")"));
+                    return atom("".concat(obj, ".split(").concat(sep).concat(args[1] ? ', ' + A(1) : '', ")"));
+                }
                 case 'startswith':
                 case 'endswith': return atom("".concat(obj, ".").concat(m, "(").concat(A(0), ")"));
                 case 'contains': return { c: "".concat(A(0), " in ").concat(obj), p: P.cmp };
@@ -936,13 +1049,13 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
             var _this = this;
             var f = n.fields;
             if (!f.length)
-                return { c: ctx.target && this.listLike.has(ctx.target) ? '[]' : '{}', p: P.atom };
+                return { c: ctx.bucket || (ctx.target && this.listLike.has(ctx.target)) ? '[]' : '{}', p: P.atom };
             if (f.every(function (x) { return x.type === 'TableValue'; }))
                 return { c: '[' + f.map(function (x) { return _this.expr(x.value, __assign(__assign({}, ctx), { spread: true })).c; }).join(', ') + ']', p: P.atom };
             var i = 0;
             var items = f.map(function (x) {
                 if (x.type === 'TableKeyString')
-                    return "".concat(_this.strLit(x.key.name, ctx), ": ").concat(_this.expr(x.value, __assign(__assign({}, ctx), { hint: x.key.name })).c);
+                    return "".concat(_this.strLit(x.key.name, ctx), ": ").concat(_this.expr(x.value, __assign(__assign({}, ctx), { hint: x.key.name, bucket: false, target: ctx.target && ctx.target + '.' + x.key.name })).c);
                 if (x.type === 'TableKey')
                     return "".concat(_this.expr(x.key, ctx).c, ": ").concat(_this.expr(x.value, ctx).c);
                 return "".concat(++i, ": ").concat(_this.expr(x.value, ctx).c);
@@ -1008,11 +1121,16 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
     }());
     function cleanBlocksLua(src, dropLocals) {
         var blocks = /^-- .*: made with ScratchCode blocks/.test(src);
-        src = src.replace(/--\[==\[SCRATCHCODE[\s\S]*$/, '')
-            .replace(/^-- .*: made with ScratchCode blocks.*\n-- Edit the blocks there.*\n\n?/, '')
-            .replace(/^-- variables: .*\n/m, '');
-        if (blocks && dropLocals)
-            src = src.replace(/^local [A-Za-z_][\w]*(, [A-Za-z_][\w]*)*\n/, '');
+        var marker = src.lastIndexOf('\n--[==[SCRATCHCODE');
+        if (marker >= 0 && /^--\[==\[SCRATCHCODE\s*\{[\s\S]*\}\s*\]==\]\s*$/.test(src.slice(marker + 1))) {
+            src = src.slice(0, marker + 1);
+        }
+        if (!blocks)
+            return src;
+        src = src.replace(/^-- .*: made with ScratchCode blocks.*\r?\n-- Edit the blocks there.*\r?\n(?:\r?\n)?/, '')
+            .replace(/^-- variables: .*\r?\n/, '');
+        if (dropLocals)
+            src = src.replace(/^local [A-Za-z_][\w]*(, [A-Za-z_][\w]*)*\r?\n/, '');
         return src;
     }
     T.luaToPy = function (src, opts) { return new Lua2Py(cleanBlocksLua(src, true), opts).run(); };

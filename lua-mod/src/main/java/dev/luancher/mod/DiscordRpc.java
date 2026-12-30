@@ -30,8 +30,12 @@ final class DiscordRpc {
     private static final long PID = ProcessHandle.current().pid();
 
     private static synchronized void write(int op, String json) {
+        if (pipe == null) throw new IllegalStateException("DiscordPresence: call Start(applicationId) first");
         try { write0(op, json); }
-        catch (java.io.IOException e) { status = "disconnected"; throw new IllegalStateException("DiscordPresence: Discord closed the connection"); }
+        catch (java.io.IOException e) {
+            disconnected(pipe);
+            throw new IllegalStateException("DiscordPresence: Discord closed the connection");
+        }
     }
 
     private static void write0(int op, String json) throws java.io.IOException {
@@ -54,30 +58,48 @@ final class DiscordRpc {
                     p.readFully(body);
                     String s = new String(body, StandardCharsets.UTF_8);
                     try {
-                        JsonObject o = JsonParser.parseString(s).getAsJsonObject();
-                        if (op == 2) { status = "closed: " + (o.has("message") ? o.get("message").getAsString() : s); break; }
-                        String evt = o.has("evt") && !o.get("evt").isJsonNull() ? o.get("evt").getAsString() : "";
-                        if (evt.equals("READY")) {
-                            status = "connected";
-                            var u = o.getAsJsonObject("data").getAsJsonObject("user");
-                            user = u.has("global_name") && !u.get("global_name").isJsonNull() ? u.get("global_name").getAsString() : u.get("username").getAsString();
-                        } else if (evt.equals("ERROR")) {
-                            status = "error: " + o.getAsJsonObject("data").get("message").getAsString();
-                        }
-                    } catch (Throwable ignored) {}
+                        if (!receive(p, op, JsonParser.parseString(s).getAsJsonObject())) break;
+                    } catch (RuntimeException ignored) { }
                 }
-            } catch (Throwable e) {
-                if (status.equals("connected") || status.startsWith("connecting")) status = "disconnected";
-            }
+            } catch (java.io.IOException ignored) {
+                // A local close also wakes a blocked reader.
+            } finally { disconnected(p); }
         }, "Luancher Discord RPC");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** A previous reader can wake after Clear or after a new session has already been opened. */
+    static synchronized boolean receive(RandomAccessFile source, int op, JsonObject o) {
+        if (source != pipe || pipe == null) return false;
+        if (op == 2) {
+            String reason = o.has("message") ? o.get("message").getAsString() : o.toString();
+            close();
+            status = "closed: " + reason;
+            return false;
+        }
+        String evt = o.has("evt") && !o.get("evt").isJsonNull() ? o.get("evt").getAsString() : "";
+        if (evt.equals("READY")) {
+            var u = o.getAsJsonObject("data").getAsJsonObject("user");
+            user = u.has("global_name") && !u.get("global_name").isJsonNull() ? u.get("global_name").getAsString() : u.get("username").getAsString();
+            status = "connected";
+        } else if (evt.equals("ERROR")) {
+            status = "error: " + o.getAsJsonObject("data").get("message").getAsString();
+        }
+        return true;
+    }
+
+    static synchronized void disconnected(RandomAccessFile source) {
+        if (pipe == null || source != pipe) return;
+        close();
+        status = "disconnected";
     }
 
     static synchronized void close() {
         try { if (pipe != null) pipe.close(); } catch (Exception ignored) {}
         pipe = null;
         owner = null;
+        user = "";
         status = "not started";
     }
 
@@ -101,26 +123,29 @@ final class DiscordRpc {
         reader(pipe);
     }
 
-    static void releaseOwnedBy(LuaScript s) {
+    static synchronized void releaseOwnedBy(LuaScript s) {
         if (s == null || s == owner) close();
     }
 
-    static boolean owns(LuaScript s) { return s == owner && pipe != null; }
+    static synchronized boolean owns(LuaScript s) { return s == owner && pipe != null; }
 
     static void register(Map<String, LuaApi.Native> n) {
         n.put("discordStart", (sc, l) -> {
-            connect(str(l, 1));
-            owner = sc;
+            synchronized (DiscordRpc.class) {
+                connect(str(l, 1));
+                owner = sc;
+            }
             return NONE;
         });
         // discordSet(activityJson | nil): the activity object Discord shows (nil clears it)
         n.put("discordSet", (sc, l) -> {
-            if (pipe == null) throw new IllegalStateException("DiscordPresence: call Start(applicationId) first");
             String act = l.isNoneOrNil(1) ? "null" : str(l, 1);
             write(1, "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + PID + ",\"activity\":" + act + "},\"nonce\":\"" + (++nonce) + "\"}");
             return NONE;
         });
         n.put("discordStop", (sc, l) -> { close(); return NONE; });
-        n.put("discordStatus", (sc, l) -> of(status, user));
+        n.put("discordStatus", (sc, l) -> {
+            synchronized (DiscordRpc.class) { return of(status, user); }
+        });
     }
 }

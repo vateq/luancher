@@ -10,8 +10,6 @@ import net.minecraft.client.input.MouseButtonEvent;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,8 +38,18 @@ final class CodeEditor extends ScriptTab {
     private boolean modified;
     private String status = "";
     private long statusUntil;
-    private final ArrayDeque<String[]> undo = new ArrayDeque<>();
-    private final ArrayDeque<String[]> redo = new ArrayDeque<>();
+    private String lineEnding = System.lineSeparator();
+    private boolean readFailed;
+    private String query = "", lastQuery = "", searchResult = "";
+    private boolean finding, goToLine, replaceQuery, replacing, editingValue;
+    private String needle = "", replacement = "";
+    private int searchLine, searchCol;
+    private int pendingJump = -1;
+    private int followExecution = -1, runLine, runColumn;
+    private record Snapshot(String text, int line, int column, Debugger.Points points) {}
+    private final ArrayDeque<Snapshot> undo = new ArrayDeque<>();
+    private final ArrayDeque<Snapshot> redo = new ArrayDeque<>();
+    private Debugger.Points savedPoints, draft;
     private long lastEditTime;
     private boolean mouseSelecting;
     /** Dragging the scrollbar thumb (1) or the minimap (2). */
@@ -71,7 +79,7 @@ final class CodeEditor extends ScriptTab {
         "float", "bool", "list", "dict", "set", "tuple", "min", "max", "sum", "abs", "round", "sorted", "enumerate", "zip", "any", "all",
         "isinstance", "type", "super", "self", "map", "filter", "reversed", "Color3", "Vector3", "UDim2", "math", "random", "time");
     private static final Set<String> GLOBALS = Set.of("Services", "Enum", "UDim2", "UDim", "Color3", "Vector3", "Vector2",
-        "game", "wait", "spawn", "print", "warn", "on", "once", "script", "ticks", "waitTicks", "pcall",
+        "game", "wait", "spawn", "print", "warn", "on", "once", "script", "ticks", "waitTicks", "hookfunction", "hookmetamethod", "getnamecallmethod", "pcall",
         "tostring", "tonumber", "pairs", "ipairs", "type", "math", "string", "table", "os", "select", "error", "assert", "unpack");
 
     CodeEditor(String relName) {
@@ -85,17 +93,19 @@ final class CodeEditor extends ScriptTab {
     private void reload(String relName) {
         lines.clear();
         String text;
-        Path file = ScriptManager.scriptsDir().resolve(relName);
-        if (Files.exists(file)) {
-            try {
-                text = Files.readString(file, StandardCharsets.UTF_8).replace("\r\n", "\n").replace("\t", "  ");
+        try {
+            text = ScriptManager.disk().readIfPresent(relName);
+            if (text == null) {
+                text = NameEdit.content(relName);
+                modified = true;
+            } else {
+                lineEnding = text.contains("\r\n") ? "\r\n" : "\n";
+                text = text.replace("\r\n", "\n").replace("\t", tab());
                 if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1);
-            } catch (Exception e) {
-                text = "-- Could not read the file: " + e.getMessage();
             }
-        } else {
-            text = template(relName);
-            modified = true;
+        } catch (Exception e) {
+            readFailed = true;
+            text = "-- Could not read the file: " + e.getMessage();
         }
         for (String s : text.split("\n", -1)) lines.add(new StringBuilder(s));
         if (lines.isEmpty()) lines.add(new StringBuilder());
@@ -103,28 +113,6 @@ final class CodeEditor extends ScriptTab {
 
     @Override
     String code() { return text(); }
-
-    static String template(String name) {
-        if (ScriptKinds.isPython(name)) {
-            return "# " + name + "\n"
-                + "ps = Services.PlayerService\n\n"
-                + "def fast():\n"
-                + "    ps.SetSpeed(2)\n"
-                + "    print(\"Fast!\")\n\n"
-                + "def normal():\n"
-                + "    ps.SetSpeed(1)\n"
-                + "    print(\"Normal\")\n\n"
-                + "Services.BindService.CreateBind(bind=Enum.KeyCode.G, bindtype=Enum.BindType.Toggle, bindstart=fast, bindend=normal)\n";
-        }
-        return "-- " + name + "\n"
-            + "local ps = Services.PlayerService\n\n"
-            + "Services.BindService.CreateBind({\n"
-            + "  bind = Enum.KeyCode.G,\n"
-            + "  bindtype = Enum.BindType.Toggle,\n"
-            + "  bindstart = function() ps.SetSpeed(2) print(\"Fast!\") end,\n"
-            + "  bindend = function() ps.SetSpeed(1) print(\"Normal\") end,\n"
-            + "})\n";
-    }
 
     void setBounds(int x, int y, int w, int h) { x0 = x; y0 = y; width = w; height = h; }
 
@@ -142,7 +130,7 @@ final class CodeEditor extends ScriptTab {
 
     private int areaX() { return x0; }
 
-    private int areaY() { return y0; }
+    private int areaY() { return y0 + (finding ? 18 : 0); }
 
     /** Width of the text area: the editor minus the scrollbar and the minimap on the right. */
     private int areaW() { return width - sideW(); }
@@ -160,7 +148,7 @@ final class CodeEditor extends ScriptTab {
 
     private int outputH() { return Math.max(30, Math.min(64, height / 5)); }
 
-    private int areaH() { return height - outputH() - 14; }
+    private int areaH() { return height - outputH() - 14 - (finding ? 18 : 0); }
 
     private int visibleLines() { return Math.max(1, areaH() / lineH()); }
 
@@ -176,30 +164,39 @@ final class CodeEditor extends ScriptTab {
     // ------------------------------------------------------------------ drawing
 
     void render(GuiGraphicsExtractor g, int mx, int my) {
+        followError();
+        if (pendingJump >= 0) { jumpTo(pendingJump); pendingJump = -1; }
+        if (finding) drawFind(g);
+        scrollLine = Math.min(scrollLine, maxScroll());
         int ax = areaX(), ay = areaY(), aw = areaW(), ah = areaH();
         Ui.panel(g, ax, ay, aw, ah, 0xFF10131A);
         int lh = lineH();
         float s = es();
         int errLine = errorLine();
+        var points = breakpoints();
         g.enableScissor(ax + 1, ay + 1, ax + aw - 1, ay + ah - 1);
-        boolean inBlockComment = blockCommentBefore(scrollLine);
-        for (int i = 0; i < visibleLines() + 1 && scrollLine + i < lines.size(); i++) {
-            int ln = scrollLine + i;
-            int y = ay + 2 + i * lh;
-            if (ln == errLine) g.fill(ax + 1, y - 1, ax + aw - 1, y + lh - 1, 0x40FF5D6C);
-            if (ln == cl) g.fill(ax + 1, y - 1, ax + aw - 1, y + lh - 1, 0x18FFFFFF);
-            drawSelection(g, ln, y, lh);
-            String num = String.valueOf(ln + 1);
-            drawScaled(g, num, ax + Math.round((GUTTER - 4) * s) - Math.round(Ui.codeWidth(font, num) * s), y, ln == cl ? Ui.TEXT : 0xFF555D70, s);
-            inBlockComment = drawLine(g, lines.get(ln).toString(), textX() - scrollX, y, s, inBlockComment);
-        }
-        // caret
-        if (cl >= scrollLine && cl < scrollLine + visibleLines() + 1 && (System.currentTimeMillis() / 530) % 2 == 0) {
-            int cx = colX(cl, cc);
-            int cy = ay + 2 + (cl - scrollLine) * lh;
-            g.fill(cx, cy - 1, cx + 1, cy + lh - 2, 0xFFFFFFFF);
-        }
-        g.disableScissor();
+        try {
+            boolean inBlockComment = blockCommentBefore(scrollLine);
+            for (int i = 0; i < visibleLines() + 1 && scrollLine + i < lines.size(); i++) {
+                int ln = scrollLine + i;
+                int y = ay + 2 + i * lh;
+                if (ln == errLine) g.fill(ax + 1, y - 1, ax + aw - 1, y + lh - 1, 0x40FF5D6C);
+                if (ln == cl) g.fill(ax + 1, y - 1, ax + aw - 1, y + lh - 1, 0x18FFFFFF);
+                drawSelection(g, ln, y, lh);
+                String num = String.valueOf(ln + 1);
+                int numberColor = ln == cl ? Ui.TEXT : 0xFF555D70;
+                if (points.lines().contains(ln + 1))
+                    numberColor = points.conditions().containsKey(ln + 1) ? 0xFFFFC45C : 0xFFFF687A;
+                drawScaled(g, num, ax + Math.round((GUTTER - 4) * s) - Math.round(Ui.codeWidth(font, num) * s), y, numberColor, s);
+                inBlockComment = drawLine(g, lines.get(ln).toString(), textX() - scrollX, y, s, inBlockComment);
+            }
+            // caret
+            if (cl >= scrollLine && cl < scrollLine + visibleLines() + 1 && (System.currentTimeMillis() / 530) % 2 == 0) {
+                int cx = colX(cl, cc);
+                int cy = ay + 2 + (cl - scrollLine) * lh;
+                g.fill(cx, cy - 1, cx + 1, cy + lh - 2, 0xFFFFFFFF);
+            }
+        } finally { g.disableScissor(); }
         g.fill(ax + Math.round(GUTTER * s) - 3, ay + 1, ax + Math.round(GUTTER * s) - 2, ay + ah - 1, Ui.BORDER);
 
         drawScrollbar(g, mx, my);
@@ -250,39 +247,40 @@ final class CodeEditor extends ScriptTab {
         float row = mapRow();
         int top = mapTop();
         g.enableScissor(x + 1, ay + 1, x + w - 1, ay + ah - 1);
-        float scale = (w - 6) / 120f; // 120 columns fill the map
-        int err = errorLine();
-        int first = Math.max(0, (int) (top / row));
-        boolean inBlock = blockCommentBefore(first);
-        for (int ln = first; ln < lines.size(); ln++) {
-            float fy = ay + 2 + ln * row - top;
-            if (fy > ay + ah) break;
-            String t = lines.get(ln).toString();
-            int y = (int) fy, h = Math.max(1, Math.round(row) - (row >= 2 ? 1 : 0));
-            if (ln == err) g.fill(x + 1, y, x + w - 1, y + Math.max(1, Math.round(row)), 0x90FF5D6C);
-            int indent = 0;
-            while (indent < t.length() && (t.charAt(indent) == ' ' || t.charAt(indent) == '\t')) indent++;
-            String body = t.substring(indent).stripTrailing();
-            if (body.isEmpty()) continue;
-            int color;
-            if (inBlock || body.startsWith("--")) color = 0xB05C6370;
-            else if (FN.matcher(body).find()) color = 0xD0C678DD;
-            else if (KW.matcher(body).find()) color = 0xC0E5C07B;
-            else if (body.indexOf('"') >= 0) color = 0xB098C379;
-            else color = 0xA0ABB2BF;
-            if (body.startsWith("--[[")) inBlock = !body.contains("]]");
-            else if (inBlock && body.contains("]]")) inBlock = false;
-            int bx = x + 3 + Math.round(indent * scale);
-            int bw = Math.max(1, Math.round(Math.min(body.length(), 120 - Math.min(indent, 119)) * scale));
-            g.fill(bx, y, Math.min(x + w - 2, bx + bw), y + h, color);
-        }
-        // the visible part of the file
-        int vy = (int) (ay + 2 + scrollLine * row - top);
-        int vh = Math.max(4, Math.round(visibleLines() * row));
-        boolean hover = scrollDrag == 2 || Ui.inside(mx, my, x, ay, w, ah);
-        g.fill(x + 1, vy, x + w - 1, vy + vh, hover ? 0x30FFFFFF : 0x1CFFFFFF);
-        g.outline(x + 1, vy, w - 2, vh, 0x40FFFFFF);
-        g.disableScissor();
+        try {
+            float scale = (w - 6) / 120f; // 120 columns fill the map
+            int err = errorLine();
+            int first = Math.max(0, (int) (top / row));
+            boolean inBlock = blockCommentBefore(first);
+            for (int ln = first; ln < lines.size(); ln++) {
+                float fy = ay + 2 + ln * row - top;
+                if (fy > ay + ah) break;
+                String t = lines.get(ln).toString();
+                int y = (int) fy, h = Math.max(1, Math.round(row) - (row >= 2 ? 1 : 0));
+                if (ln == err) g.fill(x + 1, y, x + w - 1, y + Math.max(1, Math.round(row)), 0x90FF5D6C);
+                int indent = 0;
+                while (indent < t.length() && (t.charAt(indent) == ' ' || t.charAt(indent) == '\t')) indent++;
+                String body = t.substring(indent).stripTrailing();
+                if (body.isEmpty()) continue;
+                int color;
+                if (inBlock || body.startsWith("--")) color = 0xB05C6370;
+                else if (FN.matcher(body).find()) color = 0xD0C678DD;
+                else if (KW.matcher(body).find()) color = 0xC0E5C07B;
+                else if (body.indexOf('"') >= 0) color = 0xB098C379;
+                else color = 0xA0ABB2BF;
+                if (body.startsWith("--[[")) inBlock = !body.contains("]]");
+                else if (inBlock && body.contains("]]")) inBlock = false;
+                int bx = x + 3 + Math.round(indent * scale);
+                int bw = Math.max(1, Math.round(Math.min(body.length(), 120 - Math.min(indent, 119)) * scale));
+                g.fill(bx, y, Math.min(x + w - 2, bx + bw), y + h, color);
+            }
+            // the visible part of the file
+            int vy = (int) (ay + 2 + scrollLine * row - top);
+            int vh = Math.max(4, Math.round(visibleLines() * row));
+            boolean hover = scrollDrag == 2 || Ui.inside(mx, my, x, ay, w, ah);
+            g.fill(x + 1, vy, x + w - 1, vy + vh, hover ? 0x30FFFFFF : 0x1CFFFFFF);
+            g.outline(x + 1, vy, w - 2, vh, 0x40FFFFFF);
+        } finally { g.disableScissor(); }
     }
 
     private static final Pattern FN = Pattern.compile("^(local\\s+)?function\\b");
@@ -306,10 +304,11 @@ final class CodeEditor extends ScriptTab {
 
     private void drawScaled(GuiGraphicsExtractor g, String text, float x, int y, int color, float s) {
         g.pose().pushMatrix();
-        g.pose().translate(x, y);
-        g.pose().scale(s, s);
-        Ui.code(g, font, text, 0, 0, color);
-        g.pose().popMatrix();
+        try {
+            g.pose().translate(x, y);
+            g.pose().scale(s, s);
+            Ui.code(g, font, text, 0, 0, color);
+        } finally { g.pose().popMatrix(); }
     }
 
     private void drawSelection(GuiGraphicsExtractor g, int ln, int y, int lh) {
@@ -461,9 +460,10 @@ final class CodeEditor extends ScriptTab {
             w = Math.max(w, Ui.width(font, c.label) + Ui.width(font, c.detail) + 24);
         }
         w = Math.min(Math.max(w, 160), width - 10) + (bar ? 6 : 0);
-        if (x + w > x0 + width - 4) x = x0 + width - 4 - w;
+        x = Math.clamp(x, x0, x0 + width - 4 - w);
         int h = rows * 11 + 4;
         if (y + h > y0 + height - 4) y = areaY() + 2 + (cl - scrollLine) * lineH() - h;
+        y = Math.clamp(y, y0, Math.max(y0, y0 + height - h - 12));
         compX = x; compY = y; compW = w; compH = h;
         g.fill(x, y, x + w, y + h, 0xF8141821);
         g.outline(x, y, w, h, Ui.BLUE);
@@ -473,7 +473,7 @@ final class CodeEditor extends ScriptTab {
             Completion c = shown.get(i);
             int ry = y + 2 + r * 11;
             if (i == selected) g.fill(x + 1, ry - 1, x + textW - 1, ry + 10, 0xFF2B3D66);
-            Ui.text(g, font, c.label, x + 4, ry, c.function ? 0xFF61AFEF : 0xFF98C379);
+            Ui.text(g, font, Ui.fit(font, c.label, textW - 8), x + 4, ry, c.function ? 0xFF61AFEF : 0xFF98C379);
             String d = Ui.fit(font, c.detail, textW - Ui.width(font, c.label) - 16);
             Ui.text(g, font, d, x + textW - 4 - Ui.width(font, d), ry, Ui.MUTED);
         }
@@ -495,41 +495,214 @@ final class CodeEditor extends ScriptTab {
         int y = areaY() + areaH() + 2;
         int h = outputH();
         Ui.panel(g, x0, y, width, h, 0xFF0B0E13);
-        List<LuaLog.Entry> all = LuaLog.snapshot();
-        List<LuaLog.Entry> mine = new ArrayList<>();
-        for (LuaLog.Entry e : all) if (e.source().equals(fileName)) mine.add(e);
         int rows = (h - 4) / 10;
-        int from = Math.max(0, mine.size() - rows);
-        for (int i = from; i < mine.size(); i++) {
+        LuaScript sc = script();
+        String summary = errorSummary(sc);
+        if (summary != null) {
+            Ui.text(g, font, Ui.fit(font, summary, width - 8), x0 + 4, y + 3, Ui.DANGER);
+            y += 10;
+            rows--;
+        }
+        var mine = LuaLog.recent(fileName, rows, sc == null ? 0 : sc.logStart);
+        for (int i = 0; i < mine.size(); i++) {
             LuaLog.Entry e = mine.get(i);
             int color = switch (e.level()) { case ERROR -> Ui.DANGER; case WARN -> Ui.WARN; default -> 0xFFB8BFCC; };
-            Ui.text(g, font, Ui.fit(font, e.time() + "  " + e.text().replace('\n', ' '), width - 8), x0 + 4, y + 3 + (i - from) * 10, color);
+            Ui.text(g, font, Ui.fit(font, e.time() + "  " + e.text().replace('\n', ' '), width - 8), x0 + 4, y + 3 + i * 10, color);
         }
-        if (mine.isEmpty()) Ui.text(g, font, "print() output and errors of this script appear here", x0 + 4, y + 4, 0xFF555D70);
+        if (mine.isEmpty() && summary == null) Ui.text(g, font, Ui.fit(font, "F5 saves and runs. Output appears here.", width - 8), x0 + 4, y + 4, Ui.MUTED);
+    }
+
+    static String errorSummary(LuaScript sc) {
+        if (sc == null || sc.lastError() == null) return null;
+        String message = sc.lastError();
+        int end = message.indexOf('\n');
+        String summary = end < 0 ? message : message.substring(0, end);
+        if (sc.errorLine() < 0) return summary;
+        int line = sc.errorLine() + 1;
+        String prefix = sc.name + ":" + line + ": ";
+        if (summary.startsWith(prefix)) summary = summary.substring(prefix.length());
+        return (ScriptTab.isBlockFile(sc.name) ? "Lua line " + line + " (F9)  " : "Line " + line + " (F8)  ") + summary;
+    }
+
+    static String statusText(LuaScript s, long count) {
+        if (s == null) return "Not run";
+        String result = switch (s.status()) {
+            case RUNNING -> "Running" + (count > 1 ? " ×" + count : "");
+            case ERROR -> "Script failed";
+            case CLEARED -> "Cleared";
+            case FINISHED -> "Finished";
+        };
+        if (s.errorKind() == LuaScript.ErrorKind.CALLBACK && s.status() != LuaScript.Status.CLEARED)
+            result += " with callback error" + (s.errorCount() > 1 ? " (x" + s.errorCount() + ")" : "");
+        if (!s.isRunning() && count > 0) result += " (" + count + " still running)";
+        return result;
     }
 
     private void drawStatus(GuiGraphicsExtractor g) {
         int y = y0 + height - 11;
         LuaScript s = script();
-        String state = s == null ? "not run" : switch (s.status()) {
-            case RUNNING -> "● running" + (executions() > 1 ? " ×" + executions() : "");
-            case ERROR -> "● error";
-            case CLEARED -> "○ reset";
-            default -> "○ finished";
-        };
+        String state = statusText(s, executions());
         int color = s == null ? Ui.MUTED : switch (s.status()) { case RUNNING -> Ui.ACCENT; case ERROR -> Ui.DANGER; default -> Ui.MUTED; };
-        Ui.text(g, font, state, x0 + 2, y, color);
+        if (s != null && s.isRunning() && s.errorKind() == LuaScript.ErrorKind.CALLBACK) color = Ui.WARN;
         String pos = "Line " + (cl + 1) + ", col " + (cc + 1) + " · " + lines.size() + " lines";
+        if (Ui.width(font, state) + Ui.width(font, pos) + 10 > width) pos = "";
+        Ui.text(g, font, Ui.fit(font, state, width - 4), x0 + 2, y, color);
         Ui.text(g, font, pos, x0 + width - Ui.width(font, pos) - 2, y, Ui.MUTED);
-        String msg = System.currentTimeMillis() < statusUntil ? status : "";
-        if (!msg.isEmpty()) Ui.text(g, font, Ui.fit(font, msg, width - 190), x0 + 70, y, Ui.ACCENT);
+        int left = Ui.width(font, state) + 10;
+        int room = width - Ui.width(font, pos) - left - 12;
+        boolean active = System.currentTimeMillis() < statusUntil;
+        String msg = active ? status : "Ctrl+F find   Ctrl+H replace   Ctrl+G line   F8 error";
+        if (room > 30) Ui.text(g, font, Ui.fit(font, msg, room), x0 + left, y, active ? Ui.ACCENT : Ui.MUTED);
     }
 
     private int errorLine() {
         LuaScript s = script();
-        if (s == null || s.lastError() == null) return -1;
-        Matcher m = Pattern.compile(Pattern.quote(fileName) + ":(\\d+):").matcher(s.lastError());
-        return m.find() ? Integer.parseInt(m.group(1)) - 1 : -1;
+        return s == null ? -1 : s.errorLine();
+    }
+
+    void reveal(int line) { pendingJump = line; }
+
+    private void jumpTo(int line) {
+        finding = false;
+        shown.clear();
+        scrollLine = Math.clamp(line - visibleLines() / 2, 0, maxScroll());
+        moveCaret(line, 0, false);
+    }
+
+    private void drawFind(GuiGraphicsExtractor g) {
+        Ui.panel(g, x0, y0, width, 16, 0xFF171E2D);
+        String label = goToLine ? "Go to line" : editingValue ? "With" : replacing ? "Replace" : "Find";
+        String hint = goToLine ? "Enter to jump" : editingValue ? "Enter replace all   Tab back"
+            : replacing ? "Enter replacement" : "Enter next   Shift+Enter previous";
+        int x = x0 + 8 + Ui.width(font, label);
+        Ui.text(g, font, label, x0 + 4, y0 + 4, Ui.ACCENT);
+        int right = x0 + width - 5;
+        if (width > 380) {
+            right -= Ui.width(font, hint);
+            Ui.text(g, font, hint, right, y0 + 4, Ui.MUTED);
+            right -= 10;
+        }
+        right -= Ui.width(font, searchResult);
+        Ui.text(g, font, searchResult, right, y0 + 4, searchResult.equals("No matches") ? Ui.WARN : Ui.MUTED);
+        String display = Ui.width(font, query) <= right - x - 12 ? query
+            : TextLayout.tail(query, right - x - 12, part -> Ui.width(font, part));
+        int end = x + Ui.width(font, display);
+        if (replaceQuery) g.fill(x, y0 + 2, end, y0 + 13, 0x803D6DCC);
+        else if (System.currentTimeMillis() % 1000 < 500) g.fill(end + 1, y0 + 3, end + 2, y0 + 13, Ui.TEXT);
+        Ui.text(g, font, display, x, y0 + 4, Ui.TEXT);
+    }
+
+    private void beginFind(boolean line) {
+        shown.clear();
+        int[] range = selection();
+        String selectedText = range != null && range[0] == range[2] && range[3] - range[1] <= 160 ? selectedText() : "";
+        finding = true;
+        replacing = editingValue = false;
+        replacement = "";
+        goToLine = line;
+        searchLine = range == null ? cl : range[0];
+        searchCol = range == null ? cc : range[1];
+        query = line ? "" : selectedText.isEmpty() ? lastQuery : selectedText;
+        replaceQuery = !query.isEmpty();
+        refreshFind();
+    }
+
+    private void refreshFind() {
+        searchResult = "";
+        if (editingValue) return;
+        if (goToLine) {
+            searchResult = "1 - " + lines.size();
+        } else if (query.isEmpty()) {
+            moveCaret(searchLine, searchCol, false);
+        } else {
+            lastQuery = query;
+            find(0);
+        }
+    }
+
+    private void find(int direction) {
+        if (lastQuery.isEmpty()) { beginFind(false); return; }
+        int[] range = selection();
+        int row = direction == 0 ? searchLine : range == null ? cl : range[0];
+        int col = direction == 0 ? searchCol : range == null ? cc : range[1];
+        var match = EditorSearch.find(lines, lastQuery, row, col, direction);
+        if (match == null) {
+            searchResult = "No matches";
+            if (finding) moveCaret(searchLine, searchCol, false);
+        } else {
+            searchResult = match.ordinal() + " / " + match.count();
+            moveCaret(match.line(), match.column(), false);
+            moveCaret(match.line(), match.column() + lastQuery.length(), true);
+        }
+        if (!finding) flash(searchResult);
+    }
+
+    private void typeQuery(String value) {
+        if (goToLine) value = value.replaceAll("[^0-9]", "");
+        if (value.isEmpty()) return;
+        String next = replaceQuery ? value : query + value;
+        int cap = goToLine ? 9 : 160;
+        if (next.length() > cap) {
+            searchResult = "Limit " + cap + " characters";
+            return;
+        }
+        replaceQuery = false;
+        query = next;
+        refreshFind();
+    }
+
+    private void replaceField(boolean apply) {
+        if (searchResult.startsWith("Limit ")) return;
+        if (!editingValue) {
+            if (query.isEmpty() || searchResult.equals("No matches")) return;
+            needle = query;
+            query = replacement;
+            editingValue = true;
+            replaceQuery = !query.isEmpty();
+        } else if (!apply) {
+            replacement = query;
+            query = needle;
+            editingValue = false;
+            replaceQuery = true;
+            refreshFind();
+        } else {
+            try {
+                var result = EditorSearch.replaceAll(text(), needle, query);
+                if (result.count() > 0) {
+                    snapshot(false);
+                    setText(result.text());
+                    modified = true;
+                    moveCaret(cl, Math.min(cc, lines.get(cl).length()), false);
+                }
+                finding = false;
+                flash("Replaced " + result.count() + " matches (Ctrl+Z to undo)");
+            } catch (IllegalArgumentException ex) { searchResult = ex.getMessage(); }
+        }
+    }
+
+    private void findKey(KeyEvent event) {
+        int key = event.key();
+        boolean ctrl = event.hasControlDown();
+        if (key == InputConstants.KEY_ESCAPE) finding = false;
+        else if (replacing && (key == InputConstants.KEY_TAB || key == InputConstants.KEY_RETURN
+            || key == InputConstants.KEY_NUMPADENTER)) replaceField(key != InputConstants.KEY_TAB);
+        else if (ctrl && key == InputConstants.KEY_A) replaceQuery = true;
+        else if (ctrl && key == InputConstants.KEY_C) mc.keyboardHandler.setClipboard(query);
+        else if (ctrl && key == InputConstants.KEY_V) typeQuery(mc.keyboardHandler.getClipboard().lines().findFirst().orElse(""));
+        else if (key == InputConstants.KEY_BACKSPACE) {
+            if (replaceQuery || ctrl) query = "";
+            else if (!query.isEmpty()) query = query.substring(0, query.offsetByCodePoints(query.length(), -1));
+            replaceQuery = false;
+            refreshFind();
+        } else if (!editingValue && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER || key == InputConstants.KEY_F3)
+                   && !query.isEmpty()) {
+            if (!goToLine) find(event.hasShiftDown() ? -1 : 1);
+            else {
+                int n = Integer.parseInt(query);
+                if (n >= 1 && n <= lines.size()) jumpTo(n - 1);
+                else { replaceQuery = true; searchResult = "Outside file"; }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ editing primitives
@@ -545,22 +718,43 @@ final class CodeEditor extends ScriptTab {
         for (String s : t.split("\n", -1)) lines.add(new StringBuilder(s));
     }
 
+    private Debugger.Points breakpoints() {
+        var current = Debugger.points(fileName);
+        if (savedPoints != current) {
+            savedPoints = draft = current;
+            lastEditTime = 0;
+        }
+        return draft;
+    }
+
+    private Snapshot capture() { return new Snapshot(text(), cl, cc, breakpoints()); }
+
     private void snapshot(boolean typing) {
+        breakpoints();
         long now = System.currentTimeMillis();
         if (typing && now - lastEditTime < 800 && !undo.isEmpty()) { lastEditTime = now; return; }
         lastEditTime = typing ? now : 0;
-        undo.push(new String[]{text(), cl + ":" + cc});
-        if (undo.size() > 200) undo.removeLast();
+        undo.push(capture());
+        // Snapshots contain the whole file. Bound their combined size on large tabs.
+        int maxSnapshots = Math.clamp(4_000_000 / Math.max(1, undo.getFirst().text.length()), 2, 200);
+        while (undo.size() > maxSnapshots) undo.removeLast();
         redo.clear();
     }
 
-    private void restore(String[] st) {
-        setText(st[0]);
-        String[] p = st[1].split(":");
-        cl = Math.min(Integer.parseInt(p[0]), lines.size() - 1);
-        cc = Math.min(Integer.parseInt(p[1]), lines.get(cl).length());
+    private void undoEdit(boolean forward) {
+        var from = forward ? redo : undo;
+        if (from.isEmpty()) return;
+        (forward ? undo : redo).push(capture());
+        Snapshot st = from.pop();
+        setText(st.text);
+        cl = st.line;
+        cc = st.column;
+        if (draft.history() == st.points.history()) draft = st.points;
         al = -1;
+        lastEditTime = 0;
         modified = true;
+        shown.clear();
+        ensureVisible();
     }
 
     /** {startLine, startCol, endLine, endCol} or null. */
@@ -583,32 +777,48 @@ final class CodeEditor extends ScriptTab {
     private boolean deleteSelection() {
         int[] s = selection();
         if (s == null) { al = -1; return false; }
-        String tail = lines.get(s[2]).substring(s[3]);
-        StringBuilder first = lines.get(s[0]);
-        first.setLength(s[1]);
-        first.append(tail);
-        for (int i = s[2]; i > s[0]; i--) lines.remove(i);
-        cl = s[0];
-        cc = s[1];
-        al = -1;
-        modified = true;
+        replace(s[0], s[1], s[2], s[3], "");
         return true;
     }
 
     private void insert(String t) {
-        deleteSelection();
-        String[] parts = t.split("\n", -1);
-        StringBuilder line = lines.get(cl);
-        String tail = line.substring(cc);
-        line.setLength(cc);
-        line.append(parts[0]);
-        int newLine = cl;
-        for (int i = 1; i < parts.length; i++) {
-            lines.add(++newLine, new StringBuilder(parts[i]));
+        int[] s = selection();
+        if (s == null) replace(cl, cc, cl, cc, t);
+        else replace(s[0], s[1], s[2], s[3], t);
+    }
+
+    /** One edit, including paste over a selection. Keep the condition attached to the surviving code. */
+    private void replace(int start, int left, int end, int right, String text) {
+        String[] parts = text.split("\n", -1);
+        StringBuilder first = lines.get(start);
+        String tail = lines.get(end).substring(right);
+        if (start != end || parts.length > 1) {
+            boolean prefix = !first.substring(0, left).isBlank();
+            boolean suffix = start == end || right == 0 || !tail.isBlank();
+            draft = breakpoints().edit(start + 1, end + 1, parts.length - 1, prefix, suffix);
         }
-        cl = newLine;
+        first.setLength(left);
+        first.append(parts[0]);
+        if (end > start) lines.subList(start + 1, end + 1).clear();
+        cl = start;
+        for (int i = 1; i < parts.length; i++) lines.add(++cl, new StringBuilder(parts[i]));
         cc = lines.get(cl).length();
         lines.get(cl).append(tail);
+        al = -1;
+        modified = true;
+    }
+
+    private void cutLine() {
+        draft = breakpoints().edit(cl + 1, cl + 2, 0, false, true);
+        if (lines.size() > 1) lines.remove(cl); else lines.get(0).setLength(0);
+        moveCaret(cl, 0, false);
+        modified = true;
+    }
+
+    private void duplicateLine() {
+        draft = breakpoints().edit(cl + 1, cl + 1, 1, true, false);
+        lines.add(cl + 1, new StringBuilder(lines.get(cl)));
+        moveCaret(cl + 1, cc, false);
         modified = true;
     }
 
@@ -707,12 +917,13 @@ final class CodeEditor extends ScriptTab {
 
     @Override
     boolean save() {
+        if (readFailed) { flash("Cannot overwrite an unreadable file. Reopen it first."); return false; }
         try {
-            Path file = ScriptManager.scriptsDir().resolve(fileName);
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, text().replace("\n", System.lineSeparator()), StandardCharsets.UTF_8);
+            var points = breakpoints();
+            ScriptManager.disk().write(fileName, text().replace("\n", lineEnding), false);
+            Debugger.publish(fileName, savedPoints, points);
             modified = false;
-                ScriptManager.refresh();
+            ScriptManager.refresh();
             flash("Saved " + fileName);
             return true;
         } catch (Exception e) {
@@ -722,10 +933,38 @@ final class CodeEditor extends ScriptTab {
     }
 
     @Override
-    void run() {
+    void run() { run(false); }
+
+    private void run(boolean profile) {
         if (!save()) return;
-        LuaScript s = ScriptManager.execute(fileName);
-        flash(s != null ? "Running " + fileName : "Error: see the console");
+        finding = false;
+        shown.clear();
+        try {
+            LuaScript s = ScriptManager.execute(fileName, profile);
+            flash(profile ? "Profiling. F7 prints timings to F9" : "Saved and executed " + fileName);
+            followExecution = s.execution;
+            runLine = cl;
+            runColumn = cc;
+            followError();
+        } catch (RuntimeException e) {
+            flash("Could not execute: " + e.getMessage());
+        }
+    }
+
+    /** Syntax errors are immediate. The body runs on the next tick, possibly after a wait(). */
+    private void followError() {
+        if (followExecution < 0) return;
+        LuaScript sc = script();
+        if (sc == null || sc.execution != followExecution || modified || finding || pendingJump >= 0
+            || cl != runLine || cc != runColumn || System.currentTimeMillis() >= statusUntil) {
+            followExecution = -1;
+            return;
+        }
+        if (sc.isRunning()) return;
+        followExecution = -1;
+        if (sc.status() != LuaScript.Status.ERROR) return;
+        statusUntil = 0;
+        if (sc.errorLine() >= 0) jumpTo(sc.errorLine());
     }
 
     private void flash(String msg) {
@@ -851,7 +1090,7 @@ final class CodeEditor extends ScriptTab {
     private void moveCaret(int line, int col, boolean select) {
         if (select) { if (al < 0) { al = cl; ac = cc; } } else al = -1;
         cl = Math.max(0, Math.min(lines.size() - 1, line));
-        cc = Math.max(0, Math.min(lines.get(cl).length(), col));
+        cc = TextLayout.caret(lines.get(cl), col);
         ensureVisible();
     }
 
@@ -884,6 +1123,18 @@ final class CodeEditor extends ScriptTab {
         int key = e.key();
         boolean ctrl = e.hasControlDown();
         boolean shift = e.hasShiftDown();
+        if (key == InputConstants.KEY_F7) { flash(profileReport()); return true; }
+        if (ctrl && (key == InputConstants.KEY_F || key == InputConstants.KEY_G || key == InputConstants.KEY_H)) {
+            beginFind(key == InputConstants.KEY_G);
+            replacing = key == InputConstants.KEY_H;
+            return true;
+        }
+        if (key == InputConstants.KEY_F8) {
+            if (errorLine() >= 0) jumpTo(errorLine()); else flash("No error location for this file");
+            return true;
+        }
+        if (finding) { findKey(e); return true; }
+        if (key == InputConstants.KEY_F3) { shown.clear(); find(shift ? -1 : 1); return true; }
         if (!shown.isEmpty()) {
             switch (key) {
                 case InputConstants.KEY_DOWN -> { selected = (selected + 1) % shown.size(); return true; }
@@ -898,7 +1149,7 @@ final class CodeEditor extends ScriptTab {
             }
         }
         if (key == InputConstants.KEY_ESCAPE) return false;
-        if (key == InputConstants.KEY_F5 || (ctrl && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER))) { run(); return true; }
+        if (key == InputConstants.KEY_F5 || (ctrl && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER))) { run(shift && key == InputConstants.KEY_F5); return true; }
         if (ctrl) {
             switch (key) {
                 case InputConstants.KEY_S -> { save(); return true; }
@@ -906,7 +1157,7 @@ final class CodeEditor extends ScriptTab {
                 case InputConstants.KEY_C -> { if (selection() != null) mc.keyboardHandler.setClipboard(selectedText()); return true; }
                 case InputConstants.KEY_X -> {
                     if (selection() != null) { snapshot(false); mc.keyboardHandler.setClipboard(selectedText()); deleteSelection(); }
-                    else { snapshot(false); mc.keyboardHandler.setClipboard(lines.get(cl) + "\n"); if (lines.size() > 1) lines.remove(cl); else lines.get(0).setLength(0); moveCaret(cl, 0, false); modified = true; }
+                    else { snapshot(false); mc.keyboardHandler.setClipboard(lines.get(cl) + "\n"); cutLine(); }
                     return true;
                 }
                 case InputConstants.KEY_V -> {
@@ -915,24 +1166,9 @@ final class CodeEditor extends ScriptTab {
                     ensureVisible();
                     return true;
                 }
-                case InputConstants.KEY_Z -> {
-                    if (shift) { if (!redo.isEmpty()) { undo.push(new String[]{text(), cl + ":" + cc}); restore(redo.pop()); } }
-                    else if (!undo.isEmpty()) { redo.push(new String[]{text(), cl + ":" + cc}); restore(undo.pop()); }
-                    lastEditTime = 0;
-                    ensureVisible();
-                    return true;
-                }
-                case InputConstants.KEY_Y -> {
-                    if (!redo.isEmpty()) { undo.push(new String[]{text(), cl + ":" + cc}); restore(redo.pop()); }
-                    return true;
-                }
-                case InputConstants.KEY_D -> {
-                    snapshot(false);
-                    lines.add(cl + 1, new StringBuilder(lines.get(cl)));
-                    moveCaret(cl + 1, cc, false);
-                    modified = true;
-                    return true;
-                }
+                case InputConstants.KEY_Z -> { undoEdit(shift); return true; }
+                case InputConstants.KEY_Y -> { undoEdit(true); return true; }
+                case InputConstants.KEY_D -> { snapshot(false); duplicateLine(); return true; }
                 case InputConstants.KEY_SLASH -> { snapshot(false); toggleComment(); return true; }
                 case InputConstants.KEY_SPACE -> { updateCompletionsForced(); return true; }
                 case InputConstants.KEY_HOME -> { moveCaret(0, 0, shift); return true; }
@@ -951,13 +1187,13 @@ final class CodeEditor extends ScriptTab {
         switch (key) {
             case InputConstants.KEY_LEFT -> {
                 if (!shift && selection() != null) { int[] s = selection(); moveCaret(s[0], s[1], false); }
-                else if (cc > 0) moveCaret(cl, cc - 1, shift); else if (cl > 0) moveCaret(cl - 1, Integer.MAX_VALUE, shift);
+                else if (cc > 0) moveCaret(cl, lines.get(cl).offsetByCodePoints(cc, -1), shift); else if (cl > 0) moveCaret(cl - 1, Integer.MAX_VALUE, shift);
                 shown.clear();
                 return true;
             }
             case InputConstants.KEY_RIGHT -> {
                 if (!shift && selection() != null) { int[] s = selection(); moveCaret(s[2], s[3], false); }
-                else if (cc < lines.get(cl).length()) moveCaret(cl, cc + 1, shift); else if (cl < lines.size() - 1) moveCaret(cl + 1, 0, shift);
+                else if (cc < lines.get(cl).length()) moveCaret(cl, lines.get(cl).offsetByCodePoints(cc, 1), shift); else if (cl < lines.size() - 1) moveCaret(cl + 1, 0, shift);
                 shown.clear();
                 return true;
             }
@@ -983,15 +1219,12 @@ final class CodeEditor extends ScriptTab {
                 if (!deleteSelection()) {
                     if (cc > 0) {
                         String before = lines.get(cl).substring(0, cc);
-                        int n = 1;
+                        int n = cc - lines.get(cl).offsetByCodePoints(cc, -1);
                         if (before.isBlank() && before.length() >= tab().length()) n = ((before.length() - 1) % tab().length()) + 1;
                         lines.get(cl).delete(cc - n, cc);
                         cc -= n;
                     } else if (cl > 0) {
-                        int len = lines.get(cl - 1).length();
-                        lines.get(cl - 1).append(lines.remove(cl));
-                        cl--;
-                        cc = len;
+                        replace(cl - 1, lines.get(cl - 1).length(), cl, 0, "");
                     }
                     modified = true;
                 }
@@ -1002,8 +1235,8 @@ final class CodeEditor extends ScriptTab {
             case InputConstants.KEY_DELETE -> {
                 snapshot(true);
                 if (!deleteSelection()) {
-                    if (cc < lines.get(cl).length()) lines.get(cl).deleteCharAt(cc);
-                    else if (cl < lines.size() - 1) lines.get(cl).append(lines.remove(cl + 1));
+                    if (cc < lines.get(cl).length()) lines.get(cl).delete(cc, lines.get(cl).offsetByCodePoints(cc, 1));
+                    else if (cl < lines.size() - 1) replace(cl, cc, cl + 1, 0, "");
                     modified = true;
                 }
                 return true;
@@ -1025,6 +1258,7 @@ final class CodeEditor extends ScriptTab {
     boolean charTyped(CharacterEvent e) {
         if (!e.isAllowedChatCharacter()) return false;
         String s = e.codepointAsString();
+        if (finding) { typeQuery(s); return true; }
         snapshot(true);
         StringBuilder line = lines.get(cl);
         char ch = s.length() == 1 ? s.charAt(0) : 0;
@@ -1065,15 +1299,21 @@ final class CodeEditor extends ScriptTab {
         int col = 0;
         float s = es();
         while (col < l.length()) {
-            float mid = textX() - scrollX + (Ui.codeWidth(font, l.substring(0, col)) + Ui.codeWidth(font, String.valueOf(l.charAt(col))) / 2f) * s;
+            int next = l.offsetByCodePoints(col, 1);
+            float mid = textX() - scrollX + (Ui.codeWidth(font, l.substring(0, col)) + Ui.codeWidth(font, l.substring(col, next)) / 2f) * s;
             if (mx < mid) break;
-            col++;
+            col = next;
         }
         return new int[]{line, col};
     }
 
     boolean mouseClicked(MouseButtonEvent e) {
         double mx = e.x(), my = e.y();
+        if (errorLine() >= 0 && Ui.inside(mx, my, x0, areaY() + areaH() + 2, width, 11)) {
+            jumpTo(errorLine());
+            return true;
+        }
+        if (finding && Ui.inside(mx, my, x0, y0, width, 18)) { replaceQuery = true; return true; }
         if (!shown.isEmpty() && compW > 0 && Ui.inside(mx, my, compX, compY, compW, compH)) {
             int r = (int) ((my - compY - 2) / 11);
             int i = compTop + Math.max(0, Math.min(r, Math.min(COMP_ROWS, shown.size()) - 1));
@@ -1105,7 +1345,8 @@ final class CodeEditor extends ScriptTab {
         }
         if (Ui.inside(mx, my, areaX(), areaY(), areaW(), areaH())) {
             shown.clear();
-                int[] p = posAt(mx, my);
+            int[] p = posAt(mx, my);
+            finding = false;
             long now = System.currentTimeMillis();
             boolean shift = e.hasShiftDown();
             moveCaret(p[0], p[1], shift);
@@ -1150,11 +1391,5 @@ final class CodeEditor extends ScriptTab {
         }
         scrollLine = Math.max(0, Math.min(maxScroll(), scrollLine - (int) Math.signum(sy) * 3));
         return true;
-    }
-
-    void typeForTest(String s) {
-        insert(s);
-        ensureVisible();
-        updateCompletions();
     }
 }

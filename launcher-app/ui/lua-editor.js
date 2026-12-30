@@ -158,11 +158,13 @@
   }
 
   class LuaEditor {
-    constructor({ textarea, highlight: hl, gutter, popup, minimap, onChange, onRun, onBreakpoints }) {
+    constructor({ textarea, highlight: hl, gutter, popup, minimap, onChange, onRun, onBreakpoints, onCondition }) {
       this.ta = textarea; this.hl = hl; this.gutter = gutter; this.popup = popup; this.map = minimap || null;
       this.onChange = onChange; this.onRun = onRun; this.onBreakpoints = onBreakpoints;
       // debugger: lines with a breakpoint (click a line number) and the line a paused script stopped on
       this.breakpoints = new Set();
+      this.conditions = new Map();
+      this.onCondition = onCondition;
       this.pausedLine = 0;
       this.canBreak = true;
       this.pauseBar = document.createElement('div');
@@ -170,12 +172,13 @@
       this.pauseBar.hidden = true;
       this.ta.parentNode.insertBefore(this.pauseBar, this.ta.parentNode.firstChild);
       this.gutter.addEventListener('mousedown', e => {
-        if (!this.canBreak || this.ta.disabled) return;
+        if (!this.canBreak || this.ta.disabled || e.button !== 0) return;
         const r = this.gutter.getBoundingClientRect();
         const line = Math.floor((e.clientY - r.top - 12 + this.gutter.scrollTop) / 20) + 1;
-        if (line < 1 || line > this.ta.value.split('\n').length) return;
+        if (line < 1 || line > this.lineCount) return;
         e.preventDefault();
-        this.toggleBreakpoint(line);
+        if (e.shiftKey) this.onCondition?.(line);
+        else this.toggleBreakpoint(line);
       });
       this.items = [];
       this.matches = [];
@@ -191,7 +194,7 @@
         let dragging = false;
         const go = e => {
           const r = this.map.getBoundingClientRect();
-          const lines = this.ta.value.split('\n').length;
+          const lines = this.lineCount || 1;
           const row = this.mapRow(lines, r.height);
           const top = this.mapTop(lines, r.height, row);
           const line = (e.clientY - r.top + top) / row;
@@ -203,7 +206,7 @@
         window.addEventListener('mousemove', e => { if (dragging) go(e); });
         window.addEventListener('mouseup', () => { dragging = false; });
         this.map.addEventListener('wheel', e => { this.ta.scrollTop += e.deltaY; this.syncScroll(); }, { passive: true });
-        new ResizeObserver(() => this.drawMap()).observe(this.map);
+        new ResizeObserver(() => this.syncScroll()).observe(this.ta);
       }
     }
     // ---------------------------------------------------------------- minimap
@@ -224,7 +227,7 @@
       const g = cv.getContext('2d');
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, w, h);
-      const lines = this.ta.value.split('\n');
+      const lines = this.lines || [''];
       const row = this.mapRow(lines.length, h);
       const top = this.mapTop(lines.length, h, row);
       const scale = (w - 10) / 100; // 100 columns fill the map
@@ -259,19 +262,46 @@
       g.strokeStyle = 'rgba(' + (getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim() || '61, 220, 132') + ', .45)';
       g.strokeRect(0.5, vy + 0.5, w - 1, vh - 1);
     }
-    setCompletions(text) { this.items = parseCompletions(text); }
+    setCompletions(text, data) {
+      this.items = parseCompletions(text);
+      this.apiIndex = data && window.LuaHints?.index(this.items, data);
+      this.lastContext = null;
+    }
     get value() { return this.ta.value; }
-    set value(v) { this.ta.value = v; this.lineCount = v.split('\n').length;this.ta.scrollTop = 0; this.ta.scrollLeft = 0; this.refresh(); }
+    set value(v) { this.lastContext = null; this.hide(); this.ta.value = v; this.ta.scrollTop = 0; this.ta.scrollLeft = 0; this.refresh(); }
     set disabled(d) { this.ta.disabled = d; }
     refresh() {
-      this.hl.innerHTML = this.lang === 'python' ? highlightPy(this.ta.value) : highlight(this.ta.value);
-      const lines = this.ta.value.split('\n').length;
+      const source = this.ta.value;
+      if (this.source !== source || this.sourceLang !== this.lang) {
+        this.source = source;
+        this.sourceLang = this.lang;
+        this.lines = source.split('\n');
+        const html = this.lang === 'python' ? highlightPy(source) : highlight(source);
+        this.windowed = null;
+        if (this.lines.length <= 600) this.hl.innerHTML = html;
+        else {
+          // Tokenize the whole file for accurate multiline strings and comments.
+          // Only build DOM nodes for the current viewport and a small margin.
+          const starts = [0], node = document.createElement('span');
+          for (let i = html.indexOf('\n'); i >= 0; i = html.indexOf('\n', i + 1)) starts.push(i + 1);
+          this.windowed = { node, html, starts };
+          node.style.display = 'block';
+          this.hl.replaceChildren(node);
+          this.hl.scrollTop = this.hl.scrollLeft = 0;
+        }
+      }
+      const lines = this.lineCount = this.lines.length;
+      const key = JSON.stringify([lines, this.errorLine, this.errorMsg, this.pausedLine, ...this.points()]);
+      if (key === this.gutterKey) return this.syncScroll();
+      this.gutterKey = key;
       const err = this.errorLine && this.errorLine <= lines;
       if (err || this.breakpoints.size || this.pausedLine) {
         let s = '';
         for (let i = 1; i <= lines; i++) {
-          const cls = [this.breakpoints.has(i) ? 'gutter-bp' : '', i === this.pausedLine ? 'gutter-cur' : '', err && i === this.errorLine ? 'gutter-err' : ''].filter(Boolean).join(' ');
-          const title = err && i === this.errorLine ? ` title="${this.errorMsg.replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';')}"` : '';
+          const cls = [this.breakpoints.has(i) ? 'gutter-bp' : '', this.conditions.has(i) ? 'gutter-condition' : '',
+            i === this.pausedLine ? 'gutter-cur' : '', err && i === this.errorLine ? 'gutter-err' : ''].filter(Boolean).join(' ');
+          const hint = [err && i === this.errorLine && this.errorMsg, this.conditions.get(i)].filter(Boolean).join('\n');
+          const title = hint ? ' title="' + hint.replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';') + '"' : '';
           s += cls ? `<span class="${cls}"${title}>${i}</span>\n` : i + '\n';
         }
         this.gutter.innerHTML = s;
@@ -283,26 +313,64 @@
       this.syncScroll();
     }
     toggleBreakpoint(line) {
-      if (this.breakpoints.has(line)) this.breakpoints.delete(line); else this.breakpoints.add(line);
+      this.conditions.delete(line);
+      if (!this.breakpoints.delete(line)) this.breakpoints.add(line);
       this.refresh();
-      if (this.onBreakpoints) this.onBreakpoints([...this.breakpoints].sort((a, b) => a - b));
+      this.onBreakpoints?.(this.points(), line);
     }
-    setBreakpoints(lines) { this.breakpoints = new Set(lines || []); this.lineCount = this.ta.value.split('\n').length; this.refresh(); }
-    // lines added or removed above a breakpoint move it with its line
+    points() {
+      return [...this.breakpoints].sort((a, b) => a - b).map(line =>
+        this.conditions.has(line) ? { line, condition: this.conditions.get(line) } : line);
+    }
+    setBreakpoints(points) {
+      this.breakpoints.clear();
+      this.conditions.clear();
+      for (const point of points || []) {
+        const line = point?.line ?? point;
+        if (!Number.isInteger(line) || line < 1) continue;
+        this.breakpoints.add(line);
+        if (typeof point.condition === 'string' && point.condition) this.conditions.set(line, point.condition);
+      }
+      this.refresh();
+    }
+    // Anchor unchanged lines on both sides of the edit. The caret only
+    // disambiguates repeated lines: undo can restore a whole selection.
     shiftBreakpoints() {
-      const count = this.ta.value.split('\n').length;
-      const delta = count - (this.lineCount || count);
-      this.lineCount = count;
-      if (!delta || !this.breakpoints.size) return;
-      const c = this.ta.value.slice(0, this.ta.selectionStart).split('\n').length;
-      const next = new Set();
+      if (!this.breakpoints.size || !this.lines) return;
+      const before = this.lines, after = this.ta.value.split('\n');
+      const delta = after.length - before.length;
+      if (!delta) return;
+      const caret = this.ta.value.slice(0, this.ta.selectionEnd).split('\n').length - 1;
+      const limit = Math.min(before.length, caret - Math.max(0, delta));
+      let head = 0, tail = 0;
+      while (head < limit && before[head] === after[head]) head++;
+      const common = Math.min(before.length, after.length);
+      while (head + tail < common && before.at(-1 - tail) === after.at(-1 - tail)) tail++;
+      while (head + tail < common && before[head] === after[head]) head++;
+      // Enter at the indentation of a statement can also change its indent.
+      if (head + tail < common && before.at(-1 - tail).trimStart() === after.at(-1 - tail).trimStart()) tail++;
+      const next = new Set(), conditions = new Map();
       for (const bp of this.breakpoints) {
-        if (delta > 0) next.add(bp > c - delta ? bp + delta : bp);
-        else if (bp <= c) next.add(bp);
-        else if (bp > c - delta) next.add(bp + delta);
+        const inTail = bp > before.length - tail;
+        if (!inTail && bp > after.length - tail) continue;
+        const line = inTail ? bp + delta : bp;
+        next.add(line);
+        if (this.conditions.has(bp)) conditions.set(line, this.conditions.get(bp));
       }
       this.breakpoints = next;
-      if (this.onBreakpoints) this.onBreakpoints([...next].sort((a, b) => a - b));
+      this.conditions = conditions;
+      this.onBreakpoints?.(this.points());
+    }
+    // Chromium records insertText in native undo history. setRangeText alone
+    // does not. Only use the document command on this focused textarea.
+    replaceRange(text, start, end, select = false) {
+      const ta = this.ta;
+      ta.setSelectionRange(start, end);
+      if (document.activeElement !== ta || !document.execCommand?.('insertText', false, text)) {
+        ta.setRangeText(text, start, end, 'end');
+        ta.dispatchEvent(new Event('input'));
+      }
+      if (select) ta.setSelectionRange(start, start + text.length);
     }
     // the line a paused script waits on (0 = none): highlighted and scrolled into view
     setPausedLine(line) {
@@ -316,7 +384,7 @@
     }
     // the line with a syntax error (0 = none): its number turns red
     setError(line, msg) {
-      if (this.errorLine === line && this.errorMsg === msg) return;
+      if (this.errorLine === (line || 0) && this.errorMsg === (msg || '')) return;
       this.errorLine = line || 0;
       this.errorMsg = msg || '';
       this.refresh();
@@ -331,9 +399,26 @@
       this.ta.scrollTop = Math.max(0, (line - 6) * lh);
       this.syncScroll();
     }
+    paintWindow() {
+      const view = this.windowed, { node, html, starts } = view;
+      const first = Math.floor(this.ta.scrollTop / 20);
+      const last = Math.min(this.lineCount, first + Math.ceil((this.ta.clientHeight || 600) / 20) + 1);
+      if (view.from == null || first < view.from || last > view.to) {
+        view.from = Math.max(0, first - 32);
+        view.to = Math.min(this.lineCount, last + 32);
+        const start = starts[view.from], open = html.lastIndexOf('<span ', start - 1);
+        // The highlighters emit escaped text and non-nested spans only.
+        const prefix = start && open > html.lastIndexOf('</span>', start - 1) ? html.slice(open, html.indexOf('>', open) + 1) : '';
+        node.innerHTML = prefix + html.slice(start, starts[view.to]);
+      }
+      node.style.transform = 'translate(' + -this.ta.scrollLeft + 'px,' + (view.from * 20 - this.ta.scrollTop) + 'px)';
+    }
     syncScroll() {
-      this.hl.scrollTop = this.ta.scrollTop;
-      this.hl.scrollLeft = this.ta.scrollLeft;
+      if (this.windowed) this.paintWindow();
+      else {
+        this.hl.scrollTop = this.ta.scrollTop;
+        this.hl.scrollLeft = this.ta.scrollLeft;
+      }
       this.gutter.scrollTop = this.ta.scrollTop;
       this.pauseBar.hidden = !this.pausedLine;
       if (this.pausedLine) this.pauseBar.style.top = (12 + (this.pausedLine - 1) * 20 - this.ta.scrollTop) + 'px';
@@ -358,7 +443,15 @@
         if (e.key === 'Escape') { e.preventDefault(); this.hide(); return; }
       }
       if (e.key === ' ' && e.ctrlKey) { e.preventDefault(); this.suggest(true); return; }
-      if ((e.key === 'F5') || (e.key === 'Enter' && e.ctrlKey)) { e.preventDefault(); this.onRun && this.onRun(); return; }
+      if (e.key === 'F9' && this.canBreak) {
+        e.preventDefault();
+        if (e.repeat) return;
+        const line = this.ta.value.slice(0, this.ta.selectionStart).split('\n').length;
+        if (e.shiftKey) this.onCondition?.(line);
+        else this.toggleBreakpoint(line);
+        return;
+      }
+      if ((e.key === 'F5') || (e.key === 'Enter' && e.ctrlKey)) { e.preventDefault(); if (!e.repeat) this.onRun?.(e.key === 'F5' && e.shiftKey); return; }
       const py = this.lang === 'python';
       const unit = py ? '    ' : '  ';
       if (e.key === 'Tab') {
@@ -368,12 +461,11 @@
           const lineStart = ta.value.lastIndexOf('\n', s - 1) + 1;
           const block = ta.value.slice(lineStart, end);
           const changed = e.shiftKey ? block.replace(py ? /^ {1,4}/gm : /^ {1,2}/gm, '') : block.replace(/^/gm, unit);
-          ta.setRangeText(changed, lineStart, end, 'select');
+          this.replaceRange(changed, lineStart, end, true);
         } else if (e.shiftKey) {
           const lineStart = ta.value.lastIndexOf('\n', s - 1) + 1;
-          if (ta.value.slice(lineStart, lineStart + unit.length) === unit) ta.setRangeText('', lineStart, lineStart + unit.length, 'end');
-        } else ta.setRangeText(unit, s, end, 'end');
-        ta.dispatchEvent(new Event('input'));
+          if (ta.value.slice(lineStart, lineStart + unit.length) === unit) this.replaceRange('', lineStart, lineStart + unit.length);
+        } else this.replaceRange(unit, s, end);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         const s = ta.selectionStart;
@@ -385,8 +477,7 @@
         // after return / pass / break the next Python line usually goes one level out
         const closes = py && /^\s*(return|pass|break|continue|raise)\b/.test(line);
         const ind = closes ? indent.slice(0, Math.max(0, indent.length - 4)) : indent;
-        ta.setRangeText('\n' + ind + (opens ? unit : ''), s, ta.selectionEnd, 'end');
-        ta.dispatchEvent(new Event('input'));
+        this.replaceRange('\n' + ind + (opens ? unit : ''), s, ta.selectionEnd);
         this.hide();
       } else if (e.key === '/' && e.ctrlKey) {
         e.preventDefault();
@@ -397,8 +488,7 @@
         const mark = py ? '#' : '--';
         const all = block.split('\n').every(l => l.trim().startsWith(mark) || !l.trim());
         const changed = all ? block.replace(py ? /^(\s*)# ?/gm : /^(\s*)-- ?/gm, '$1') : block.replace(/^(\s*)(?=\S)/gm, '$1' + mark + ' ');
-        ta.setRangeText(changed, lineStart, lineEnd, 'select');
-        ta.dispatchEvent(new Event('input'));
+        this.replaceRange(changed, lineStart, lineEnd, true);
       }
     }
     // ---------------------------------------------------------------- completions
@@ -409,7 +499,22 @@
       return m ? m[0] : '';
     }
     suggest(force) {
-      if (!this.items.length || this.ta.selectionStart !== this.ta.selectionEnd) return this.hide();
+      if ((!this.apiIndex && !this.items.length) || this.ta.selectionStart !== this.ta.selectionEnd) return this.hide();
+      if (this.apiIndex) {
+        const text = this.ta.value.slice(0, this.ta.selectionStart);
+        let start = text.length;
+        while (start && /[A-Za-z0-9_]/.test(text[start - 1])) start--;
+        const word = text.slice(start), before = text.slice(0, start);
+        const member = /[.:]$/.test(before);
+        if (!force && !member && word.length < 2 && !/[{,;\n][ \t]*$/.test(before)) return this.hide();
+        if (before !== this.lastContext?.before || this.lang !== this.lastContext.lang) {
+          this.lastContext = { before, lang: this.lang, ...window.LuaHints.context(this.apiIndex, before, this.lang === 'python') };
+        }
+        if (!force && !member && !this.lastContext.options && word.length < 2) return this.hide();
+        const prefix = word.toLowerCase();
+        const matches = this.lastContext.items.filter(m => m.label.toLowerCase().startsWith(prefix));
+        return this.showMatches(matches, word, force);
+      }
       const p = this.prefix();
       const cut = Math.max(p.lastIndexOf('.'), p.lastIndexOf(':'));
       const parent = cut < 0 ? '' : p.slice(0, cut + 1).replace(/:$/, '.');
@@ -425,8 +530,12 @@
         seen.add(it.label);
         return true;
       }).slice(0, 2000);
-      if (!this.matches.length || (this.matches.length === 1 && this.matches[0].label.toLowerCase() === word && !force)) return this.hide();
-      this.word = p.slice(cut + 1);
+      this.showMatches(this.matches, p.slice(cut + 1), force);
+    }
+    showMatches(matches, word, force) {
+      this.matches = matches.slice(0, 2000);
+      if (!matches.length || (matches.length === 1 && !matches[0].option && matches[0].label.toLowerCase() === word.toLowerCase() && !force)) return this.hide();
+      this.word = word;
       this.sel = 0;
       this.render();
       this.popup.hidden = false;
@@ -436,10 +545,13 @@
       this.popup.innerHTML = '';
       this.matches.forEach((m, i) => {
         const li = document.createElement('li');
+        li.id = this.popup.id + '-' + i;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', String(i === this.sel));
         if (i === this.sel) li.className = 'sel';
         const a = document.createElement('span');
         a.className = 'c-label' + (m.fn ? ' fn' : '');
-        a.textContent = m.label + (m.fn ? '()' : '');
+        a.textContent = m.label + (m.option ? ' =' : m.fn ? '()' : '');
         const b = document.createElement('span');
         b.className = 'c-detail';
         b.textContent = m.detail;
@@ -447,25 +559,34 @@
         li.onmousedown = ev => { ev.preventDefault(); this.sel = i; this.accept(); };
         this.popup.appendChild(li);
       });
+      this.ta.setAttribute('aria-activedescendant', this.popup.children[this.sel].id);
     }
     move(d) {
       const old = this.popup.children[this.sel];
-      if (old) old.classList.remove('sel');
+      if (old) { old.classList.remove('sel'); old.setAttribute('aria-selected', 'false'); }
       this.sel = (this.sel + d + this.matches.length) % this.matches.length;
       const el = this.popup.children[this.sel];
-      if (el) el.classList.add('sel');
-      el && el.scrollIntoView({ block: 'nearest' });
+      if (el) {
+        el.classList.add('sel');
+        el.setAttribute('aria-selected', 'true');
+        this.ta.setAttribute('aria-activedescendant', el.id);
+        el.scrollIntoView?.({ block: 'nearest' });
+      }
     }
     accept() {
       const m = this.matches[this.sel];
       if (!m) return this.hide();
       const s = this.ta.selectionStart;
-      let text = m.label;
-      if (m.fn && this.ta.value[s] !== '(') text += '()';
-      this.ta.setRangeText(text, s - this.word.length, s, 'end');
-      if (m.fn) this.ta.selectionStart = this.ta.selectionEnd = this.ta.selectionStart - 1;
-      this.hide();
-      this.ta.dispatchEvent(new Event('input'));
+      let text = m.label, start = s - this.word.length;
+      if (m.parent && /[.:]/.test(this.ta.value[start - 1])) {
+        start--;
+        text = (this.lang === 'python' ? '.' : m.parent.at(-1)) + text;
+      }
+      if (m.option && !/^\s*=/.test(this.ta.value.slice(s))) text += ' = ';
+      const addCall = m.fn && this.ta.value[s] !== '(';
+      if (addCall) text += '()';
+      this.replaceRange(text, start, s);
+      if (addCall) this.ta.selectionStart = this.ta.selectionEnd = this.ta.selectionStart - 1;
       this.hide();
     }
     place() {
@@ -480,7 +601,7 @@
       this.popup.style.left = Math.max(4, x) + 'px';
       this.popup.style.top = y + 'px';
     }
-    hide() { this.popup.hidden = true; }
+    hide() { this.popup.hidden = true; this.ta.removeAttribute('aria-activedescendant'); }
   }
 
   window.LuaEditor = LuaEditor;

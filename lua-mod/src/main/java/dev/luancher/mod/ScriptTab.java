@@ -35,6 +35,13 @@ abstract class ScriptTab {
 
     abstract void run();
 
+    String profileReport() {
+        LuaScript sc = script();
+        if (sc == null) return "Run this script first (Shift+F5 to profile)";
+        ScriptDiagnostics.print(sc);
+        return "Lua memory and timings in F9";
+    }
+
     /** The file's text as it is in the editor (block editor: the whole .blocks.lua file). */
     abstract String code();
 

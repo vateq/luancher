@@ -31,10 +31,9 @@ public final class VersionSpoof {
     }
 
     /** The version name shown and its protocol, or null = the real ones. */
-    public static volatile String name;
-    public static volatile Integer protocol;
-    /** true: only server-list pings use the fake protocol; joining uses the real one. */
-    public static volatile boolean pingOnly;
+    private record Version(String name, int protocol, boolean pingOnly, LuaScript owner) {}
+    private static volatile Version version;
+    private static LuaScript brandOwner;
     /** The brand sent to servers, or null = the real one ("fabric"). */
     public static volatile String brand;
 
@@ -43,57 +42,83 @@ public final class VersionSpoof {
 
     /** The protocol to put into a handshake; status = a server-list ping. */
     public static int protocolFor(int real, boolean status) {
-        Integer p = protocol;
-        if (p == null || (pingOnly && !status)) return real;
-        return p;
+        Version v = version;
+        return v == null || (v.pingOnly && !status) ? real : v.protocol;
     }
 
     public static String shownName(String real) {
-        String n = name;
-        return n == null ? real : n;
+        Version v = version;
+        return v == null ? real : v.name;
+    }
+
+    static boolean owns(LuaScript s) {
+        Version v = version;
+        return brandOwner == s || (v != null && v.owner == s);
+    }
+
+    static void release(LuaScript s) {
+        if (version != null && version.owner == s) version = null;
+        if (brandOwner == s) { brand = null; brandOwner = null; }
     }
 
     static void reset() {
-        name = null;
-        protocol = null;
-        pingOnly = false;
+        version = null;
+        brandOwner = null;
         brand = null;
     }
 
     static void register(Map<String, LuaApi.Native> n) {
         // versionSet(name, protocol?, pingOnly?): protocol nil = looked up from the name.
         n.put("versionSet", (sc, l) -> {
-            if (l.isNoneOrNil(1)) { name = null; protocol = null; pingOnly = false; return NONE; }
+            if (l.isNoneOrNil(1)) { version = null; return NONE; }
             String v = str(l, 1).trim();
-            Integer p = l.isNoneOrNil(2) ? PROTOCOLS.get(v) : (int) l.toNumber(2);
+            Integer p = PROTOCOLS.get(v);
+            if (!l.isNoneOrNil(2)) {
+                double supplied = l.toNumber(2);
+                if (!l.isNumber(2) || supplied != (int) supplied)
+                    throw new IllegalArgumentException("VersionService.SetVersion: expected an integer protocol number");
+                p = (int) supplied;
+            }
             if (p == null) {
                 if (v.equals(realName())) p = realProtocol();
                 else throw new IllegalArgumentException("VersionService.SetVersion: unknown version " + v
                     + ". Give the protocol number too: SetVersion(\"" + v + "\", 767)");
             }
-            name = v;
-            protocol = p;
-            pingOnly = l.toBoolean(3);
+            boolean pingOnly = l.toBoolean(3);
+            version = new Version(v, p, pingOnly, sc);
             LuaLog.info("Luancher", "Version for servers: " + v + " (protocol " + p + (pingOnly ? ", server list only" : "") + ")");
             return NONE;
         });
         n.put("versionGet", (sc, l) -> {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("name", name == null ? realName() : name);
-            m.put("protocol", protocol == null ? realProtocol() : protocol);
+            Version v = version;
+            m.put("name", v == null ? realName() : v.name);
+            m.put("protocol", v == null ? realProtocol() : v.protocol);
             m.put("realName", realName());
             m.put("realProtocol", realProtocol());
-            m.put("spoofed", name != null);
-            m.put("pingOnly", pingOnly);
+            m.put("spoofed", v != null);
+            m.put("pingOnly", v != null && v.pingOnly);
             m.put("brand", brand == null ? net.minecraft.client.ClientBrandRetriever.getClientModName() : brand);
             return of(m);
         });
         n.put("versionBrand", (sc, l) -> {
-            brand = l.isNoneOrNil(1) ? null : str(l, 1);
-            if (brand != null && (brand.isEmpty() || brand.length() > 64)) { brand = null; throw new IllegalArgumentException("VersionService.SetBrand: 1-64 characters"); }
+            String value = l.isNoneOrNil(1) ? null : str(l, 1);
+            if (value != null && (value.isEmpty() || value.length() > 64))
+                throw new IllegalArgumentException("VersionService.SetBrand: 1-64 characters");
+            brand = value;
+            brandOwner = value == null ? null : sc;
             return NONE;
         });
-        n.put("versionList", (sc, l) -> of(new LinkedHashMap<>(PROTOCOLS)));
-        n.put("versionProtocol", (sc, l) -> { Integer p = PROTOCOLS.get(str(l, 1).trim()); return p == null ? NIL : of(p); });
+        n.put("versionList", (sc, l) -> {
+            var versions = new LinkedHashMap<>(PROTOCOLS);
+            versions.put(realName(), realProtocol());
+            return of(versions);
+        });
+        n.put("versionProtocol", (sc, l) -> {
+            String name = str(l, 1).trim();
+            if (name.equals(realName())) return of(realProtocol());
+            Integer p = PROTOCOLS.get(name);
+            return p == null ? NIL : of(p);
+        });
     }
 }

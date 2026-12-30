@@ -3,7 +3,6 @@ package dev.luancher.mod;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.player.StackedItemContents;
-import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractCraftingMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.Slot;
@@ -114,7 +113,7 @@ public final class CraftingApi {
 
         // craftPlace(recipeId, all): the recipe book click. all = as many as the items allow (shift-click in the book).
         n.put("craftPlace", (sc, l) -> {
-            LocalPlayer p = player();
+            LocalPlayer p = LuaApi.actionPlayer();
             AbstractCraftingMenu m = menu(p);
             mc().gameMode.handlePlaceRecipe(m.containerId, new RecipeDisplayId((int) l.toNumber(1)), !l.isNoneOrNil(2) && l.toBoolean(2));
             return of(true);
@@ -122,7 +121,7 @@ public final class CraftingApi {
 
         // craftFill(gridIndex 1-9, itemId, count): puts count items of that kind from the inventory into one grid slot.
         n.put("craftFill", (sc, l) -> {
-            LocalPlayer p = player();
+            LocalPlayer p = LuaApi.actionPlayer();
             AbstractCraftingMenu m = menu(p);
             int gi = (int) l.toNumber(1) - 1;
             List<Slot> grid = m.getInputGridSlots();
@@ -139,19 +138,33 @@ public final class CraftingApi {
             for (Slot src : m.slots) {
                 if (placed >= count) break;
                 if (src.container != p.getInventory() || src.getItem().isEmpty() || !id(src.getItem()).equals(want)) continue;
-                gm.handleContainerInput(m.containerId, src.index, 0, ContainerInput.PICKUP, p);       // take the stack
-                while (placed < count && !m.getCarried().isEmpty()) {
-                    gm.handleContainerInput(m.containerId, target.index, 1, ContainerInput.PICKUP, p); // right click: one item
-                    placed++;
+                ItemStack stack = src.getItem();
+                if (!src.mayPickup(p) || !target.mayPlace(stack)) continue;
+                if (!target.getItem().isEmpty() && !ItemStack.isSameItemSameComponents(target.getItem(), stack)) continue;
+                int capacity = Math.min(stack.getMaxStackSize(), target.getMaxStackSize(stack));
+                if (target.getItem().getCount() >= capacity) break;
+                gm.handleContainerInput(m.containerId, src.index, 0, ContainerInput.PICKUP, p);
+                try {
+                    while (placed < count && !m.getCarried().isEmpty() && p.containerMenu == m) {
+                        int before = target.getItem().getCount();
+                        if (before >= capacity) break;
+                        gm.handleContainerInput(m.containerId, target.index, 1, ContainerInput.PICKUP, p);
+                        int added = target.getItem().getCount() - before;
+                        if (added <= 0) break;
+                        placed += added;
+                    }
+                } finally {
+                    if (p.containerMenu == m && !m.getCarried().isEmpty())
+                        gm.handleContainerInput(m.containerId, src.index, 0, ContainerInput.PICKUP, p);
                 }
-                if (!m.getCarried().isEmpty()) gm.handleContainerInput(m.containerId, src.index, 0, ContainerInput.PICKUP, p); // put the rest back
+                if (p.containerMenu != m || !m.getCarried().isEmpty()) break;
             }
             return of(placed);
         });
 
         // craftClear(): every grid item back into the inventory.
         n.put("craftClear", (sc, l) -> {
-            LocalPlayer p = player();
+            LocalPlayer p = LuaApi.actionPlayer();
             AbstractCraftingMenu m = menu(p);
             for (Slot s : m.getInputGridSlots())
                 if (!s.getItem().isEmpty()) mc().gameMode.handleContainerInput(m.containerId, s.index, 0, ContainerInput.QUICK_MOVE, p);
@@ -160,7 +173,7 @@ public final class CraftingApi {
 
         // craftTake(all): takes the result into the inventory. all = shift-click (crafts as many as the grid allows).
         n.put("craftTake", (sc, l) -> {
-            LocalPlayer p = player();
+            LocalPlayer p = LuaApi.actionPlayer();
             AbstractCraftingMenu m = menu(p);
             Slot r = m.getResultSlot();
             if (r.getItem().isEmpty()) return of(0);

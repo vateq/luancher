@@ -118,18 +118,22 @@ final class GameState {
     }
 
     static void tick(Minecraft mc) {
-        String id = currentId();
-        if (last == null) last = id;
-        if (!id.equals(last)) {
-            String old = last;
+        if (ScriptManager.watching(LuaScript.Signal.menu)) {
+            String id = currentId();
+            if (last != null && !id.equals(last)) ScriptManager.notifySignal(LuaScript.Signal.menu, id, last);
             last = id;
-            ScriptManager.broadcast("menu", id, old);
-        }
+        } else last = null;
         EntityData.tick(mc);
         PacketHooks.afterTick();
     }
 
     static void register(Map<String, LuaApi.Native> n) {
+        // signalListen(name, enabled) enables sampling of target, blocktarget or menu for this script.
+        n.put("signalListen", (sc, l) -> {
+            if (!l.isBoolean(2)) throw new IllegalArgumentException("Expected a boolean");
+            sc.signal(LuaScript.Signal.parse(LuaApi.str(l, 1)), l.toBoolean(2));
+            return LuaApi.NONE;
+        });
         n.put("gameMenuId", (sc, l) -> of(currentId()));
         n.put("gameMenuName", (sc, l) -> of(nameOf(l.isNoneOrNil(1) ? currentId() : LuaApi.str(l, 1))));
         n.put("gameMenuTitle", (sc, l) -> {

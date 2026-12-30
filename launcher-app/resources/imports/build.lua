@@ -1,29 +1,48 @@
--- build.lua (library): builds structures block by block with the blocks in your inventory.
+-- Plan block structures, count materials and build them from inventory.
+-- Example
 --   local Build = require("build")
---   local here = Services.PlayerService.GetBlockPosition() + Vector3.new(2, 0, 0)
---   Build.Run(here, Build.Box(Vector3.new(0, 0, 0), Vector3.new(4, 3, 4), "minecraft:cobblestone", { Hollow = true }))
---   Build.Run(here, Build.Load("house"))             -- a structure saved earlier with Build.Copy + Build.Save
---   Build.Stop()   Build.IsBusy()   Build.GetProgress()  -- placed, total, missing items
--- A structure is a list of {X, Y, Z, Block} relative to the origin (shapes below make them for you).
--- Run places the lowest layer first, nearest blocks first, picks each block from the inventory (backpack too),
--- walks closer with the pathing library when a block is out of reach and skips blocks that are already right.
--- Written only with Services (Blocks, ItemService, CameraService, PlayerService, StorageService).
+--   local start = Vector3.new(0, 0, 0)
+--   local hut = Build.Box(start, Vector3.new(4, 3, 4), "minecraft:glass", { Hollow = true })
+--   print("Blocks", #hut)
+--   print("Materials", Build.Materials(hut))
+
+-- Structures are lists of {X, Y, Z, Block} relative to the origin. Run places the lowest layer first.
 local blocks, items, ps, cam, store = Services.Blocks, Services.ItemService, Services.PlayerService,
   Services.CameraService, Services.StorageService
 local Build = {}
 
 local busy, cancel = false, false
+local digging
 local progress = { Placed = 0, Skipped = 0, Total = 0, Missing = {} }
 local REACH = 4.3
 
-local function v3(a, b, c)
-  if type(a) == "table" then return Vector3.new(a.X or a[1] or 0, a.Y or a[2] or 0, a.Z or a[3] or 0) end
-  return Vector3.new(a or 0, b or 0, c or 0)
-end
 local function floor3(v) return Vector3.new(math.floor(v.X), math.floor(v.Y), math.floor(v.Z)) end
-local function idOf(b)
-  b = tostring(b)
-  if not b:find(":") then b = "minecraft:" .. b end
+local function finite(n) return type(n) == "number" and math.abs(n) < math.huge end
+local function size(n, caller)
+  assert(finite(n) and n >= 1 and n % 1 == 0, caller .. ": expected positive whole dimensions")
+end
+local function point(v, caller)
+  -- Preserve the existing shorthand for X alone and omitted axes.
+  if finite(v) then return Vector3.new(v, 0, 0) end
+  if type(v) == "table" then
+    local x, y, z = v.X or v[1], v.Y or v[2], v.Z or v[3]
+    if (x or y or z) and finite(x or 0) and finite(y or 0) and finite(z or 0) then
+      return Vector3.new(x or 0, y or 0, z or 0)
+    end
+  end
+  error(caller .. ": expected a Vector3 or coordinates", 3)
+end
+local function structure(list, caller)
+  assert(type(list) == "table", caller .. ": expected a structure")
+  for i, b in ipairs(list) do
+    assert(type(b) == "table" and finite(b.X) and finite(b.Y) and finite(b.Z) and b.Block,
+      caller .. ": invalid block at index " .. i)
+  end
+end
+local function idOf(b, caller)
+  if type(b) == "table" then b = b.Value or b.Id end
+  assert(type(b) == "string" and b ~= "", (caller or "Build") .. ": expected a block ID or Enum.Blocks item")
+  if not b:find(":") then b = "minecraft:" .. b:lower():gsub(" ", "_") end
   return b
 end
 
@@ -32,8 +51,10 @@ end
 -- Build.Box(from, to, block, {Hollow = true, Open = true}): a filled box, a hollow one, or only walls (Open: no floor
 -- and no roof).
 function Build.Box(from, to, block, opts)
+  assert(opts == nil or type(opts) == "table", "Build.Box: expected an options table")
+  block = idOf(block, "Build.Box")
   opts = opts or {}
-  from, to = v3(from), v3(to)
+  from, to = point(from, "Build.Box"), point(to, "Build.Box")
   local x1, x2 = math.min(from.X, to.X), math.max(from.X, to.X)
   local y1, y2 = math.min(from.Y, to.Y), math.max(from.Y, to.Y)
   local z1, z2 = math.min(from.Z, to.Z), math.max(from.Z, to.Z)
@@ -46,7 +67,7 @@ function Build.Box(from, to, block, opts)
         local keep = true
         if opts.Open then keep = edge
         elseif opts.Hollow then keep = edge or cap end
-        if keep then list[#list + 1] = { X = x, Y = y, Z = z, Block = idOf(block) } end
+        if keep then list[#list + 1] = { X = x, Y = y, Z = z, Block = block } end
       end
     end
   end
@@ -54,16 +75,25 @@ function Build.Box(from, to, block, opts)
 end
 
 -- Build.Floor(width, length, block): a flat floor at Y 0.
-function Build.Floor(w, l, block) return Build.Box(Vector3.new(0, 0, 0), Vector3.new(w - 1, 0, l - 1), block) end
+function Build.Floor(w, l, block)
+  size(w, "Build.Floor")
+  size(l, "Build.Floor")
+  return Build.Box(Vector3.new(0, 0, 0), Vector3.new(w - 1, 0, l - 1), idOf(block, "Build.Floor"))
+end
 
 -- Build.Walls(width, length, height, block): four walls, no floor and no roof.
 function Build.Walls(w, l, h, block)
+  size(w, "Build.Walls")
+  size(l, "Build.Walls")
+  size(h, "Build.Walls")
+  block = idOf(block, "Build.Walls")
   return Build.Box(Vector3.new(0, 0, 0), Vector3.new(w - 1, h - 1, l - 1), block, { Open = true })
 end
 
 -- Build.Line(from, to, block): a straight line of blocks (also diagonal).
 function Build.Line(from, to, block)
-  from, to = v3(from), v3(to)
+  block = idOf(block, "Build.Line")
+  from, to = point(from, "Build.Line"), point(to, "Build.Line")
   local d = to - from
   local n = math.max(math.abs(d.X), math.abs(d.Y), math.abs(d.Z))
   local list, seen = {}, {}
@@ -71,13 +101,17 @@ function Build.Line(from, to, block)
     local t = n == 0 and 0 or i / n
     local p = floor3(from + d * t + Vector3.new(0.5, 0.5, 0.5))
     local k = p.X .. "," .. p.Y .. "," .. p.Z
-    if not seen[k] then seen[k] = true list[#list + 1] = { X = p.X, Y = p.Y, Z = p.Z, Block = idOf(block) } end
+    if not seen[k] then seen[k] = true list[#list + 1] = { X = p.X, Y = p.Y, Z = p.Z, Block = block } end
   end
   return list
 end
 
 -- Build.Cylinder(radius, height, block, {Hollow = true}): a round tower around X 0, Z 0.
 function Build.Cylinder(r, h, block, opts)
+  assert(finite(r) and r >= 0, "Build.Cylinder: expected a non-negative radius")
+  size(h, "Build.Cylinder")
+  assert(opts == nil or type(opts) == "table", "Build.Cylinder: expected an options table")
+  block = idOf(block, "Build.Cylinder")
   opts = opts or {}
   local list = {}
   for y = 0, h - 1 do
@@ -85,7 +119,7 @@ function Build.Cylinder(r, h, block, opts)
       for z = -r, r do
         local d = math.sqrt(x * x + z * z)
         if d <= r + 0.5 and (not opts.Hollow or d > r - 0.5) then
-          list[#list + 1] = { X = x, Y = y, Z = z, Block = idOf(block) }
+          list[#list + 1] = { X = x, Y = y, Z = z, Block = block }
         end
       end
     end
@@ -95,6 +129,9 @@ end
 
 -- Build.Sphere(radius, block, {Hollow = true}): a ball around 0, 0, 0.
 function Build.Sphere(r, block, opts)
+  assert(finite(r) and r >= 0, "Build.Sphere: expected a non-negative radius")
+  assert(opts == nil or type(opts) == "table", "Build.Sphere: expected an options table")
+  block = idOf(block, "Build.Sphere")
   opts = opts or {}
   local list = {}
   for y = -r, r do
@@ -102,7 +139,7 @@ function Build.Sphere(r, block, opts)
       for z = -r, r do
         local d = math.sqrt(x * x + y * y + z * z)
         if d <= r + 0.5 and (not opts.Hollow or d > r - 0.5) then
-          list[#list + 1] = { X = x, Y = y, Z = z, Block = idOf(block) }
+          list[#list + 1] = { X = x, Y = y, Z = z, Block = block }
         end
       end
     end
@@ -113,7 +150,9 @@ end
 -- Build.Merge(a, b, ...): one structure from several; later ones win where they overlap.
 function Build.Merge(...)
   local at, out = {}, {}
-  for _, list in ipairs({ ... }) do
+  for i = 1, select("#", ...) do
+    local list = select(i, ...)
+    structure(list, "Build.Merge")
     for _, b in ipairs(list) do
       local k = b.X .. "," .. b.Y .. "," .. b.Z
       if at[k] then out[at[k]] = b else out[#out + 1] = b at[k] = #out end
@@ -124,7 +163,8 @@ end
 
 -- Build.Shift(list, offset): the same structure moved by offset.
 function Build.Shift(list, off)
-  off = v3(off)
+  structure(list, "Build.Shift")
+  off = point(off, "Build.Shift")
   local out = {}
   for i, b in ipairs(list) do out[i] = { X = b.X + off.X, Y = b.Y + off.Y, Z = b.Z + off.Z, Block = b.Block } end
   return out
@@ -132,6 +172,8 @@ end
 
 -- Build.Rotate(list, quarterTurns): turned around the Y axis by 90 degrees per quarter turn.
 function Build.Rotate(list, q)
+  structure(list, "Build.Rotate")
+  assert(q == nil or finite(q) and q % 1 == 0, "Build.Rotate: expected whole quarter turns")
   q = (q or 1) % 4
   local out = {}
   for i, b in ipairs(list) do
@@ -147,8 +189,9 @@ end
 -- Build.Copy(from, to, {Air = false}): reads the blocks of a region of the world (loaded chunks) as a structure,
 -- relative to the lower corner. Air is left out unless Air = true.
 function Build.Copy(from, to, opts)
+  assert(opts == nil or type(opts) == "table", "Build.Copy: expected an options table")
   opts = opts or {}
-  from, to = floor3(v3(from)), floor3(v3(to))
+  from, to = floor3(point(from, "Build.Copy")), floor3(point(to, "Build.Copy"))
   local x1, y1, z1 = math.min(from.X, to.X), math.min(from.Y, to.Y), math.min(from.Z, to.Z)
   local x2, y2, z2 = math.max(from.X, to.X), math.max(from.Y, to.Y), math.max(from.Z, to.Z)
   local list = {}
@@ -165,10 +208,17 @@ function Build.Copy(from, to, opts)
   return list
 end
 
+local function storageKey(name, caller)
+  assert((type(name) == "string" and name ~= "") or finite(name), caller .. ": expected a structure name")
+  return "build:" .. name
+end
 -- Build.Save(name, list) / Build.Load(name) / Build.List(): structures kept between runs (StorageService).
-function Build.Save(name, list) store.Set("build:" .. name, list) end
-function Build.Load(name) return store.Get("build:" .. name, nil) end
-function Build.Delete(name) store.Delete("build:" .. name) end
+function Build.Save(name, list)
+  structure(list, "Build.Save")
+  store.Set(storageKey(name, "Build.Save"), list)
+end
+function Build.Load(name) return store.Get(storageKey(name, "Build.Load"), nil) end
+function Build.Delete(name) store.Delete(storageKey(name, "Build.Delete")) end
 function Build.List()
   local out = {}
   for _, k in ipairs(store.Keys()) do
@@ -181,6 +231,7 @@ end
 
 -- Build.Materials(list): how many of each block the structure needs, {["minecraft:stone"] = 40, ...}.
 function Build.Materials(list)
+  structure(list, "Build.Materials")
   local need = {}
   for _, b in ipairs(list) do need[b.Block] = (need[b.Block] or 0) + 1 end
   return need
@@ -188,9 +239,10 @@ end
 
 -- Build.Missing(list): what you do not have enough of: {["minecraft:glass"] = 12}, or nil when you have it all.
 function Build.Missing(list)
+  structure(list, "Build.Missing")
   local miss
   for id, n in pairs(Build.Materials(list)) do
-    local have = items.CountItem(id) or 0
+    local have = items.CountItem({ Id = id }) or 0
     if have < n then miss = miss or {} miss[id] = n - have end
   end
   return miss
@@ -219,13 +271,13 @@ end
 local function placeOne(p, id, opts)
   local cur = blocks.GetBlock(p.X, p.Y, p.Z)
   if cur and cur.Id == id then return "done" end
-  if cur and not cur.Air and opts.Replace then
-    if not cur:Break(5) then return "fail" end
-  elseif cur and not cur.Air then
-    return "done"   -- something else is there: leave it (Replace = true breaks it first)
+  if not cur then return "blocked" end
+  if not cur.Air and not opts.Replace then
+    return "blocked"   -- keep the existing block and count it as skipped
   end
   local itemId = (opts.Items and opts.Items[id]) or id
-  if (items.CountItem(itemId) or 0) < 1 then
+  local query = type(itemId) == "string" and { Id = idOf(itemId) } or itemId
+  if not items.HasItem(query) then
     progress.Missing[itemId] = (progress.Missing[itemId] or 0) + 1
     return "missing"
   end
@@ -235,16 +287,39 @@ local function placeOne(p, id, opts)
     if (center - eyes()).Magnitude > REACH then return "far" end
   end
   if blocksPlayer(p) then return "later" end
-  items.SelectItem(itemId)
+  if cancel or not ps.InGame() then return "blocked" end
+  if not cur.Air then
+    digging = cur
+    local broken = cur:Break(5)
+    digging = nil
+    if not broken or cancel then return "blocked" end
+    waitTicks(1)
+    if cancel or not ps.InGame() then return "blocked" end
+    local after = blocks.GetBlock(p)
+    if not after or not after.Air then return "blocked" end
+  end
+  local selected = items.SelectItem(query)
+  if cancel or not selected then return "fail" end
   if opts.Look ~= false then
     cam.SilentLookAt(center, 0.4)
     local n = 0
     while cam.IsSilentTurning() and n < 10 do wait(0.05) n = n + 1 end
   end
-  blocks.PlaceBlock(p, { Airplace = opts.Airplace ~= false })
+  if cancel or not ps.InGame() then return "fail" end
+  local before = blocks.GetBlock(p)
+  if not before or not before.Air then return "blocked" end
+  blocks.PlaceBlock(p, { Airplace = opts.Airplace ~= false, Offhand = selected.Slot == 41 })
   wait(opts.Delay or 0.1)
   local now = blocks.GetBlock(p.X, p.Y, p.Z)
-  return (now and not now.Air) and "placed" or "fail"
+  return (now and now.Id == id) and "placed" or "fail"
+end
+
+local function options(opts, caller)
+  if opts == nil then return end
+  assert(type(opts) == "table", caller .. ": expected an options table")
+  assert(opts.Delay == nil or finite(opts.Delay) and opts.Delay >= 0, caller .. ": expected a non-negative Delay")
+  assert(opts.Items == nil or type(opts.Items) == "table", caller .. ": expected an Items table")
+  assert(opts.OnBlock == nil or type(opts.OnBlock) == "function", caller .. ": expected an OnBlock function")
 end
 
 -- Build.Run(origin, list, options?): builds it and waits until it is done. Returns true when every block is in place,
@@ -253,16 +328,22 @@ end
 -- (break other blocks in the way), Items = {[blockId] = itemId} (when the item has another name),
 -- OnBlock = function(placed, total)}.
 function Build.Run(origin, list, opts)
+  options(opts, "Build.Run")
   if busy then return false, "already building" end
-  assert(type(list) == "table", "Build.Run(origin, list): list is a structure (Build.Box, Build.Load...)")
+  structure(list, "Build.Run")
   opts = opts or {}
-  origin = floor3(v3(origin))
-  busy, cancel = true, false
+  origin = floor3(point(origin, "Build.Run"))
+  if not ps.InGame() then return false, "Join a world before building" end
   progress = { Placed = 0, Skipped = 0, Total = #list, Missing = {} }
   local todo = {}
   for _, b in ipairs(list) do
-    todo[#todo + 1] = { P = Vector3.new(origin.X + b.X, origin.Y + b.Y, origin.Z + b.Z), Id = idOf(b.Block) }
+    todo[#todo + 1] = { P = Vector3.new(origin.X + b.X, origin.Y + b.Y, origin.Z + b.Z), Id = idOf(b.Block, "Build.Run") }
   end
+  busy, cancel = true, false
+  local function invalidate() cancel, digging = true, nil end
+  local left = Services.RunService.WorldLeft:Connect(invalidate)
+  local death = ps.OnDeath:Connect(invalidate)
+  local respawn = Services.ServerService.Respawned:Connect(invalidate)
   local ok, err = pcall(function()
     for _ = 1, 3 do   -- blocks that could not go in yet (no support, in the way) get two more tries
       if #todo == 0 or cancel then break end
@@ -287,26 +368,38 @@ function Build.Run(origin, list, opts)
         i = i + 1
         if not ps.InGame() then cancel = true end
       end
+      for remaining = i, #todo do again[#again + 1] = todo[remaining] end
       todo = again
-      if #todo > 0 then
+      if #todo > 0 and not cancel and opts.Walk ~= false then
         -- step out of the way of blocks we stand in
         for _, t in ipairs(todo) do if blocksPlayer(t.P) then Services.ActionService.MoveBackward(0.4) wait(0.5) break end end
       end
     end
     progress.Skipped = progress.Skipped + #todo
   end)
-  cam.ClearSilentLook()
+  left:Disconnect()
+  death:Disconnect()
+  respawn:Disconnect()
+  if digging then Build.Stop() end
   busy = false
+  cam.ClearSilentLook()
   if not ok then return false, err end
-  return progress.Placed == progress.Total, progress
+  return not cancel and progress.Placed == progress.Total, progress
 end
 
 -- Build.Start(origin, list, options?): the same as Run, without waiting (runs in the background).
 function Build.Start(origin, list, opts)
+  structure(list, "Build.Start")
+  origin = point(origin, "Build.Start")
+  options(opts, "Build.Start")
   spawn(function() Build.Run(origin, list, opts) end)
 end
 
-function Build.Stop() cancel = true end
+function Build.Stop()
+  cancel = true
+  if digging and ps.InGame() then pcall(digging.PacketMineAbort, digging) end
+  digging = nil
+end
 function Build.IsBusy() return busy end
 -- Build.GetProgress(): {Placed, Skipped, Total, Missing = {[itemId] = count}}
 function Build.GetProgress() return progress end
@@ -314,7 +407,9 @@ function Build.GetProgress() return progress end
 -- Build.Preview(origin, list, seconds?, color?): outlines every block of the structure for a while (BillboardService
 -- is not needed: it uses block highlights).
 function Build.Preview(origin, list, seconds, color)
-  origin = floor3(v3(origin))
+  assert(seconds == nil or finite(seconds) and seconds >= 0, "Build.Preview: expected a non-negative duration")
+  structure(list, "Build.Preview")
+  origin = floor3(point(origin, "Build.Preview"))
   local shown = {}
   for _, b in ipairs(list) do
     local blk = blocks.GetBlock(origin.X + b.X, origin.Y + b.Y, origin.Z + b.Z)

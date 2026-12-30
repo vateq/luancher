@@ -6,9 +6,8 @@ import net.minecraft.client.Minecraft;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -19,7 +18,8 @@ final class Swarm {
     private Swarm() {}
 
     static final String ME = UUID.randomUUID().toString().substring(0, 8);
-    private static final Set<String> SEEN = new HashSet<>();
+    private static final long TTL_MS = 30_000;
+    private static final Map<String, Long> SEEN = new HashMap<>();
     private static final long STARTED = System.currentTimeMillis();
     private static int ticks;
 
@@ -37,19 +37,25 @@ final class Swarm {
     static void send(String channel, String text) throws java.io.IOException {
         Path d = dir();
         Files.createDirectories(d);
-        String file = System.currentTimeMillis() + "-" + ME + "-" + UUID.randomUUID().toString().substring(0, 6) + ".msg";
+        long now = System.currentTimeMillis();
+        String file = now + "-" + ME + "-" + UUID.randomUUID().toString().substring(0, 6) + ".msg";
         Path tmp = d.resolve(file + ".tmp");
         Files.writeString(tmp, channel + "\n" + name() + "\n" + text, StandardCharsets.UTF_8);
         Files.move(tmp, d.resolve(file));
-        SEEN.add(file);
+        SEEN.put(file, now);
     }
 
     /** Every 5 ticks: new messages from other games go to scripts as the "swarm" event; files older than 30 s are deleted. */
     static void tick() {
         if (++ticks % 5 != 0) return;
-        Path d = dir();
+        poll(dir(), System.currentTimeMillis());
+    }
+
+    static void poll(Path d, long now) {
+        // A different instance may already have removed the file or the entire directory.
+        long cutoff = now - TTL_MS;
+        SEEN.values().removeIf(sent -> sent < cutoff || sent > now);
         if (!Files.isDirectory(d)) return;
-        long now = System.currentTimeMillis();
         try (var files = Files.list(d)) {
             for (Path f : (Iterable<Path>) files::iterator) {
                 String n = f.getFileName().toString();
@@ -57,9 +63,8 @@ final class Swarm {
                 int dash = n.indexOf('-');
                 long t;
                 try { t = Long.parseLong(n.substring(0, dash)); } catch (Exception e) { continue; }
-                if (now - t > 30_000) { try { Files.deleteIfExists(f); } catch (Exception ignored) {} SEEN.remove(n); continue; }
-                if (t < STARTED - 1000 || SEEN.contains(n)) continue;
-                SEEN.add(n);
+                if (t < cutoff) { try { Files.deleteIfExists(f); } catch (Exception ignored) {} continue; }
+                if (t > now || t < STARTED - 1000 || SEEN.putIfAbsent(n, t) != null) continue;
                 if (n.contains("-" + ME + "-")) continue;
                 String[] parts = Files.readString(f, StandardCharsets.UTF_8).split("\n", 3);
                 if (parts.length < 3) continue;

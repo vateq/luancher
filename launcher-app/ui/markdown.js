@@ -7,12 +7,13 @@
 
   function inline(s) {
     const codes = [];
+    s = s.replace(/\u0000/g, '');
     s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
     s = esc(s);
     s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, href) => {
-      if (href.startsWith('#')) return `<a data-anchor="${esc(href.slice(1))}">${text}</a>`;
-      if (/^https:\/\//.test(href)) return `<a href="${esc(href)}" target="_blank">${text}</a>`;
+      if (/^#[\w-]+$/.test(href)) return `<a href="${href}" data-anchor="${href.slice(1)}">${text}</a>`;
+      if (/^https:\/\/[^"\x27<>\s\u0000]+$/.test(href)) return `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
       return text;
     });
     return s.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + esc(codes[Number(i)]) + '</code>');
@@ -22,6 +23,7 @@
     const lines = md.replace(/\r/g, '').split('\n');
     const out = [];
     const toc = [];
+    const ids = new Set();
     let i = 0;
     const isBlockStart = l => /^(#{1,6}\s|```|>|\s*[-*]\s|\s*\d+\.\s|\||---\s*$|<a id=)/.test(l);
     while (i < lines.length) {
@@ -33,13 +35,16 @@
         while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
         i++;
         const code = buf.join('\n');
-        out.push('<pre><code>' + ((lang === 'lua' || !lang) && window.highlightLua ? window.highlightLua(code).replace(/\n$/, '') : esc(code)) + '</code></pre>');
+        out.push((lang === 'lua' ? '<pre data-lua><code>' : '<pre><code>') + ((lang === 'lua' || !lang) && window.highlightLua ? window.highlightLua(code).replace(/\n$/, '') : esc(code)) + '</code></pre>');
         continue;
       }
       const h = line.match(/^(#{1,6})\s+(.*)$/);
       if (h) {
         const level = h[1].length;
-        const id = slug(h[2]);
+        const base = slug(h[2]) || 'heading';
+        let id = base, suffix = 1;
+        while (ids.has(id)) id = base + '-' + suffix++;
+        ids.add(id);
         out.push(`<h${level} id="${id}">${inline(h[2])}</h${level}>`);
         toc.push({ level, text: h[2].replace(/`/g, ''), id });
         i++;

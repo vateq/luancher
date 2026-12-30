@@ -28,14 +28,15 @@ FILES = [
 
 
 def main():
-    tsc = os.path.join(ROOT, 'launcher-app', 'node_modules', '.bin', 'tsc.cmd' if os.name == 'nt' else 'tsc')
+    tsc = os.path.join(ROOT, 'launcher-app', 'node_modules', 'typescript', 'lib', 'tsc.js')
     if not os.path.exists(tsc):
         sys.exit('TypeScript is missing: run "npm install" in launcher-app first')
     tmp = os.path.join(ROOT, 'lua-mod', 'build', 'gamejs')
     if os.path.isdir(tmp):
         shutil.rmtree(tmp)
     to_compile = [f for f in FILES if f != 'vendor/luaparse/luaparse.js']
-    subprocess.run([tsc, '--allowJs', '--noCheck', '--skipLibCheck', '--target', 'ES5', '--downlevelIteration', '--lib', 'es2020,dom',
+    # py2lua.js needs more stack than Node's default for type inference.
+    subprocess.run(['node', '--stack-size=3900', tsc, '--allowJs', '--noCheck', '--skipLibCheck', '--target', 'ES5', '--downlevelIteration', '--lib', 'es2020,dom',
                     '--removeComments', '--outDir', tmp] + [os.path.join(UI, f) for f in to_compile], check=True, cwd=UI, shell=False)
     os.makedirs(GAME_JS, exist_ok=True)
     for f in os.listdir(GAME_JS):

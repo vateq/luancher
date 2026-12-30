@@ -46,12 +46,13 @@ final class ExtraApi {
             int sp = trimmed.indexOf(' ');
             String name = (sp < 0 ? trimmed : trimmed.substring(0, sp)).toLowerCase(Locale.ROOT);
             LuaScript owner = COMMANDS.get(name);
-            if ((name.equals("run") || name.equals("lua")) && (owner == null || !owner.isRunning())) {
-                LuancherApi.runFromChat(sp < 0 ? "" : trimmed.substring(sp + 1));
-                return false;
-            }
-            if (owner == null || !owner.isRunning()) return true;
-            owner.queue("chatcmd", name, sp < 0 ? "" : trimmed.substring(sp + 1).trim());
+            boolean local = owner != null && owner.isRunning();
+            if (!local && !name.equals("run") && !name.equals("lua")) return true;
+            // Keep recognized private commands local even when their handler is disabled.
+            ClientFeature.COMMANDS.run(() -> {
+                if (local) owner.queue("chatcmd", name, sp < 0 ? "" : trimmed.substring(sp + 1).trim());
+                else LuancherApi.runFromChat(sp < 0 ? "" : trimmed.substring(sp + 1));
+            });
             return false;
         });
     }
@@ -65,9 +66,10 @@ final class ExtraApi {
     static boolean ownsCommands(LuaScript s) { return COMMANDS.containsValue(s); }
 
     static void resetGame() {
+        Ghost.reset(null);
         CameraMods.releaseOwnedBy(null);
         XRay.releaseOwnedBy(null);
-        XRay.resetAll();
+        WorldEdits.resetTransparency();
         Movement.releaseOwnedBy(null);
     }
 
@@ -85,10 +87,10 @@ final class ExtraApi {
     static void register(Map<String, LuaApi.Native> n) {
         // ------------------------------------------------------------ hitboxes
         n.put("hitboxSet", (sc, l) -> {
-            Hitboxes.set((int) l.toNumber(1), l.toNumber(2), l.toNumber(3), l.toNumber(4));
+            Hitboxes.set(sc, (int) l.toNumber(1), l.toNumber(2), l.toNumber(3), l.toNumber(4));
             return NONE;
         });
-        n.put("hitboxReset", (sc, l) -> { Hitboxes.reset((int) l.toNumber(1)); return NONE; });
+        n.put("hitboxReset", (sc, l) -> { Hitboxes.reset(sc, (int) l.toNumber(1)); return NONE; });
         n.put("hitboxGet", (sc, l) -> {
             Entity e = ServicesApi.entity(l, 1);
             AABB b = e.getBoundingBox();
@@ -96,21 +98,11 @@ final class ExtraApi {
         });
         // hitboxOffset(id, x, y, z): moves the box. hitboxStyle(id, key, value): color / transparency / rotation / width.
         n.put("hitboxOffset", (sc, l) -> {
-            Hitboxes.offset((int) l.toNumber(1), l.toNumber(2), l.toNumber(3), l.toNumber(4));
+            Hitboxes.offset(sc, (int) l.toNumber(1), l.toNumber(2), l.toNumber(3), l.toNumber(4));
             return NONE;
         });
         n.put("hitboxStyle", (sc, l) -> {
-            int id = (int) l.toNumber(1);
-            Hitboxes.Style st = Hitboxes.style(id);
-            String key = str(l, 2);
-            double v = l.toNumber(3);
-            switch (key) {
-                case "color" -> { st.color = (int) v; if (Hitboxes.VISIBLE.containsKey(id)) Hitboxes.VISIBLE.put(id, (int) v); }
-                case "transparency" -> st.transparency = Math.max(0, Math.min(1, v));
-                case "rotation" -> st.rotation = v;
-                case "width" -> st.width = (float) Math.max(0.5, Math.min(10, v));
-                default -> throw new IllegalArgumentException("Hitbox: unknown style " + key);
-            }
+            Hitboxes.style(sc, (int) l.toNumber(1), str(l, 2), l.toNumber(3));
             return NONE;
         });
         n.put("hitboxInfo", (sc, l) -> {
@@ -134,7 +126,7 @@ final class ExtraApi {
         n.put("hitboxShow", (sc, l) -> {
             int id = (int) l.toNumber(1);
             int color = (int) l.toNumber(2);
-            if (color < 0) Hitboxes.VISIBLE.remove(id); else Hitboxes.VISIBLE.put(id, color);
+            Hitboxes.show(sc, id, color);
             return NONE;
         });
 
@@ -147,30 +139,6 @@ final class ExtraApi {
         n.put("xrayOn", (sc, l) -> of(XRay.xray));
 
         // ------------------------------------------------------------ inventory
-        n.put("invMove", (sc, l) -> {
-            LocalPlayer p = player();
-            int from = ServicesApi.slotIndex((int) l.toNumber(1));
-            int to = ServicesApi.slotIndex((int) l.toNumber(2));
-            if (from == to) return of(true);
-            if (p.containerMenu != p.inventoryMenu) throw new IllegalStateException("Close the open container (chest etc.) first");
-            var gm = mc().gameMode;
-            int menu = p.inventoryMenu.containerId;
-            if (to < 9) {
-                gm.handleContainerInput(menu, ServicesApi.menuSlot(from), to, ContainerInput.SWAP, p);
-            } else if (from < 9) {
-                gm.handleContainerInput(menu, ServicesApi.menuSlot(to), from, ContainerInput.SWAP, p);
-            } else if (to == 40) {
-                gm.handleContainerInput(menu, ServicesApi.menuSlot(from), 40, ContainerInput.SWAP, p);
-            } else if (from == 40) {
-                gm.handleContainerInput(menu, ServicesApi.menuSlot(to), 40, ContainerInput.SWAP, p);
-            } else {
-                gm.handleContainerInput(menu, ServicesApi.menuSlot(from), 0, ContainerInput.PICKUP, p);
-                gm.handleContainerInput(menu, ServicesApi.menuSlot(to), 0, ContainerInput.PICKUP, p);
-                if (!p.inventoryMenu.getCarried().isEmpty()) gm.handleContainerInput(menu, ServicesApi.menuSlot(from), 0, ContainerInput.PICKUP, p);
-            }
-            return of(true);
-        });
-
         // Player slot (Lua numbering 1-41) -> slot number in the open container (chest, furnace...), or nil.
         n.put("containerPlayerSlot", (sc, l) -> {
             LocalPlayer p = player();
@@ -312,11 +280,11 @@ final class ExtraApi {
             if (mc().gameMode == null || mc().player == null) throw new IllegalStateException("Join a world first");
             GameType t = GameType.byName(str(l, 1).toLowerCase(Locale.ROOT), null);
             if (t == null) throw new IllegalArgumentException("Modes: survival, creative, adventure, spectator");
-            mc().gameMode.setLocalMode(t);
+            Ghost.setMode(sc, t);
             return NONE;
         });
         n.put("ghostName", (sc, l) -> {
-            Ghost.name = l.isNoneOrNil(1) || str(l, 1).isEmpty() ? null : str(l, 1);
+            Ghost.setName(sc, l.isNoneOrNil(1) || str(l, 1).isEmpty() ? null : str(l, 1));
             return NONE;
         });
 

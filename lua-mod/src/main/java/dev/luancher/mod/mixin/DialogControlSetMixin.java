@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.DialogsApi;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.layouts.LayoutElement;
@@ -24,16 +25,25 @@ public abstract class DialogControlSetMixin {
 
     @Inject(method = "<init>", at = @At("TAIL"))
     private void luancher$init(DialogScreen<?> s, CallbackInfo ci) {
-        DialogsApi.onControlSet(s, (DialogControlSet) (Object) this);
+        if (ClientFeature.DIALOGS.disabled()) return;
+        try {
+            DialogsApi.onControlSet(s, (DialogControlSet) (Object) this);
+        } catch (Throwable failure) { ClientFeature.DIALOGS.fail(failure); }
     }
 
     @Inject(method = "createActionButton", at = @At("HEAD"))
     private void luancher$button(ActionButton b, CallbackInfoReturnable<Button.Builder> cir) {
-        DialogsApi.onButton(screen, b);
+        if (ClientFeature.DIALOGS.disabled()) return;
+        try {
+            DialogsApi.onButton(screen, b);
+        } catch (Throwable failure) { ClientFeature.DIALOGS.fail(failure); }
     }
 
     @Inject(method = "lambda$addInput$0", at = @At("HEAD"))
     private void luancher$input(String key, Consumer<LayoutElement> add, LayoutElement e, Action.ValueGetter g, CallbackInfo ci) {
-        DialogsApi.onInput(screen, key, e, g);
+        if (ClientFeature.DIALOGS.disabled()) return;
+        try {
+            DialogsApi.onInput(screen, key, e, g);
+        } catch (Throwable failure) { ClientFeature.DIALOGS.fail(failure); }
     }
 }

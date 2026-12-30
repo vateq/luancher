@@ -1,0 +1,67 @@
+# Expected reference key | search phrase. One task per line.
+Services.PlayerService.SetFly|latanie
+Services.PlayerService.SetFly|jak włączyć latanie
+Services.PlayerService.SetFly|latnie
+Services.PlayerService.SetFlySpeed|prędkość lotu
+Services.PlayerService.SetSpeed|szybsze chodzenie
+Services.PlayerService.SetNoFall|brak obrażeń od upadku
+Services.PlayerService.GetPosition|gdzie jestem
+Services.PlayerService.GetPosition|jak odczytać współrzędne gracza
+Services.PlayerService.GetHealth|ile mam życia
+Services.PlayerService.GetHunger|poziom głodu
+Services.PlayerService.GetVelocity|wektor prędkości gracza
+Services.PlayerService.Jump|jak skoczyć
+Services.PlayerService.LeftClick|auto klik
+Services.PlayerService.LeftClick|autoklik
+Services.PlayerService.RightClick|prawy przycisk myszy
+Services.ModelService.Load|model na głowę
+Services.ModelService.Load|jak założyć model na głowę
+Model:AttachTo|przypnij model do ręki
+Services.ModelService.Load|wczytać plik glb
+Recipes.Model:PlayAnimation|animacja modelu
+Enum.Packet|pakiet czat
+Services.ChatService.Send|wyślij na czacie
+Services.ChatService.MessageReceived|odbierz wiadomość czatu
+Recipes.Recipe.Chat|reaguj na czat
+Services.ChatService.RunCommand|wykonaj komendę
+Services.ChatService.RequestCommandSuggestions|podpowiedzi komend
+Services.ChatService.OnMessageDeleted|usunięcie wiadomości
+Services.Blocks.GetTargetBlock|na jaki blok patrzę
+Services.Blocks.GetBlock|blok pod nogami
+Services.Blocks.GetSignals|moc redstone
+Services.EntityService.GetNearest|najbliższy mob
+Services.ItemService.GetHeldItem|przedmiot w ręce
+Services.InventoryService.GetInventory|co mam w plecaku
+Services.InventoryService.GetContainerItems|zawartość skrzyni
+Services.InventoryService.GetStation|książka na pulpicie
+Services.InventoryService.SelectBundleItem|wybierz przedmiot z sakiewki
+Services.CraftingService.GetRecipeGrid|składniki przepisu
+Recipes.InventoryService.OnSlotChanged|obserwuj slot
+Recipes.Recipe.ToggleMenu|menu z przełącznikami
+Recipes.Recipe.Hud|pokaż współrzędne na ekranie
+Recipes.Recipe.Settings|zapisz ustawienia
+Services.FileService.WriteFile|zapis do pliku
+Services.FileService.ReadFile|odczytaj plik
+Services.HttpService.HttpGet|pobierz stronę
+Recipes.HttpService.Request|anulowanie żądania http
+Services.RunService.Heartbeat|co tick
+Services.RunService.OnFrame|każda klatka
+Services.RunService.GetScriptProfile|dlaczego skrypt jest wolny
+Services.WaypointService.Add|dodaj punkt
+Services.CameraService.SetFreecam|wolna kamera
+Services.RenderService.SetFullbright|widzenie w ciemności
+Services.SoundService.Play|odtwórz dźwięk
+Services.ModelService.Load|wear a 3d hat
+Recipes.Recipe.ToggleMenu|make toggle menu
+Services.PlayerService.GetHealth|read player health
+Services.PlayerService.SetFly|enable flight
+Services.PlayerService.LeftClick|auto click
+Services.ChatService.Send|send chat message
+Services.InventoryService.GetContainerItems|what is in this chest
+Services.Blocks.GetTargetBlock|block I am looking at
+Services.RunService.OnFrame|every frame
+Services.PlayerService.GetPosition|getpositoin
+Services.ModelService.Load|modle na glowe
+Services.FileService.ReadFile|read a file
+Services.RunService.GetScriptProfile|profile script
+Enum.Items|Enum.Items.Diamnod_Sword

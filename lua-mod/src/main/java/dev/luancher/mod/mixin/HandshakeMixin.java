@@ -1,5 +1,6 @@
 package dev.luancher.mod.mixin;
 
+import dev.luancher.mod.ClientFeature;
 import dev.luancher.mod.VersionSpoof;
 import net.minecraft.network.protocol.handshake.ClientIntent;
 import net.minecraft.network.protocol.handshake.ClientIntentionPacket;
@@ -17,6 +18,9 @@ public abstract class HandshakeMixin {
     @ModifyArg(method = "write", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/network/FriendlyByteBuf;writeVarInt(I)Lnet/minecraft/network/FriendlyByteBuf;", ordinal = 0))
     private int luancher$protocol(int real) {
-        return VersionSpoof.protocolFor(real, intention == ClientIntent.STATUS);
+        if (ClientFeature.PROTOCOL.disabled()) return real;
+        try {
+            return VersionSpoof.protocolFor(real, intention == ClientIntent.STATUS);
+        } catch (Throwable failure) { ClientFeature.PROTOCOL.fail(failure); return real; }
     }
 }

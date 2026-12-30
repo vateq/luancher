@@ -1,7 +1,7 @@
 {
   "name": "luancher",
   "productName": "Luancher",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Minecraft launcher with Lua scripting",
   "main": "main/main.js",
   "author": "xvateq",
@@ -21,13 +21,22 @@
     "files": [
       "main/**",
       "ui/**",
-      "package.json"
+      "package.json",
+      "!**/*.test.{js,cjs}",
+      "!main/*.json",
+      "!**/.*"
     ],
     "extraResources": [
       {
         "from": "resources",
         "to": "resources",
-        "filter": ["**/*", "!scripts/pvp.lua", "!scripts/aim_assist.lua"]
+        "filter": [
+          "docs/{LUANCHER-FULL.md,LUA-API.md,api.json,completions.txt}",
+          "imports/imports.json",
+          "imports/*.lua",
+          "!imports/*.old.lua",
+          "mods/luancher-lua-${version}.jar"
+        ]
       }
     ],
     "win": {

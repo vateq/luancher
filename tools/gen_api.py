@@ -1,7 +1,8 @@
 """Generates the Lua API reference (docs/LUA-API.md) and the editor completions (completions.txt)
 straight from the mod's Lua sources, so the docs never drift from the code.
 
-    python tools/gen_api.py
+    python tools/gen_api.py  # all outputs including LUANCHER-FULL.md
+    python tools/gen_api.py --docs-only  # skip mod and block editor outputs
 
 Inputs:  lua-mod/src/main/resources/assets/luancher/lua/{services,ui,prelude,enums}.lua
          docs/guide.md (hand-written part of the reference) and tools/completions-head.txt
@@ -12,6 +13,9 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import re
+import api_metadata as meta
+import hidden_api
+import packet_names
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LUA = os.path.join(ROOT, 'lua-mod', 'src', 'main', 'resources', 'assets', 'luancher', 'lua')
@@ -21,7 +25,7 @@ FUNC = re.compile(r'^  (\w+) = function\(([^)]*)\)')
 FACTORY = re.compile(r'^  (\w+) = (mod|packet)\((.*)\),?\s*$')
 ALIAS = re.compile(r'^  (\w+) = ([A-Za-z_][\w.]*),\s*$')
 EXTRA = re.compile(r'^(?:Services\.)?(\w+)\.(\w+) = function\(([^)]*)\)')
-EXTRA_SIGNAL = re.compile(r'^(?:Services\.)?(\w+)\.(\w+) = (\w+|Signal\.new\(.*\)|eventSignal\(.*\)|Services\.EventService\.On\w+)\s*$')
+EXTRA_SIGNAL = re.compile(r'^\s*(?:Services\.)?(\w+)\.(\w+) = (\w+|Signal\.new\(.*\)|eventSignal\(.*\)|Services\.EventService\.On\w+)\s*$')
 # Services.GameService.Title = Title: a table of functions inside a service (Title.Get, Title.Set...)
 NESTED = re.compile(r'^(?:Services\.)?(\w+)\.(\w+) = (\w+)\s*$')
 METHOD = re.compile(r'^function (\w+)([:.])(\w+)\(([^)]*)\)')
@@ -47,7 +51,7 @@ def clean_params(p):
     parts = [x.strip() for x in p.split(',') if x.strip()]
     if parts and parts[0] in ('self', '_'):
         parts = parts[1:]
-    if parts and parts[-1] == 'extra':   # the colon-call helper argument
+    if len(parts) > 1 and parts[-1] == 'extra':   # the colon-call helper argument
         parts = parts[:-1]
     out = ', '.join(parts)
     if out.startswith('a, b, c'):
@@ -105,6 +109,38 @@ def explain(fn, params):
     return words(fn).capitalize() + '.'
 
 
+def documented_args(fn, params, desc):
+    """Use a declaration's own signature comment, including optional and overloaded arguments."""
+    # A default in a source signature (pitch?=1, loop?=false) marks an optional
+    # argument. Preserve the defaults in prose, not in the parameter labels.
+    desc = re.sub(r'\?=(?:-?\d+(?:\.\d+)?|true|false)(?=[,)])', '?', desc)
+    sig = re.match(r'^(?:\w+[.:])?' + re.escape(fn) + r'\(([\w\s,?.]*)\)(?:\s*:|\s+)', desc)
+    # A wrapper may take varargs, optional x/y/z coordinates or a colon-call helper.
+    overload = (params.endswith((', seen', ', b2')) or params == '...' or 'a, b, c' in params
+                or (params.startswith('pos or x, y, z') and sig and sig[1].startswith('target')))
+    if sig and sig[1] and params and (overload or sig[1].count(',') == params.count(',')) and not re.search(
+            r'\b(?:Enum\.|\d|true\b|false\b|nil\b)', sig[1]):
+        args = re.sub(r'\b(\w+) or id\b', r'\1OrId', sig[1])
+        if all(re.fullmatch(r'(?:[a-zA-Z_]\w*(?: or \w+)?\??|\.\.\.)', p.strip()) for p in args.split(',')):
+            return args
+    if desc.startswith(fn + '({'):
+        # A table literal in the documentation is a single argument.
+        if params.rstrip('?') in ('opts', 'options'):
+            return 'options?' if params.endswith('?') or '}?)' in desc else 'options'
+        if params.rstrip('?') == 'o' and 'since =' in desc:
+            return 'filter' + ('?' if params.endswith('?') else '')
+    return params
+
+
+def function_signature(fn, params, desc):
+    """Keep overloaded examples as descriptions. A shorter example must not hide a parameter."""
+    args = documented_args(fn, params, desc)
+    sig = re.match(r'^(?:\w+\.)?' + re.escape(fn) + r'\(([\w\s,?.]*)\)\s*:\s*(.*)$', desc)
+    if sig and args == re.sub(r'\b(\w+) or id\b', r'\1OrId', sig[1]):
+        desc = sig[2]
+    return args, desc or explain(fn, args)
+
+
 def collect(lines, services, methods, nested=None, fields=None):
     var_to_service = {}
     # local functions with their comment, for aliases like IsMouseButtonDown = isMouseButtonDown
@@ -120,7 +156,7 @@ def collect(lines, services, methods, nested=None, fields=None):
     comment = []
     signals = set()
     for i, line in enumerate(lines):
-        if re.match(r'^\s*local\s+\w+(\s*,\s*\w+)*\s*=\s*Signal\.new', line) or re.match(r'^\s*(\w+)\s*=\s*Signal\.new', line):
+        if re.match(r'^\s*local\s+\w+(\s*,\s*\w+)*\s*=\s*(?:Signal\.new|(?:barSignal|I\.packetSignal)\()', line) or re.match(r'^\s*\w+(?:\s*,\s*\w+)*\s*=\s*(?:Signal\.new|(?:barSignal|I\.packetSignal)\()', line):
             for n in re.findall(r'(\w+)\s*(?:,|=)', line.split('=')[0] + '='):
                 signals.add(n)
         xm = re.match(r'^I\.extend\((?:Services\.)?(\w+),\s*\{\s*$', line)
@@ -160,12 +196,13 @@ def collect(lines, services, methods, nested=None, fields=None):
             fm = FUNC.match(line)
             if fm:
                 params = mark_optional(clean_params(fm.group(2)), body_of(lines, i))
-                # A comment that starts with the call ("Show(title, subtitle?): ...") gives the parameters and the text.
-                sig = re.match(r'^%s\(([\w\s,?.]*)\)\s*:\s*(.*)$' % re.escape(fm.group(1)), desc)
-                if sig:
-                    params, desc = sig.group(1), sig.group(2)
-                services[current]['items'].append(('fn', fm.group(1), params, desc or explain(fm.group(1), params)))
+                services[current]['items'].append(('fn', fm[1], *function_signature(fm[1], params, desc)))
             else:
+                inline_signal = re.match(r'^  (\w+) = (?:Signal\.new|eventSignal|barSignal|I\.packetSignal)\(', line)
+                if inline_signal:
+                    services[current]['items'].append(('event', inline_signal[1], '', desc))
+                    comment = []
+                    continue
                 fa = FACTORY.match(line)
                 if fa:
                     if fa.group(2) == 'mod':
@@ -180,7 +217,7 @@ def collect(lines, services, methods, nested=None, fields=None):
                         if kind == 'alias' and am.group(2) in local_fns:
                             params, ldesc = local_fns[am.group(2)]
                             ldesc = desc or ldesc
-                            sig = re.match(r'^%s\(([\w\s,?.]*)\)\s*:\s*(.*)$' % re.escape(am.group(1)), ldesc)
+                            sig = re.match(r'^(?:\w+\.)?%s\(([\w\s,?.]*)\)\s*:\s*(.*)$' % re.escape(am.group(1)), ldesc)
                             if sig:
                                 params, ldesc = sig.group(1), sig.group(2)
                             services[current]['items'].append(('fn', am.group(1), clean_params(params), ldesc or explain(am.group(1), params)))
@@ -190,10 +227,7 @@ def collect(lines, services, methods, nested=None, fields=None):
             em = EXTRA.match(line)
             if em and em.group(1) in var_to_service:
                 params = clean_params(em.group(3))
-                sig = re.match(r'^%s\(([\w\s,?.]*)\)\s*:\s*(.*)$' % re.escape(em.group(2)), desc)
-                if sig:
-                    params, desc = sig.group(1), sig.group(2)
-                services[var_to_service[em.group(1)]]['items'].append(('fn', em.group(2), params, desc or explain(em.group(2), params)))
+                services[var_to_service[em[1]]]['items'].append(('fn', em[2], *function_signature(em[2], params, desc)))
             else:
                 sm = EXTRA_SIGNAL.match(line)
                 if sm and sm.group(1) in var_to_service and (sm.group(3) in signals or sm.group(3).startswith('Signal.new') or sm.group(3).startswith('eventSignal(') or sm.group(3).startswith('Services.EventService.On')):
@@ -203,8 +237,10 @@ def collect(lines, services, methods, nested=None, fields=None):
                     if nm is not None and nested is not None and nm.group(1) in var_to_service and nm.group(2)[:1].isupper():
                         nested.append((var_to_service[nm.group(1)], nm.group(2), nm.group(3), desc))
                 mm = METHOD.match(line) or INDENTED_METHOD.match(line)
-                if mm and mm.group(1) not in ('I',):
-                    methods.setdefault(mm.group(1), []).append((mm.group(3), clean_params(mm.group(4)), mm.group(2), desc))
+                # Both tables are private to the bootstrap, including any Lua wrappers.
+                if mm and mm.group(1) not in ('I', 'native'):
+                    params = documented_args(mm.group(3), clean_params(mm.group(4)), desc)
+                    methods.setdefault(mm.group(1), []).append((mm.group(3), params, mm.group(2), desc))
                 else:
                     im = MT_METHOD.match(line)
                     if im:
@@ -219,7 +255,9 @@ def collect(lines, services, methods, nested=None, fields=None):
 
 
 OBJ_VAR = {'Block': 'block', 'Entity': 'entity', 'Face': 'face', 'Item': 'item', 'Dialog': 'dialog', 'Hitbox': 'hitbox',
-           'RaycastResult': 'hit'}
+           'RaycastResult': 'hit', 'Packet': 'packet', 'PacketHook': 'hook', 'Inst': 'element', 'Vector3': 'vector', 'Vector2': 'vector',
+           'Color3': 'color', 'LocalPlayer': 'player', 'JavaObject': 'object', 'BillboardMethods': 'billboard',
+           'string': 'text', 'PacketRecord': 'packet', 'PacketInfo': 'info'}
 
 
 def first_sentence(s, n=90):
@@ -229,6 +267,22 @@ def first_sentence(s, n=90):
     m = re.split(r'(?<=[.!?])\s', s, maxsplit=1)
     s = m[0]
     return s if len(s) <= n else s[:n - 1] + '…'
+
+
+def method_list(methods):
+    """One page with every method of every object, e.g. block:Break(). It closes the guide."""
+    out = ['## All methods', '', 'Every method you can call on an object, with a colon: `block:Break()`, `packet:Cancel()`, `entity:Attack()`. '
+           'Select one in **Docs → Reference** for an example.', '']
+    for cls in sorted(methods, key=str.lower):
+        rows = [m for m in methods[cls] if m[2] == ':' and not m[0].startswith('_')]
+        if not rows:
+            continue
+        name = OBJ_VAR.get(cls, cls[0].lower() + cls[1:])
+        out += ['### ' + name, '', '| Method | What it does |', '|---|---|']
+        for fn, params, _, desc in rows:
+            out.append('| `%s:%s(%s)` | %s |' % (name, fn, params, desc.replace('|', '/')))
+        out.append('')
+    return '\n'.join(out).rstrip('\n')
 
 
 def main():
@@ -267,30 +321,49 @@ def main():
         if re.match(r'^\s*Packet = packetEnum\(\)', line) and 'Packet' not in enum_types:
             enum_types.append('Packet')
 
+    enum_members = meta.enum_members('\n'.join(enum_lines))
+    docs_only = '--docs-only' in sys.argv
     # ---------------------------------------------------------------- completions.txt
     head = open(os.path.join(ROOT, 'tools', 'completions-head.txt'), encoding='utf-8').read().rstrip('\n')
-    out = [head]
+    meta.enrich(services, methods, fields, '\n'.join(read('services.lua')), head, '\n'.join(read('ui.lua')))
+    # Preserve fields removed from completion for diagnostics on old scripts.
+    packet_fields = {field for field, _, _ in fields.get('Packet', [])}
+    legacy = hidden_api.split(services, methods, fields)
+    legacy.extend('Packet.' + field for field in sorted(packet_fields - {f[0] for f in fields.get('Packet', [])}))
+    out = head.splitlines()
     for name in sorted(services):
         out.append('Services.%s|%s' % (name, first_sentence(services[name]['about'], 40) or 'service'))
         for kind, fn, params, desc in services[name]['items']:
             if kind == 'fn':
                 out.append('Services.%s.%s|(%s) %s' % (name, fn, params, desc[:400].replace("|", "/")))
             elif kind == 'event':
-                out.append('Services.%s.%s|event: :Connect(function(...) end)' % (name, fn))
+                out.append('Services.%s.%s|event: :Connect(function(%s) end) %s' % (name, fn, params, desc.replace('|', '/')))
+            elif kind == 'field':
+                out.append('Services.%s.%s|field (%s): %s' % (name, fn, params, desc))
             elif kind == 'table':
                 out.append('Services.%s.%s|%s' % (name, fn, desc[:400].replace("|", "/") or 'functions'))
     for cls in sorted(methods):
         for fn, params, sep, desc in methods[cls]:
             if cls in ('Signal', 'Connection') and fn.startswith('_'):
                 continue
-            out.append('%s%s%s|(%s) %s' % (cls, sep, fn, params, desc[:400].replace("|", "/")))
+            row = '%s%s%s|(%s) %s' % (cls, sep, fn, params, desc[:400].replace("|", "/"))
+            if desc or not any(r.startswith(cls + sep + fn + '|') for r in head.splitlines()):
+                out.append(row)
     for cls in sorted(fields):
         for fn, typ, desc in fields[cls]:
             out.append('%s.%s|field%s: %s' % (cls, fn, (' (' + typ + ')') if typ else '', desc[:400].replace("|", "/")))
     for t in enum_types:
         out.append('Enum.%s|enum' % t)
+        out.append('Enum.%s.GetEnumItems|() All current values.' % t)
+        if t in enum_members or t == 'Packet':
+            out.append('Enum.%s:FromValue|(value) Matching enum item or nil.' % t)
+        for key, value in enum_members.get(t, {}).items():
+            out.append(f'Enum.{t}.{key}|{t} = {value}')
+        if t == 'Packet':
+            out.extend(packet_names.completions())
     # Every item, block, entity and effect of the game (Enum.Entities.Player ...), from tools/registry-names.txt.
     kinds = {'Items': 'item', 'Blocks': 'block', 'Entities': 'entity', 'Effects': 'effect'}
+    registry_members = {}
     have = set(r.split('|')[0] for r in out)
     reg = os.path.join(ROOT, 'tools', 'registry-names.txt')
     if os.path.exists(reg):
@@ -300,21 +373,25 @@ def main():
                 continue
             enum, field = row.split(' ')
             pretty = '_'.join(x.capitalize() for x in field.lower().split('_'))
+            registry_members.setdefault(enum, []).append(pretty)
             key = 'Enum.%s.%s' % (enum, pretty)
             if key not in have:
                 out.append('%s|%s minecraft:%s' % (key, kinds.get(enum, ''), field.lower()))
                 have.add(key)
-    completions = '\n'.join(out) + '\n'
+    # Prefer the source description over duplicate entries in the hand-written header.
+    completions = '\n'.join({row.split('|', 1)[0]: row.rstrip() for row in out}.values()) + '\n'
     targets = [os.path.join(LUA, 'completions.txt'), os.path.join(ROOT, 'launcher-app', 'resources', 'docs', 'completions.txt')]
     vs = os.path.join(ROOT, 'vscode-luancher', 'data')
     if os.path.isdir(vs):
         targets.append(os.path.join(vs, 'completions.txt'))
-    for t in targets:
+    for t in targets[1:] if docs_only else targets:
         with open(t, 'w', encoding='utf-8', newline='\n') as f:
             f.write(completions)
 
     # ---------------------------------------------------------------- LUA-API.md
     guide = open(os.path.join(ROOT, 'docs', 'guide.md'), encoding='utf-8').read().rstrip('\n')
+    import gen_server
+    guide += '\n\n' + method_list(methods).rstrip() + '\n\n' + gen_server.CHAPTER
     md = [guide, '', '---', '', '# Part 2: full reference (generated from the source)', '',
           'Every function below is called as `Services.<Service>.<Function>(...)`. A colon call',
           '(`Services.PlayerService:SetSpeed(2)`) also works. `event` entries are signals: `:Connect(fn)`, `:Wait()`, `:Once(fn)`.', '']
@@ -333,7 +410,9 @@ def main():
             if kind == 'fn':
                 line = '- `%s(%s)`' % (fn, params)
             elif kind == 'event':
-                line = '- `%s` (event)' % fn
+                line = '- `%s:Connect(function(%s) end)` (event)' % (fn, params)
+            elif kind == 'field':
+                line = '- `%s` (%s)' % (fn, params)
             elif kind == 'table':
                 line = '- `%s` (functions below)' % fn
             else:
@@ -351,9 +430,9 @@ def main():
         md.append('### %s' % cls)
         md.append('')
         for fn, typ, desc in fields.get(cls, []):
-            md.append('- `%s.%s`%s: %s' % (OBJ_VAR.get(cls, cls[0].lower() + cls[1:]), fn, (' (' + typ + ')') if typ else '', desc))
+            md.append('- `%s.%s`%s' % (OBJ_VAR.get(cls, cls[0].lower() + cls[1:]), fn, (' (' + typ + ')') if typ else '') + (': ' + desc if desc else ''))
         for fn, params, sep, desc in methods.get(cls, []):
-            line = '- `%s%s%s(%s)`' % (cls if sep == '.' else 'obj', sep, fn, params)
+            line = '- `%s%s%s(%s)`' % (cls if sep == '.' else OBJ_VAR.get(cls, cls[0].lower() + cls[1:]), sep, fn, params)
             if desc:
                 line += ': ' + desc
             md.append(line)
@@ -367,6 +446,12 @@ def main():
     for t in enum_types:
         md.append('- `Enum.%s`' % t)
     md.append('')
+    md.append('## Packet names')
+    md.append('')
+    md.append('Every packet of Minecraft 26.3. `Enum.Packet.Attack` and `"attack"` mean the same.')
+    md.append('')
+    md.extend(packet_names.index())
+    md.append('')
     doc = '\n'.join(md) + '\n'
     for t in (os.path.join(ROOT, 'docs', 'LUA-API.md'), os.path.join(ROOT, 'launcher-app', 'resources', 'docs', 'LUA-API.md')):
         os.makedirs(os.path.dirname(t), exist_ok=True)
@@ -377,8 +462,18 @@ def main():
     import gen_examples
     hand = gen_examples.load_handwritten()
     used = set()
-    api = {'services': [], 'classes': [], 'enums': enum_types}
+    api = {'legacy': legacy, 'globals': [], 'services': [], 'classes': [], 'enums': enum_types, 'enumMembers': enum_members, 'registryMembers': registry_members}
+    api['enumExamples'] = {
+        kind: f'local items = Enum.{kind}:GetEnumItems()\nfor i = 1, math.min(10, #items) do\n  print(items[i].Name, items[i].Value)\nend'
+        for kind in enum_types
+    }
     missing = 0
+    rows = dict(row.split('|', 1) for row in head.splitlines() if '|' in row)
+    for name in ('hookfunction', 'hookmetamethod', 'getnamecallmethod'):
+        params, desc = re.match(r'\((.*?)\) (.*)', rows[name]).groups()
+        used.add('Global.' + name)
+        api['globals'].append({'name': name, 'params': params, 'desc': desc, 'example': hand['Global.' + name],
+                               'type': {'hookfunction': 'PacketHook', 'getnamecallmethod': 'string'}.get(name, 'function')})
     for name in sorted(services):
         s = services[name]
         items = []
@@ -387,13 +482,16 @@ def main():
             ex = hand.get(key)
             if ex is not None:
                 used.add(key)
+            elif kind == 'field':
+                ex = 'print(Services.%s.%s)' % (name, fn)
             elif kind == 'table':
                 ex = ('-- Services.%s.%s holds functions:' + chr(10) + 'for name in pairs(Services.%s.%s) do print(name) end') % (name, fn, name, fn)
             else:
                 ex = gen_examples.service_example(name, fn, params, kind)
             if not ex:
                 missing += 1
-            items.append({'kind': kind, 'name': fn, 'params': params if kind == 'fn' else '', 'desc': desc,
+            items.append({'kind': kind, 'name': fn, 'params': params if kind in ('fn', 'event') else '',
+                          'type': params if kind == 'field' else meta.RETURNS.get(key, ''), 'desc': desc,
                           'example': ex or '', 'handwritten': key in hand})
         api['services'].append({'name': name, 'about': s['about'], 'items': items})
     for cls in sorted(set(methods) | set(fields)):
@@ -415,17 +513,23 @@ def main():
             if ex is not None:
                 used.add(key)
             else:
-                ex = gen_examples.method_example(cls, fn, sep, params)
+                ex = None
             if not ex:
                 missing += 1
-            items.append({'name': fn, 'sep': sep, 'params': params, 'desc': desc, 'example': ex or '', 'handwritten': key in hand})
+            items.append({'name': fn, 'sep': sep, 'kind': 'method', 'params': params, 'type': meta.RETURNS.get(key, ''), 'desc': desc, 'example': ex or '', 'handwritten': key in hand})
         api['classes'].append({'name': cls, 'items': items})
-    unused = sorted(set(hand) - used)
+    import gen_full
+    gen_full.generate(api, hand, head, explain, guide)
+    import example_notes
+    example_notes.annotate(api)
+    recipe_keys = {r['key'] for r in api['recipes'] if r['key'].startswith('Recipe.')}
+    unused = sorted(set(hand) - used - recipe_keys)
     if unused:
-        print('examples.txt keys that match nothing:', ', '.join(unused))
+        raise ValueError('examples.txt keys that match nothing: ' + ', '.join(unused))
     t = os.path.join(ROOT, 'launcher-app', 'resources', 'docs', 'api.json')
     with open(t, 'w', encoding='utf-8', newline=chr(10)) as f:
-        json.dump(api, f, ensure_ascii=False, separators=(',', ':'))
+        # The guide includes the cookbook. docs:get may instead return the AI handbook.
+        json.dump(dict(api, guideMarkdown=guide), f, ensure_ascii=False, separators=(',', ':'))
     vs_api = os.path.join(ROOT, 'vscode-luancher', 'data')
     if os.path.isdir(vs_api):
         with open(os.path.join(vs_api, 'api.json'), 'w', encoding='utf-8', newline=chr(10)) as f:
@@ -433,15 +537,17 @@ def main():
         import shutil
         for name in ('LUA-API.md',):
             shutil.copyfile(os.path.join(ROOT, 'docs', name), os.path.join(vs_api, name))
-        shutil.copyfile(os.path.join(ROOT, 'docs', 'guide.md'), os.path.join(vs_api, 'guide.md'))
+        with open(os.path.join(vs_api, 'guide.md'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(guide + '\n')
     print('api.json: handwritten examples', len(used), 'without example', missing)
 
     n_fn = sum(1 for s in services.values() for it in s['items'] if it[0] == 'fn')
     print('services:', len(services), 'functions:', n_fn, 'methods:', sum(len(v) for v in methods.values()),
           'fields:', sum(len(v) for v in fields.values()),
           'enums:', len(enum_types), 'completions:', completions.count('\n'))
-    import gen_blocks
-    gen_blocks.main()
+    if not docs_only:
+        import gen_blocks
+        gen_blocks.main()
 
 
 if __name__ == '__main__':

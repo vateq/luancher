@@ -1,14 +1,22 @@
--- humancam.lua (addon): human-looking camera moves on top of CameraService.
---   local HumanCam = require("humancam")
---   HumanCam.LookAt(block)            -- reaction delay, then a curved, eased move with a small overshoot
---   HumanCam.Glance(pos, 0.6)         -- look at something for 0.6 s and come back
---   HumanCam.Follow(entity)           -- keep aiming at an entity until HumanCam.Stop()
---   HumanCam.LookAround(3)            -- casual looking around for 3 s (idle / "AFK" behaviour)
---   HumanCam.SetProfile("calm")       -- "calm", "normal" or "fast"
--- The camera code itself is in the mod (minimum-jerk motion, tremor, mouse steps). This module only adds
--- timing that looks like a person: reaction time, pauses, random targets inside the block instead of its exact center.
+-- Apply camera motion profiles to a point, block or entity.
+-- Example
+--   local Camera = require("humancam")
+--   Camera.SetProfile("calm")
+--   if not Services.RunService.IsInGame() then return end
+--   local target = Services.Blocks.GetTargetBlock()
+--   if target then Camera.LookAt(target) end
+
 local cam = Services.CameraService
 local HumanCam = {}
+local generation = 0
+local function duration(s, caller)
+  assert(s == nil or type(s) == "number" and s >= 0 and s < math.huge, caller .. ": expected non-negative seconds")
+end
+local function validate(target, caller)
+  local pos = type(target) == "table" and (target.Position or target)
+  assert(type(pos) == "table" and type(pos.X) == "number" and type(pos.Y) == "number" and type(pos.Z) == "number",
+    caller .. ": expected a position, block or entity")
+end
 
 local PROFILES = {
   calm   = { speed = 0.7, reactMin = 0.18, reactMax = 0.35, jitter = 0.28 },
@@ -39,28 +47,45 @@ end
 
 -- LookAt(target, wait?): target = block, entity or Vector3. wait = true (default) blocks until the move ends.
 function HumanCam.LookAt(target, waitForIt)
+  validate(target, "HumanCam.LookAt")
+  assert(waitForIt == nil or type(waitForIt) == "boolean", "HumanCam.LookAt: expected a boolean waitForIt")
+  local id = generation
   wait(rand(profile.reactMin, profile.reactMax))
+  if id ~= generation or not Services.RunService.IsInGame() then return end
   cam.LookAt(aimPoint(target), { Human = true, Speed = profile.speed })
   if waitForIt ~= false then cam.WaitForRotation(3) end
 end
 
 -- Glance(target, seconds): looks, waits, then turns back to where you looked before.
 function HumanCam.Glance(target, seconds)
+  validate(target, "HumanCam.Glance")
+  duration(seconds, "HumanCam.Glance")
+  if not Services.RunService.IsInGame() then return end
+  local id = generation
   local yaw, pitch = cam.GetRotation()
   HumanCam.LookAt(target)
+  if id ~= generation then return end
   wait(seconds or rand(0.4, 0.9))
+  if id ~= generation or not Services.RunService.IsInGame() then return end
   cam.SetRotation(yaw + rand(-2, 2), pitch + rand(-1.5, 1.5), { Human = true, Speed = profile.speed })
   cam.WaitForRotation(3)
 end
 
 function HumanCam.Follow(entity) cam.Track(entity, profile.speed, true) end
-function HumanCam.Stop() cam.StopTracking() cam.Cancel() end
+function HumanCam.Stop()
+  generation = generation + 1
+  cam.StopTracking()
+  cam.Cancel()
+end
 
 -- LookAround(seconds): a few small, slow moves around the current view with pauses in between.
 function HumanCam.LookAround(seconds)
+  duration(seconds, "HumanCam.LookAround")
+  if not Services.RunService.IsInGame() then return end
+  local id = generation
   local stopAt = os.clock() + (seconds or 3)
   local yaw0, pitch0 = cam.GetRotation()
-  while os.clock() < stopAt do
+  while id == generation and Services.RunService.IsInGame() and os.clock() < stopAt do
     cam.SetRotation(yaw0 + rand(-35, 35), math.max(-60, math.min(60, pitch0 + rand(-15, 12))), { Human = true, Speed = profile.speed * 0.6 })
     cam.WaitForRotation(3)
     wait(rand(0.3, 1.2))

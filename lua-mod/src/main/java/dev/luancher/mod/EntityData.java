@@ -3,6 +3,7 @@ package dev.luancher.mod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -10,6 +11,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
@@ -43,36 +46,234 @@ import static dev.luancher.mod.LuaApi.str;
 final class EntityData {
     private EntityData() {}
 
-    /** Entities made to glow by Entity:Glow(); re-applied every tick because the server resends the flag. */
-    static final Set<Integer> GLOWING = ConcurrentHashMap.newKeySet();
+    /** Client-only overlay. Never write the synchronized glow flag or the server's tag. */
+    static final Map<Integer, java.util.UUID> GLOWING = new ConcurrentHashMap<>();
+    // Only the client thread updates ownership. The mixins read the concurrent maps above and in Combat.
+    private record Glow(java.util.UUID uuid, int color, boolean enabled) {}
+    private static final Map<Integer, LinkedHashMap<LuaScript, Glow>> GLOW_OWNERS = new LinkedHashMap<>();
+
+    static void glow(LuaScript owner, int id, java.util.UUID uuid, boolean enabled) {
+        var old = GLOW_OWNERS.get(id);
+        if (old != null && !uuid.equals(old.lastEntry().getValue().uuid)) removeGlow(id);
+        if (!enabled && !GLOW_OWNERS.containsKey(id)) return;
+        var entries = GLOW_OWNERS.computeIfAbsent(id, ignored -> new LinkedHashMap<>());
+        var change = new Glow(uuid, -1, enabled);
+        entries.putLast(owner, change);
+        showGlow(id, change);
+    }
+
+    static void glowColor(LuaScript owner, int id, int color) {
+        var entries = GLOW_OWNERS.get(id);
+        var old = entries == null ? null : entries.get(owner);
+        if (old == null || !old.enabled) return;
+        var change = new Glow(old.uuid, color, true);
+        entries.put(owner, change);
+        if (entries.lastEntry().getKey() == owner) showGlow(id, change);
+    }
+
+    private static void showGlow(int id, Glow glow) {
+        if (glow == null || !glow.enabled) GLOWING.remove(id);
+        else GLOWING.put(id, glow.uuid);
+        if (glow == null || glow.color < 0) Combat.GLOW_COLORS.remove(id);
+        else Combat.GLOW_COLORS.put(id, glow.color & 0xFFFFFF);
+    }
+
+    static boolean ownsGlow(LuaScript owner) {
+        for (var entries : GLOW_OWNERS.values()) if (entries.containsKey(owner)) return true;
+        return false;
+    }
+
+    static void finishGlow(LuaScript owner) {
+        GLOW_OWNERS.values().removeIf(entries -> {
+            LuaScript.preserve(entries, owner);
+            if (entries.get(null) != null && !entries.get(null).enabled) entries.remove(null);
+            return entries.isEmpty();
+        });
+    }
+
+    static void releaseGlow(LuaScript owner) {
+        GLOW_OWNERS.entrySet().removeIf(entry -> {
+            var entries = entry.getValue();
+            if (entries.remove(owner) == null) return false;
+            showGlow(entry.getKey(), entries.isEmpty() ? null : entries.lastEntry().getValue());
+            return entries.isEmpty();
+        });
+    }
+
+    private static void removeGlow(int id) {
+        GLOW_OWNERS.remove(id);
+        GLOWING.remove(id);
+        Combat.GLOW_COLORS.remove(id);
+    }
+
     private static int targetId = -1;
     private static long targetTick = -1;
+    private static boolean targetFound;
+
+    static void forget() {
+        targetTick = -1;
+        targetFound = false;
+        GLOW_OWNERS.clear();
+        GLOWING.clear();
+        Combat.GLOW_COLORS.clear();
+    }
+
+    /** Runtime IDs may be reused as soon as the client stops tracking an entity. */
+    static void unloaded(int id) {
+        removeGlow(id);
+        WorldEdits.ENTITY_HIGHLIGHTS.remove(id);
+        Hitboxes.reset(id);
+        if (targetFound && targetId == id) {
+            targetFound = false;
+            targetTick = -1;
+        }
+    }
 
     static void register(Map<String, LuaApi.Native> n) {
+        // entityDetails(entityId) returns species variants, pose, air, freezing, owners and equipment, or nil if unloaded.
+        n.put("entityDetails", (sc, l) -> {
+            Entity entity = currentEntity(l);
+            return entity == null ? NIL : of(details(entity));
+        });
+        // entityState(uuid) returns a small snapshot for observing pose, mounts, health, gear and effects, or nil.
+        n.put("entityState", (sc, l) -> {
+            var uuid = WorldData.uuid(str(l, 1));
+            Entity e = mc().level == null ? null : mc().level.getEntity(uuid);
+            return e == null || e.isRemoved() ? NIL : of(observed(e));
+        });
+        // entityAttributes(entityId) returns client-syncable living attributes by registry ID, or nil.
+        n.put("entityAttributes", (sc, l) -> {
+            Entity entity = currentEntity(l);
+            return entity instanceof LivingEntity living ? of(attributes(living)) : NIL;
+        });
         n.put("entityTarget", (sc, l) -> {
             Entity e = target();
             return e == null ? NIL : of(ServicesApi.entityMap(e, LuaApi.player()));
         });
         n.put("entityGlow", (sc, l) -> {
             Entity e = ServicesApi.entity(l, 1);
-            boolean on = l.toBoolean(2);
-            if (on) GLOWING.add(e.getId()); else GLOWING.remove(e.getId());
-            e.setGlowingTag(on);
+            glow(sc, e.getId(), e.getUUID(), l.toBoolean(2));
             return NONE;
         });
         // entityReset(selectorKind, selector, dataType): kind = id, uuid, type, typename, all; dataType = hitbox, glow, highlight, billboard, all
-        n.put("entityReset", (sc, l) -> of((double) reset(str(l, 1), str(l, 2), str(l, 3).toLowerCase(Locale.ROOT))));
+        n.put("entityReset", (sc, l) -> of((double) reset(sc, str(l, 1), str(l, 2), str(l, 3).toLowerCase(Locale.ROOT))));
+    }
+
+    private static Entity currentEntity(party.iroiro.luajava.Lua l) {
+        double id = l.toNumber(1);
+        if (!l.isNumber(1) || id != (int) id) throw new IllegalArgumentException("Expected an integer entity ID");
+        var level = mc().level;
+        Entity entity = level == null ? null : level.getEntity((int) id);
+        return entity == null || entity.isRemoved() ? null : entity;
+    }
+
+    private static Map<String, Object> observed(Entity e) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("Id", e.getId());
+        out.put("UUID", e.getUUID().toString());
+        out.put("Pose", e.getPose().getSerializedName());
+        out.put("Alive", e.isAlive());
+        if (e.getVehicle() != null) out.put("Vehicle", e.getVehicle().getUUID().toString());
+        out.put("Passengers", e.getPassengers().stream().map(p -> p.getUUID().toString()).toList());
+        if (e instanceof LivingEntity living) {
+            out.put("Health", living.getHealth());
+            out.put("Absorption", living.getAbsorptionAmount());
+            Map<String, Object> gear = new LinkedHashMap<>(), effects = new LinkedHashMap<>();
+            for (var slot : EquipmentSlot.values()) {
+                var item = living.getItemBySlot(slot);
+                if (!item.isEmpty()) gear.put(slot.getName(), Map.of("Id", BuiltInRegistries.ITEM.getKey(item.getItem()).toString(),
+                    "Count", item.getCount(), "Damage", item.getDamageValue(), "ComponentHash", ItemStack.hashItemAndComponents(item)));
+            }
+            for (var effect : living.getActiveEffects()) effect.getEffect().unwrapKey().ifPresent(key ->
+                effects.put(key.identifier().toString(), effect.getAmplifier() + 1));
+            out.put("Equipment", gear);
+            out.put("Effects", effects);
+        }
+        return out;
+    }
+
+    private static Map<String, Object> variants(Entity entity) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (var type : Variants.TYPES) {
+            Object value = entity.get(type);
+            if (value == null) continue;
+            String name = BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(type).toString();
+            if (value instanceof Holder<?> holder)
+                holder.unwrapKey().ifPresent(k -> out.put(name, k.identifier().toString()));
+            else if (value instanceof net.minecraft.util.StringRepresentable s) out.put(name, s.getSerializedName());
+            else if (value instanceof Enum<?> v) out.put(name, v.name().toLowerCase(Locale.ROOT));
+        }
+        return out;
+    }
+
+    private static final class Variants {
+        static final List<net.minecraft.core.component.DataComponentType<?>> TYPES = List.of(
+            DataComponents.VILLAGER_VARIANT, DataComponents.WOLF_VARIANT, DataComponents.WOLF_SOUND_VARIANT,
+            DataComponents.WOLF_COLLAR, DataComponents.FOX_VARIANT, DataComponents.SALMON_SIZE,
+            DataComponents.PARROT_VARIANT, DataComponents.TROPICAL_FISH_PATTERN, DataComponents.TROPICAL_FISH_BASE_COLOR,
+            DataComponents.TROPICAL_FISH_PATTERN_COLOR, DataComponents.MOOSHROOM_VARIANT, DataComponents.RABBIT_VARIANT,
+            DataComponents.PIG_VARIANT, DataComponents.PIG_SOUND_VARIANT, DataComponents.COW_VARIANT, DataComponents.COW_SOUND_VARIANT,
+            DataComponents.CHICKEN_VARIANT, DataComponents.CHICKEN_SOUND_VARIANT, DataComponents.ZOMBIE_NAUTILUS_VARIANT,
+            DataComponents.FROG_VARIANT, DataComponents.HORSE_VARIANT, DataComponents.PAINTING_VARIANT, DataComponents.LLAMA_VARIANT,
+            DataComponents.AXOLOTL_VARIANT, DataComponents.CAT_VARIANT, DataComponents.CAT_SOUND_VARIANT,
+            DataComponents.CAT_COLLAR, DataComponents.SHEEP_COLOR, DataComponents.SHULKER_COLOR);
+    }
+
+    private static Map<String, Object> details(Entity entity) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("UUID", entity.getUUID().toString());
+        out.put("Pose", entity.getPose().getSerializedName());
+        out.put("Variants", variants(entity));
+        out.put("Air", entity.getAirSupply());
+        out.put("MaxAir", entity.getMaxAirSupply());
+        out.put("FrozenTicks", entity.getTicksFrozen());
+        out.put("FreezeThreshold", entity.getTicksRequiredToFreeze());
+        out.put("FullyFrozen", entity.isFullyFrozen());
+        out.put("InPowderSnow", entity.isInPowderSnow);
+        out.put("InWaterOrRain", entity.isInWaterOrRain());
+        out.put("Crawling", entity.isVisuallyCrawling());
+        out.put("Crouching", entity.isCrouching());
+        if (entity instanceof net.minecraft.world.entity.TamableAnimal animal && animal.getOwnerReference() != null)
+            out.put("OwnerUUID", animal.getOwnerReference().getUUID().toString());
+        if (entity instanceof net.minecraft.world.entity.Leashable leash) {
+            Entity holder = leash.getLeashHolder();
+            if (holder != null) out.put("LeashHolderUUID", holder.getUUID().toString());
+        }
+        if (entity instanceof LivingEntity living) {
+            putItem(out, "Body", living.getItemBySlot(EquipmentSlot.BODY));
+            putItem(out, "Saddle", living.getItemBySlot(EquipmentSlot.SADDLE));
+        }
+        return out;
+    }
+
+    private static Map<String, Object> attributes(LivingEntity entity) {
+        var attributes = entity.getAttributes();
+        Map<String, Object> out = new LinkedHashMap<>();
+        // getInstance creates mutable instances for default values. Only look at instances that exist already.
+        var existing = new java.util.HashMap<Holder<Attribute>, AttributeInstance>();
+        for (var instance : attributes.getSyncableAttributes()) existing.put(instance.getAttribute(), instance);
+        int modifierCount = 0;
+        for (var holder : BuiltInRegistries.ATTRIBUTE.asHolderIdMap()) {
+            if (!holder.value().isClientSyncable() || !attributes.hasAttribute(holder)) continue;
+            var instance = existing.get(holder);
+            List<Object> modifiers = new ArrayList<>();
+            if (instance != null) for (var modifier : instance.getModifiers()) {
+                if (++modifierCount > 2048) throw new IllegalArgumentException("Too many attribute modifiers (limit 2048)");
+                modifiers.add(Map.of("Id", modifier.id().toString(), "Amount", modifier.amount(),
+                    "Operation", modifier.operation().name()));
+            }
+            String name = BuiltInRegistries.ATTRIBUTE.getKey(holder.value()).toString();
+            out.put(name, Map.of("Base", attributes.getBaseValue(holder),
+                "Value", attributes.getValue(holder), "Modifiers", modifiers));
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------ target
 
     static void tick(Minecraft mc) {
-        if (mc.level == null) { GLOWING.clear(); return; }
-        for (int id : GLOWING) {
-            Entity e = mc.level.getEntity(id);
-            if (e == null) GLOWING.remove(id);
-            else if (!e.hasGlowingTag()) e.setGlowingTag(true);
-        }
+        targetTick = -1;
+        if (mc.level == null && (!GLOWING.isEmpty() || !Combat.GLOW_COLORS.isEmpty())) forget();
     }
 
     /** The entity under the crosshair within entity reach and before any block. Items and XP orbs count too. */
@@ -81,7 +282,7 @@ final class EntityData {
         LocalPlayer p = mc.player;
         if (p == null || mc.level == null) return null;
         long now = mc.level.getGameTime();
-        if (now == targetTick) return targetId < 0 ? null : mc.level.getEntity(targetId);
+        if (now == targetTick) return targetFound ? mc.level.getEntity(targetId) : null;
         targetTick = now;
         targetId = -1;
         Entity cam = mc.getCameraEntity() == null ? p : mc.getCameraEntity();
@@ -103,6 +304,7 @@ final class EntityData {
                 if (d < bestD) { best = e; bestD = d; }
             }
         }
+        targetFound = best != null;
         if (best != null) targetId = best.getId();
         return best;
     }
@@ -134,25 +336,29 @@ final class EntityData {
     }
 
     /** Undoes code changes on matching entities. Returns how many entities were reset. */
-    static int reset(String kind, String sel, String type) {
+    static int reset(LuaScript owner, String kind, String sel, String type) {
         Minecraft mc = mc();
         if (mc.level == null) return 0;
         Set<Integer> ids = new java.util.HashSet<>();
         ids.addAll(Hitboxes.SIZES.keySet());
         ids.addAll(Hitboxes.OFFSETS.keySet());
         ids.addAll(Hitboxes.VISIBLE.keySet());
-        ids.addAll(GLOWING);
+        ids.addAll(GLOWING.keySet());
+        ids.addAll(Combat.GLOW_COLORS.keySet());
         ids.addAll(WorldEdits.ENTITY_HIGHLIGHTS.keySet());
-        for (Billboards.Tag t : Billboards.TAGS.values()) if (t.entity >= 0) ids.add(t.entity);
+        for (Billboards.Tag t : Billboards.TAGS.values()) {
+            var target = t.entity == null ? null : t.entity.resolve(mc.level);
+            if (target != null) ids.add(target.getId());
+        }
         int n = 0;
         for (int id : ids) {
             Entity e = mc.level.getEntity(id);
             if (e == null || !matches(e, kind, sel)) continue;
             boolean all = type.equals("all");
-            if (all || type.equals("hitbox")) Hitboxes.reset(id);
-            if (all || type.equals("glow")) { if (GLOWING.remove(id)) e.setGlowingTag(false); }
-            if (all || type.equals("highlight")) WorldEdits.ENTITY_HIGHLIGHTS.remove(id);
-            if (all || type.equals("billboard")) Billboards.TAGS.values().removeIf(t -> t.entity == id);
+            if (all || type.equals("hitbox")) Hitboxes.reset(owner, id);
+            if (all || type.equals("glow")) glow(owner, id, e.getUUID(), false);
+            if (all || type.equals("highlight")) WorldEdits.highlight(owner, WorldEdits.ENTITY_HIGHLIGHTS, id, -1);
+            if (all || type.equals("billboard")) Billboards.TAGS.values().removeIf(t -> t.entity != null && t.entity.resolve(mc.level) == e);
             n++;
         }
         return n;
@@ -161,9 +367,9 @@ final class EntityData {
     /** "Reset game" for entities. */
     static void resetAll() {
         Hitboxes.resetAll();
-        Minecraft mc = mc();
-        if (mc.level != null) for (int id : GLOWING) { Entity e = mc.level.getEntity(id); if (e != null) e.setGlowingTag(false); }
+        GLOW_OWNERS.clear();
         GLOWING.clear();
+        Combat.GLOW_COLORS.clear();
         WorldEdits.ENTITY_HIGHLIGHTS.clear();
     }
 

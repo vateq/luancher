@@ -52,16 +52,14 @@ public final class GhostInventoryScreen extends ContainerScreen {
     @Override
     protected void slotClicked(Slot slot, int slotId, int button, ContainerInput input) {
         if (slot == null) return;
-        boolean inChest = slot.container == container;
-        owner.queue("ghostinv", (double) ghostId, (double) (slot.getContainerSlot() + 1), inChest, (double) button, input.name().toLowerCase());
+        ClientFeature.INVENTORY.run(() -> owner.queue("ghostinv", (double) ghostId,
+            (double) (slot.getContainerSlot() + 1), slot.container == container, (double) button, input.name().toLowerCase()));
     }
-
-    void testClick(int slot) { slotClicked(menu.slots.get(slot), slot, 0, ContainerInput.PICKUP); }
 
     @Override
     public void onClose() {
-        owner.queue("ghostinvclose", (double) ghostId);
-        Minecraft.getInstance().gui.setScreen(null);
+        ClientFeature.INVENTORY.run(() -> owner.queue("ghostinvclose", (double) ghostId));
+        ClientFeature.INVENTORY.cleanup(() -> Minecraft.getInstance().gui.setScreen(null));
     }
 
     @Override

@@ -1,27 +1,24 @@
 package dev.luancher.mod;
 
-import com.google.gson.JsonArray;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Stream;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /**
  * Lists the .lua files in the instance's scripts folder and drives every execution.
  * Scripts are executed (like an executor): each Execute makes a new execution that ends by itself when it has
- * nothing left to do. Clear wipes every running execution. There is no autostart and no per-script stop.
+ * nothing left to do. Clear ends the runs of one script, End (clear()) wipes everything. The autorun folder runs once at startup.
  */
 public final class ScriptManager {
     private ScriptManager() {}
@@ -42,19 +39,57 @@ public final class ScriptManager {
      */
     public static final List<String> SYSTEM_FOLDERS = List.of("autorun", "libraries", "workspace");
 
-    static boolean isSystemFolder(String rel) { return SYSTEM_FOLDERS.contains(rel.replace('\\', '/')); }
+    static boolean isSystemFolder(String rel) { return SYSTEM_FOLDERS.stream().anyMatch(rel::equalsIgnoreCase); }
+
+    static ScriptFiles disk() { return new ScriptFiles(scriptsDir()); }
 
     static Path workspaceDir() { return scriptsDir().resolve("workspace"); }
 
-    static void init() {
-        try {
-            Files.createDirectories(scriptsDir());
-            for (String f : SYSTEM_FOLDERS) Files.createDirectories(scriptsDir().resolve(f));
-        } catch (IOException e) {
-            LuaLog.warn("Luancher", "Could not create the scripts folder: " + e.getMessage());
+    static void prepareScripts() {
+        var files = disk();
+        for (String folder : SYSTEM_FOLDERS) {
+            try { files.mkdir(folder); }
+            catch (IOException | SecurityException e) {
+                LuaLog.local(LuaLog.Level.WARN, "Luancher", "Cannot prepare scripts/" + folder + ": " + e.getMessage());
+            }
         }
         refresh();
+    }
+
+    static void init() {
+        ClientFeature.SCRIPT_DIRECTORY.run(ScriptManager::prepareScripts);
+        ClientFeature.MODELS.run(ModelRenderer::init);
+        ClientFeature.WORLD.run(WorldEvents::init);
+        ClientFeature.FRAME.run(ClientViewApi::init);
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
+            ClientFeature.LEVEL.cleanup(Ghost::forget);
+            ClientFeature.MODELS.cleanup(ModelApi::detachAll);
+            ClientFeature.LEVEL.cleanup(DrawingTarget::disconnect);
+            ClientFeature.LEVEL.cleanup(() -> levelChanged(null));
+            ClientFeature.HUD.cleanup(HudApi::resetGame);
+        });
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register(
+            (mc, level) -> ClientFeature.LEVEL.cleanup(() -> levelChanged(level)));
         LuaLog.info("Luancher", "Lua 5.1.5 ready. Scripts: " + scriptsDir());
+    }
+
+    /** A dimension change may replace the client level without a disconnect or a player-less tick. */
+    static void levelChanged(net.minecraft.client.multiplayer.ClientLevel level) {
+        ClientFeature.SELF_TEST.cleanup(SelfTest::cancel);
+        ClientFeature.PARTICLES.cleanup(ParticleEvents::levelChanged);
+        ClientFeature.HUD.cleanup(() -> HudApi.levelChanged(level));
+        ClientFeature.WORLD.cleanup(() -> WorldEvents.levelChanged(level));
+        ClientFeature.EFFECTS.cleanup(() -> LocalEffects.release(null));
+        ClientFeature.BLOCK_SYNC.cleanup(WorldEdits::forget);
+        ClientFeature.ENTITIES.cleanup(EntityData::forget);
+        ClientFeature.HITBOX.cleanup(Hitboxes::resetAll);
+        ClientFeature.XRAY.cleanup(() -> XRay.BLOCKS.clear());
+        ClientFeature.CAMERA.cleanup(Controls::forgetCamera);
+        ClientFeature.CAMERA_MOVEMENT.cleanup(CameraMods::levelChanged);
+        ClientFeature.INVENTORY.cleanup(() -> Ghost.checkInventory(Minecraft.getInstance().player));
+        ClientFeature.SILENT_LOOK.cleanup(SilentLook::forget);
+        ClientFeature.ITEMS.cleanup(Items::forget);
+        lastTarget = lastBlock = "";
     }
 
     private static boolean autorunDone;
@@ -77,10 +112,9 @@ public final class ScriptManager {
      * Double extensions stay together ("x.blocks.lua" becomes "x (1).blocks.lua").
      */
     static String uniqueName(String rel) {
-        if (!Files.exists(resolveSafe(rel))) return rel;
+        if (!Files.exists(resolveSafe(rel), NOFOLLOW_LINKS)) return rel;
         int slash = rel.lastIndexOf('/');
         String dir = rel.substring(0, slash + 1), name = rel.substring(slash + 1);
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
         int dot = !ScriptKinds.extension(name).isEmpty() ? name.length() - ScriptKinds.extension(name).length() : name.lastIndexOf('.');
         if (dot <= 0) dot = name.length();
         String base = name.substring(0, dot), ext = name.substring(dot);
@@ -89,7 +123,7 @@ public final class ScriptManager {
         if (m.matches()) { base = m.group(1); n = Integer.parseInt(m.group(2)) + 1; }
         while (true) {
             String cand = dir + base + " (" + n + ")" + ext;
-            if (!Files.exists(resolveSafe(cand))) return cand;
+            if (!Files.exists(resolveSafe(cand), NOFOLLOW_LINKS)) return cand;
             n++;
         }
     }
@@ -110,40 +144,23 @@ public final class ScriptManager {
 
     /** Copies a file (or a folder with everything in it) to a free name next to it. Returns the new path. */
     static String duplicate(String rel) throws IOException {
-        Path src = resolveSafe(rel);
         String to = uniqueName(rel);
-        Path dst = resolveSafe(to);
-        if (Files.isDirectory(src)) {
-            try (Stream<Path> all = Files.walk(src)) {
-                for (Path p : (Iterable<Path>) all::iterator) {
-                    Path t = dst.resolve(src.relativize(p).toString());
-                    if (Files.isDirectory(p)) Files.createDirectories(t); else Files.copy(p, t);
-                }
-            }
-        } else {
-            Files.copy(src, dst);
-        }
+        disk().copy(rel, to);
         refresh();
         return to;
     }
 
-    /** Script name = path relative to the scripts folder with "/" separators, e.g. "pvp/aura.lua". */
-    static String relName(Path p) {
-        return scriptsDir().relativize(p).toString().replace(java.io.File.separatorChar, '/');
-    }
-
-    /** Re-scans the folder (including subfolders). */
+    /** Re-scan without following links. An inaccessible root must not leave stale autorun entries. */
     public static void refresh() {
         List<String> found = new ArrayList<>();
-        try (Stream<Path> files = Files.walk(scriptsDir(), 8)) {
-            files.filter(p -> Addons.runnable(p.getFileName().toString()) && Files.isRegularFile(p))
-                .map(ScriptManager::relName)
-                .filter(r -> !r.startsWith(".") && !r.contains("/."))
-                .sorted(Comparator.comparing(String::toLowerCase))
-                .forEach(found::add);
-        } catch (IOException e) {
+        try {
+            for (var entry : disk().scan("", 8, false))
+                if (!entry.directory() && Addons.runnable(entry.name())) found.add(entry.rel());
+            found.sort(String.CASE_INSENSITIVE_ORDER);
+        } catch (IOException | UncheckedIOException | SecurityException e) {
             LuaLog.error("Luancher", "Could not read the scripts folder: " + e.getMessage());
         }
+        LAST.keySet().retainAll(new java.util.HashSet<>(found));
         FILES.clear();
         FILES.addAll(found);
     }
@@ -152,41 +169,36 @@ public final class ScriptManager {
 
     /** Resolves a relative path inside the scripts folder; refuses anything that escapes it. */
     static Path resolveSafe(String rel) {
-        Path root = scriptsDir().toAbsolutePath().normalize();
-        Path p = root.resolve(rel).normalize();
-        if (!p.startsWith(root)) throw new IllegalArgumentException("Path outside the scripts folder: " + rel);
-        return p;
+        try { return disk().child(rel); }
+        catch (IOException e) { throw new IllegalArgumentException(e.getMessage(), e); }
     }
 
     static void createFolder(String rel) throws IOException {
-        Files.createDirectories(resolveSafe(rel));
+        disk().mkdir(rel);
     }
 
     /** Moves or renames a file or folder (both relative). Running executions keep running. */
     static void move(String from, String to) throws IOException {
-        if (isSystemFolder(from)) throw new IOException(from + " is a system folder: it cannot be renamed or moved");
-        Path src = resolveSafe(from), dst = resolveSafe(to);
-        if (src.equals(dst)) return;
-        if (Files.exists(dst)) throw new IOException("Already exists: " + to);
-        if (Files.isDirectory(src) && dst.startsWith(src)) throw new IOException("Cannot move a folder into itself");
-        Files.createDirectories(dst.getParent());
-        Files.move(src, dst);
+        disk().move(from, to);
         refresh();
     }
 
     /** Deletes a file or an empty folder. */
     static void delete(String rel) throws IOException {
-        if (isSystemFolder(rel)) throw new IOException(rel + " is a system folder: it cannot be deleted");
-        Files.delete(resolveSafe(rel));
+        disk().delete(rel);
         refresh();
     }
 
     /** Executes a script file: a new execution every time. Returns it (it may already have finished or failed). */
-    public static LuaScript execute(String name) {
+    public static LuaScript execute(String name) { return execute(name, false); }
+
+    static LuaScript execute(String name, boolean profile) {
         Path file = resolveSafe(name);
-        if (!Files.isRegularFile(file)) throw new IllegalArgumentException("No such script: " + name);
+        if (!Files.exists(file, NOFOLLOW_LINKS) || Files.isDirectory(file, NOFOLLOW_LINKS))
+            throw new IllegalArgumentException("No such script: " + name);
         LuaScript s = new LuaScript(name, file, false);
         LuaLog.info(name, "Executed (#" + s.execution + ")");
+        if (profile) s.profile = new ScriptDiagnostics();
         LAST.put(name, s);
         if (s.start()) EXECUTIONS.add(s);
         return s;
@@ -203,29 +215,95 @@ public final class ScriptManager {
         return new ArrayList<>(EXECUTIONS);
     }
 
-    public static long runningCount() { return executions().size(); }
-
-    public static long runningCount(String name) {
+    public static long runningCount() {
         long n = 0;
-        for (LuaScript s : executions()) if (s.name.equals(name)) n++;
+        for (LuaScript s : EXECUTIONS) if (s.isRunning()) n++;
         return n;
     }
 
-    /** Clear: stops every running execution and removes what it created. Game changes stay (see resetGame). */
-    public static void clear() {
+    /** Only queried while the console is visible. Includes its own execution, if any. */
+    static long droppedEvents() {
+        long dropped = console != null && console.isRunning() ? console.eventsDropped() : 0;
+        for (LuaScript s : EXECUTIONS) if (s.isRunning()) dropped += s.eventsDropped();
+        return dropped;
+    }
+
+    public static long runningCount(String name) {
+        long n = 0;
+        for (LuaScript s : EXECUTIONS) if (s.isRunning() && s.name.equals(name)) n++;
+        return n;
+    }
+
+    /** Per-file bridge row. The most recent execution may have ended while an older one is still running. */
+    static Map<String, Object> scriptStatus(String name) {
+        var row = new java.util.LinkedHashMap<String, Object>();
+        long count = runningCount(name);
+        row.put("name", name);
+        row.put("running", count > 0);
+        row.put("executions", count);
+        LuaScript sc = last(name);
+        if (sc != null) {
+            row.put("lastExecution", sc.execution);
+            row.put("lastStatus", sc.status().name().toLowerCase(java.util.Locale.ROOT));
+            if (sc.lastError() != null) {
+                row.put("lastError", sc.lastError());
+                row.put("errorCount", sc.errorCount());
+                row.put("errorKind", sc.errorKind().name().toLowerCase(java.util.Locale.ROOT));
+                if (sc.errorLine() >= 0) row.put("errorLine", sc.errorLine() + 1);
+            }
+        }
+        return row;
+    }
+
+    /** The Clear button: ends the runs of one file ("console" for F9 and Docs code). Other scripts keep running. */
+    public static int clear(String name) {
         int n = 0;
-        for (LuaScript s : executions()) { s.kill(null); n++; }
+        if (name.equals("console")) {
+            if (console != null && console.isRunning()) { console.kill(null); n++; }
+        } else {
+            for (LuaScript s : executions()) if (s.name.equals(name)) { s.kill(null); n++; }
+            EXECUTIONS.removeIf(s -> !s.isRunning());
+            LuaScript last = LAST.get(name);
+            if (last != null) last.profile = null;
+        }
+        // A finished run left its changes without an owner. Undo them only when no other code can be using them.
+        if (EXECUTIONS.isEmpty() && (console == null || !console.isRunning())) resetGame();
+        LuaLog.warn("Luancher", n == 0 ? name + " is not running" : "Cleared " + name + (n == 1 ? "" : " (" + n + " runs)"));
+        return n;
+    }
+
+    /** The End key: ends all code and undoes changes left behind by executions that finished on their own. */
+    public static void clear() {
+        ClientFeature.reset();
+        ClientFeature.SELF_TEST.cleanup(SelfTest::cancel);
+        int n = 0;
+        for (LuaScript s : executions()) { ClientFeature.SCRIPT_TICK.cleanup(() -> s.kill(null)); n++; }
         EXECUTIONS.clear();
-        if (console != null && console.isRunning()) console.kill(null);
-        Controls.releaseAll();
+        for (var script : LAST.values()) script.profile = null;
+        if (console != null && console.isRunning()) { ClientFeature.CONSOLE.cleanup(() -> console.kill(null)); n++; }
+        LAST_CHAT.clear();
+        ClientFeature.ACTIONS.cleanup(() -> ActionApi.cancel(null));
+        ClientFeature.SERVICES.cleanup(() -> ModsApi.release(null));
+        ClientFeature.MODELS.cleanup(() -> ModelApi.release(null));
+        ClientFeature.EFFECTS.cleanup(() -> LocalEffects.release(null));
+        ClientFeature.TEXTURES.cleanup(Textures::clearImages);
+        ClientFeature.UI.cleanup(Shapes::clearCache);
+        LuancherApi.chatLogs = LuancherApi.chatRun = false;
+        if (LuancherApi.customTitle != null) {
+            LuancherApi.customTitle = null;
+            ClientFeature.TITLE.cleanup(() -> Minecraft.getInstance().updateTitle());
+        }
+        ClientFeature.SILENT_LOOK.cleanup(SilentLook::stop);
+        synchronized (ServicesApi.NOTIFICATIONS) { ServicesApi.NOTIFICATIONS.clear(); }
+        resetGame();
         LuaLog.warn("Luancher", n == 0 ? "Cleared (nothing was running)" : "Cleared " + n + (n == 1 ? " execution" : " executions"));
     }
 
     /** Undoes every change scripts made to the game. */
     public static void resetGame() { ServicesApi.resetGame(); }
 
-    /** The Reset button: ends all running code, then undoes what code changed in the game. */
-    public static void reset() { clear(); resetGame(); }
+    /** Ends all running code, then undoes what code changed in the game. */
+    public static void reset() { clear(); }
 
     public static LuaScript console() {
         if (console == null) console = new LuaScript("console", null, true);
@@ -242,25 +320,68 @@ public final class ScriptManager {
 
     /** Sends an event to every running execution (and the console). */
     public static void broadcast(String event, Object... args) {
-        for (LuaScript s : EXECUTIONS) s.queue(event, args);
-        if (console != null) console.queue(event, args);
+        // Background translators and other workers can log while a tick drains the Lua queues.
+        var mc = Minecraft.getInstance();
+        if (mc != null && !mc.isSameThread()) {
+            // Read only the published cutoff here. Iterate the live list on the
+            // client thread, without keeping any closed Lua states in the queue.
+            long cutoff = LuaScript.latestRun;
+            mc.execute(() -> ClientFeature.EVENTS.run(() -> deliver(event, args, cutoff)));
+            return;
+        }
+        deliver(event, args, Long.MAX_VALUE);
+    }
+
+    private static void deliver(String event, Object[] args, long cutoff) {
+        for (LuaScript s : EXECUTIONS) if (s.runId <= cutoff) s.queue(event, args);
+        if (console != null && console.runId <= cutoff) console.queue(event, args);
+    }
+
+    static boolean watching(LuaScript.Signal signal) {
+        if (console != null && console.listening(signal)) return true;
+        for (int i = 0; i < EXECUTIONS.size(); i++) if (EXECUTIONS.get(i).listening(signal)) return true;
+        return false;
+    }
+
+    static void notifySignal(LuaScript.Signal signal, Object... args) {
+        for (var script : EXECUTIONS) if (script.listening(signal)) script.queue(signal.name(), args);
+        if (console != null && console.listening(signal)) console.queue(signal.name(), args);
     }
 
     static void tick(Minecraft mc) {
         autorun();
-        GameState.tick(mc);
-        DialogsApi.tick();
-        boolean inGame = mc.player != null && (mc.gui.screen() == null || (mc.gui.screen() instanceof LuaUiScreen && !UiApi.hasFocusedTextBox()));
-        String target = mc.player == null ? "" : EntityData.targetKey();
-        if (!target.equals(lastTarget)) {
+        ClientFeature.LEVEL.accept(mc, GameState::tick);
+        ClientFeature.ITEMS.accept(mc, Items::tick);
+        ClientFeature.WORLD.accept(mc.level, WorldEvents::tick);
+        ClientFeature.HUD_FRAMES.run(ClientViewApi::tick);
+        ClientFeature.EFFECTS.run(LocalEffects::tick);
+        ClientFeature.PARTICLES.run(ParticleEvents::tick);
+        ClientFeature.MODELS.run(ModelImports::expire);
+        ClientFeature.MODELS.run(ModelApi::tick);
+        ClientFeature.DIALOGS.run(DialogsApi::tick);
+        ClientFeature.TARGET.accept(mc, ScriptManager::targets);
+        tickScripts(mc);
+    }
+
+    private static void targets(Minecraft mc) {
+        if (watching(LuaScript.Signal.target)) {
+            String target = mc.player == null ? "" : EntityData.targetKey();
+            if (lastTarget != null && !target.equals(lastTarget)) notifySignal(LuaScript.Signal.target, EntityData.targetId());
             lastTarget = target;
-            broadcast("target", EntityData.targetId());
-        }
-        String block = mc.player == null ? "" : LuaApi.blockTargetKey();
-        if (!block.equals(lastBlock)) {
+        } else lastTarget = null;
+        if (watching(LuaScript.Signal.blocktarget)) {
+            String block = mc.player == null ? "" : LuaApi.blockTargetKey();
+            if (lastBlock != null && !block.equals(lastBlock)) notifySignal(LuaScript.Signal.blocktarget);
             lastBlock = block;
-            broadcast("blocktarget");
+        } else lastBlock = null;
+    }
+
+    private static void tickScripts(Minecraft mc) {
+        if (EXECUTIONS.isEmpty() && (console == null || !console.isRunning())) {
+            Controls.tick();
+            return;
         }
+        boolean inGame = GameState.inGame() && (mc.gui.screen() == null || (mc.gui.screen() instanceof LuaUiScreen && !UiApi.hasFocusedTextBox()));
         for (LuaScript s : executions()) {
             if (!s.isRunning()) continue;
             if (inGame && (!s.watchedKeys.isEmpty() || s.watchAllKeys)) {
